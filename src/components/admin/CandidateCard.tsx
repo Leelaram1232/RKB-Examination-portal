@@ -1,0 +1,62 @@
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { QuestionPreviewCard } from '@/components/admin/QuestionPreviewCard';
+import { MathRenderer } from '@/components/exam/MathRenderer';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { mentionsFigure, type Candidate, type Check } from '@/lib/aiQuestions';
+import { drawFigure } from '@/lib/figures';
+
+function CheckBadge({ check, writer }: { check: Check; writer: string }) {
+  switch (check.status) {
+    case 'checking': return <Badge variant="outline"><Loader2 className="mr-1 h-3 w-3 animate-spin" />Second AI is solving it</Badge>;
+    case 'agrees': return <Badge className="bg-success"><CheckCircle2 className="mr-1 h-3 w-3" />{check.independent ? 'Second AI got the same answer' : 'Same AI solved it again: same answer'}</Badge>;
+    case 'differs': return <Badge variant="destructive"><AlertTriangle className="mr-1 h-3 w-3" />Second AI got {check.answer}</Badge>;
+    case 'unsure': return <Badge variant="outline" className="border-warning"><AlertTriangle className="mr-1 h-3 w-3" />Second AI is not sure</Badge>;
+    case 'edited': return <Badge variant="secondary">Edited by you</Badge>;
+    default: return writer ? <Badge variant="outline" className="border-warning">Answer not checked</Badge> : null;
+  }
+}
+
+interface Props {
+  question: Candidate;
+  /** Its number in the list, when the teacher can refer to it. */
+  number?: number;
+  busy: boolean;
+  onChange: (change: Partial<Candidate>) => void;
+  onCheck: () => void;
+  onRemove: () => void;
+}
+
+/** One question waiting to be saved: tick it, check its answer, edit or remove it. */
+export function CandidateCard({ question: c, number, busy, onChange, onCheck, onRemove }: Props) {
+  return (
+    <div className="space-y-2 rounded border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Checkbox checked={c.selected} aria-label="Use this question" onCheckedChange={(on) => onChange({ selected: on === true })} />
+        {number && <span className="font-semibold">{number}.</span>}
+        {c.from && <Badge variant="secondary">From {c.from}</Badge>}
+        {(!c.from || c.check.status !== 'unchecked') && <CheckBadge check={c.check} writer={c.writer} />}
+        {c.figureFailed && !c.imageUrl && <Badge variant="destructive">Needs a picture: edit and upload one</Badge>}
+        <div className="ml-auto flex gap-1">
+          <Button size="sm" variant="ghost" disabled={busy || c.check.status === 'checking'} onClick={onCheck}><RefreshCw className="mr-1 h-4 w-4" />{c.writer ? 'Check again' : 'Check the answer'}</Button>
+          <Button size="sm" variant="ghost" aria-label="Remove this question" onClick={onRemove}><Trash2 className="h-4 w-4" /></Button>
+        </div>
+      </div>
+      {'note' in c.check && c.check.status !== 'agrees' && c.check.note && <p className="text-sm text-warning">Second AI: {c.check.note}</p>}
+      {c.figure && !c.imageUrl && (
+        <div className="relative mx-auto w-fit">
+          <img className="max-h-64 rounded border bg-white" alt="Diagram for this question" src={`data:image/svg+xml;utf8,${encodeURIComponent(drawFigure(c.figure))}`} />
+          <Button size="sm" variant="ghost" className="absolute right-1 top-1" aria-label="Remove the diagram" onClick={() => onChange({ figure: null, figureFailed: mentionsFigure(c.questionText) })}><Trash2 className="h-4 w-4" /></Button>
+        </div>
+      )}
+      <QuestionPreviewCard question={c} sectionName={c.sectionName || ''} onUpdate={(u) => onChange({ ...u, figure: c.figure, figureFailed: c.figureFailed, check: { status: 'edited' }, selected: u.isValid })} />
+      {c.solution && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium">Solution</summary>
+          <div className="mt-2 whitespace-pre-wrap"><MathRenderer content={c.solution} /></div>
+        </details>
+      )}
+    </div>
+  );
+}

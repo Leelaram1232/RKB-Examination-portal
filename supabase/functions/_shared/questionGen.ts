@@ -34,21 +34,21 @@ export interface GeneratedQuestion {
   figure: unknown;
 }
 
-function level(format?: string | null): string {
+export function level(format?: string | null): string {
   if (format?.startsWith('jee_advanced')) return 'JEE Advanced: every question needs two or more ideas put together, careful conditions and real calculation. No direct formula substitution, no plain recall.';
   if (format === 'jee_main') return 'JEE Main: NCERT-based but applied; two to four steps of working, about 2.5 minutes each. Numerical answers are whole numbers (say "nearest integer" if rounding is needed).';
   if (format?.includes('eapcet')) return `${format.startsWith('tg') ? 'Telangana' : 'Andhra Pradesh'} EAPCET: based on the Intermediate (IPE) textbooks; a prepared student should finish in about one minute. Formula use, standard results and precise facts; numbers that work out neatly.`;
   return 'Objective competitive exam for Intermediate (Class 11 and 12) students.';
 }
 
-const TYPE_RULES: Record<QuestionType, string> = {
+export const TYPE_RULES: Record<QuestionType, string> = {
   MCQ: '"options": 4 different options, exactly one correct. "answer": its letter, e.g. "B".',
   MULTI: '"options": 4 different statements or values, of which one, two, three or four are correct; decide each one separately. "answer": every correct letter, e.g. "A,C". Vary how many are correct.',
   NUMERICAL: '"options": null. "answer": a number only, no unit; state the unit in the question. If the answer is not exact, say how to round and give a range, e.g. "2.49 to 2.51".',
   MATCH_COLUMN: 'The question text has List-I with entries (P), (Q), (R), (S) and List-II with entries (1) to (5), each entry on its own line. "options": 4 complete matchings such as "P-2, Q-4, R-1, S-3", exactly one correct. "answer": its letter.',
 };
 
-const FIGURES = `"figure" is null, or ONE of these (numbers and short labels only; it is drawn exactly as given):
+export const FIGURES = `"figure" is null, or ONE of these (numbers and short labels only; it is drawn exactly as given):
 {"kind":"graph","functions":["x^2-2*x"],"xMin":-3,"xMax":5,"points":"A(1, 2)","xLabel":"x","yLabel":"y"}
 {"kind":"triangle","a":6,"b":8,"c":10,"labels":["A","B","C"],"showSides":true,"unit":"cm"} (a = BC, b = CA, c = AB)
 {"kind":"circuit","cells":2,"voltage":"6 V","arrangement":"series"|"parallel","load":"resistor","count":2,"labels":"2 Ω, 3 Ω","ammeter":true,"voltmeter":"none"|"loads"|"battery","key":"closed"}

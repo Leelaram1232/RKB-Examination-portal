@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Plus, Edit, Trash2, Save, Loader2, Settings2, BrainCircuit, Image, ListOrdered, GripVertical } from 'lucide-react';
+import { Plus, Edit, Trash2, Save, Loader2, Settings2, Image, ListOrdered, GripVertical } from 'lucide-react';
 import { Reorder, useDragControls } from 'framer-motion';
 
 import { Button } from '@/components/ui/button';
@@ -147,11 +147,7 @@ const QuestionManagement = () => {
   const [hasOrderChanged, setHasOrderChanged] = useState(false);
 
 
-  // AI Review state
-  const [isReviewingAI, setIsReviewingAI] = useState(false);
-  const [reviewResults, setReviewResults] = useState<(Question & { review_notes?: string })[] | null>(null);
-  const [showReviewDialog, setShowReviewDialog] = useState(false);
-  const [isApplyingFixes, setIsApplyingFixes] = useState(false);
+
 
   const fetchExams = async () => {
     const { data, error } = await supabase
@@ -524,115 +520,6 @@ const QuestionManagement = () => {
     }
   };
 
-  const handleAIReview = async () => {
-    if (questions.length === 0) {
-      toast.error('No questions to review');
-      return;
-    }
-
-    setIsReviewingAI(true);
-    try {
-      const payload = questions.map(q => ({
-        id: q.id,
-        question_number: q.question_number,
-        question_text: q.question_text,
-        question_type: q.question_type,
-        option_a: q.option_a,
-        option_b: q.option_b,
-        option_c: q.option_c,
-        option_d: q.option_d,
-        correct_option: q.correct_option,
-        correct_answer: q.correct_answer,
-      }));
-
-      const { data, error } = await supabase.functions.invoke<any>('ai-question-assistant', {
-        body: {
-          action: 'review',
-          messages: [
-            {
-              role: 'user',
-              content: `Please review these questions for mistakes based on the system prompt instructions.\n\n${JSON.stringify(payload)}`
-            }
-          ],
-          exam_id: selectedExamId
-        }
-      });
-
-      if (error) throw error;
-      
-      const mistakes = data?.questions || [];
-      setReviewResults(mistakes);
-      setShowReviewDialog(true);
-      
-      if (mistakes.length === 0) {
-        toast.success('AI Review Complete. No mistakes found!');
-      } else {
-        toast.warning(`AI Review Complete. Found ${mistakes.length} potential mistakes.`);
-      }
-
-    } catch (error: any) {
-      console.error('AI review error:', error);
-      toast.error(error.message || 'Failed to complete AI review');
-    } finally {
-      setIsReviewingAI(false);
-    }
-  };
-
-  const handleApplyAIFixes = async () => {
-    if (!reviewResults || reviewResults.length === 0) return;
-    
-    setIsApplyingFixes(true);
-    // Keep each question's type: letters go to correct_answer when several options are correct.
-    const answerPatch = (q: { id?: string; correct_option?: string | null; correct_answer?: string | null }) =>
-      questions.find((x) => x.id === q.id)?.question_type === 'MULTI'
-        ? { correct_option: null, correct_answer: optionLetters(q.correct_answer || q.correct_option).split('').join(',') }
-        : { correct_option: q.correct_option as 'A' | 'B' | 'C' | 'D' | null, correct_answer: q.correct_answer };
-    try {
-      const updates = reviewResults.map(q => ({
-        id: q.id,
-        question_text: q.question_text,
-        option_a: q.option_a,
-        option_b: q.option_b,
-        option_c: q.option_c,
-        option_d: q.option_d,
-        ...answerPatch(q),
-      }));
-
-      // Perform updates individually to avoid potential constraints / required fields issues
-      for (const update of updates) {
-        const { error } = await supabase
-          .from('questions')
-          .update({
-            question_text: update.question_text,
-            option_a: update.option_a,
-            option_b: update.option_b,
-            option_c: update.option_c,
-            option_d: update.option_d,
-            correct_option: update.correct_option,
-            correct_answer: update.correct_answer,
-          })
-          .eq('id', update.id);
-          
-        if (error) {
-          console.error(`Failed to apply fix for question ${update.id}:`, error);
-          throw error;
-        }
-      }
-
-      toast.success(`Successfully applied fixes to ${updates.length} questions`);
-      setShowReviewDialog(false);
-      setReviewResults(null);
-      if (selectedExamId) {
-        fetchExamAndQuestions(selectedExamId);
-      }
-    } catch (error: any) {
-      console.error('Error applying fixes:', error);
-      toast.error('Failed to apply some fixes automatically.');
-    } finally {
-      setIsApplyingFixes(false);
-    }
-  };
-
   const handleDeleteQuestion = async (id: string) => {
     const { error } = await supabase.from('questions').delete().eq('id', id);
 
@@ -967,12 +854,6 @@ const QuestionManagement = () => {
                           </AlertDialog>
                         </DropdownMenuContent>
                       </DropdownMenu>
-                    )}
-                    {questions.length > 0 && (
-                      <Button variant="outline" onClick={handleAIReview} disabled={isReviewingAI} className="flex-1 xl:flex-none">
-                        {isReviewingAI ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <BrainCircuit className="w-4 h-4 mr-2" />}
-                        Quality Check
-                      </Button>
                     )}
                     {questions.length > 0 && (
                       <Button variant="outline" onClick={handleManualReorder} disabled={isReordering} className="flex-1 xl:flex-none">
@@ -1607,103 +1488,6 @@ const QuestionManagement = () => {
           </DialogContent>
         </Dialog>
 
-        {/* AI Review Results Dialog */}
-        <Dialog open={showReviewDialog} onOpenChange={setShowReviewDialog}>
-          <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <BrainCircuit className="w-5 h-5 text-primary" />
-                AI Quality Review Results
-              </DialogTitle>
-              <DialogDescription>
-                {reviewResults?.length === 0 
-                  ? "Great job! The AI didn't find any obvious mistakes in the questions."
-                  : `The AI flagged ${reviewResults?.length} question(s) that might contain errors.`}
-              </DialogDescription>
-            </DialogHeader>
-
-            {reviewResults && reviewResults.length > 0 && (
-              <div className="space-y-4 mt-4">
-                {reviewResults.map((q, idx) => (
-                  <Card key={q.id || idx} className="border-warning/50">
-                    <CardHeader className="py-3 bg-muted/30">
-                      <div className="flex items-center justify-between">
-                        <CardTitle className="text-base font-medium flex items-center gap-2">
-                          Question {q.question_number}
-                        </CardTitle>
-                        <Button 
-                          size="sm" 
-                          variant="secondary"
-                          onClick={() => {
-                            const originalQuestion = questions.find(orig => orig.id === q.id);
-                            if (originalQuestion) {
-                              handleEditQuestion(originalQuestion);
-                            } else {
-                              handleEditQuestion(q as Question);
-                            }
-                          }}
-                        >
-                          <Edit className="w-4 h-4 mr-2" />
-                          Edit Question
-                        </Button>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="pt-4 space-y-3">
-                      <div className="bg-destructive/10 text-destructive text-sm p-3 rounded-md border border-destructive/20 font-medium">
-                        <span className="font-bold">AI Notes: </span> {q.review_notes || 'No specific notes provided.'}
-                      </div>
-                      
-                      <div>
-                        <span className="font-semibold text-sm text-muted-foreground block mb-1">Question Text:</span>
-                        <div className="text-sm border p-2 rounded-md bg-background">
-                          <MathRenderer content={q.question_text} />
-                        </div>
-                      </div>
-
-                      {q.question_type !== 'NUMERICAL' ? (
-                        <div className="grid grid-cols-2 gap-2 text-sm mt-2">
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('A') && "border-success bg-success/10 ")}>
-                            <span className="font-semibold mr-2">A.</span> <MathRenderer content={q.option_a} />
-                          </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('B') && "border-success bg-success/10 ")}>
-                            <span className="font-semibold mr-2">B.</span> <MathRenderer content={q.option_b} />
-                          </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('C') && "border-success bg-success/10 ")}>
-                            <span className="font-semibold mr-2">C.</span> <MathRenderer content={q.option_c} />
-                          </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('D') && "border-success bg-success/10 ")}>
-                            <span className="font-semibold mr-2">D.</span> <MathRenderer content={q.option_d} />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="text-sm mt-2 p-2 border rounded-md border-success bg-success/10 ">
-                          <span className="font-semibold mr-2">Correct Answer:</span> <MathRenderer content={q.correct_answer || ''} />
-                        </div>
-                      )}
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-            )}
-
-            <DialogFooter className="mt-6 flex justify-between sm:justify-between items-center w-full">
-              <div>
-                {reviewResults && reviewResults.length > 0 && (
-                  <Button 
-                    variant="default" 
-                    onClick={handleApplyAIFixes} 
-                    disabled={isApplyingFixes}
-                    className="bg-success hover:bg-success/90 text-white"
-                  >
-                    {isApplyingFixes ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
-                    Allow & Apply Fixes
-                  </Button>
-                )}
-              </div>
-              <Button variant="outline" onClick={() => setShowReviewDialog(false)}>Close</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
       </div>
     </AdminLayout>
   );

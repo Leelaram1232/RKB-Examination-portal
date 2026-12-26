@@ -172,7 +172,7 @@ Open DevTools console on the student tab; look for `[proctor]` logs.
 - [ ] Apply migration 20261118000003; deploy hall-ticket, ai-answer-tools, send-reminders, exam-login, result-login, finalize-registration.
 - [ ] Approval email has a **Download Hall Ticket** button; the page shows photo, signature, exam time; Print → Save as PDF fits one A4 page.
 - [ ] Hall ticket for a pending registration is refused; 6 wrong passwords → rate limited.
-- [ ] Questions → **AI Check Key**: deliberately set one wrong key → it is flagged "Disagrees"; **Use AI answer** updates it and the Audit Log shows it.
+- [ ] Questions → **Check answers**: deliberately set one wrong key → it is flagged "Disagrees"; **Use AI answer** updates it and the Audit Log shows it.
 - [ ] **Translations & Solutions** → AI draft → edit → Save; values persist after reload.
 - [ ] **Copy From Exam** copies questions (with images) into an empty exam.
 - [ ] Exam settings ON (calculator, shuffle questions, shuffle options, second language): two students see different orders; refresh keeps the same order; a correct answer under shuffled options is still scored correct.

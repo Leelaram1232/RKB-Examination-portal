@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { BrainCircuit, Check, Copy, Languages, Loader2, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { optionLetters } from '../../../supabase/functions/_shared/scoring';
+import { askAi } from '@/lib/aiQuestions';
+import { questionProblems } from '@/lib/questionProblems';
+import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -27,9 +29,12 @@ interface VerifyResult {
   note: string;
   has_diagram: boolean;
   question_type?: string | null;
+  /** Mistakes found without AI: an empty option, no answer. */
+  problems?: string[];
 }
 
 const BATCH = 10;
+const needsLook = (r: VerifyResult) => r.agrees === false || r.confidence < 0.6 || !!r.problems?.length;
 
 async function loadQuestions(examId: string): Promise<Row[]> {
   const { data, error } = await db.from('questions').select('*').eq('exam_id', examId).order('question_number');
@@ -37,11 +42,8 @@ async function loadQuestions(examId: string): Promise<Row[]> {
   return (data as unknown as Row[]) || [];
 }
 
-async function callTool<T>(body: Record<string, unknown>): Promise<{ results: T[]; model?: string }> {
-  const { data, error } = await supabase.functions.invoke<{ success: boolean; error?: string; results: T[]; model?: string }>('ai-answer-tools', { body });
-  if (error || !data?.success) throw new Error(data?.error || error?.message || 'AI request failed');
-  return data;
-}
+const callTool = <T,>(body: Record<string, unknown>, onWait?: (seconds: number) => void) =>
+  askAi<{ results: T[]; model?: string }>('ai-answer-tools', body, () => false, onWait);
 
 interface Props {
   examId: string;
@@ -63,7 +65,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
   // ---- AI check
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verify, setVerify] = useState<VerifyResult[]>([]);
-  const [verifyModel, setVerifyModel] = useState('');
+
 
   const runVerify = async () => {
     setBusy('verify');
@@ -71,15 +73,21 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
     setVerifyOpen(true);
     try {
       const qs = await loadQuestions(examId);
+      if (!qs.length) throw new Error('This exam has no questions yet');
+      const { data: pictures } = await supabase.from('question_images').select('question_id, option_key').in('question_id', qs.map((q) => q.id)).not('option_key', 'is', null);
+      const problemsOf = new Map(qs.map((q) => [q.id, questionProblems({
+        type: q.question_type as string, text: q.question_text as string, key: answerKey(q as never), options: [q.option_a, q.option_b, q.option_c, q.option_d] as string[],
+        pictures: (pictures || []).filter((p) => p.question_id === q.id).map((p) => String(p.option_key)),
+      })]));
       const out: VerifyResult[] = [];
       for (let i = 0; i < qs.length; i += BATCH) {
         setProgress(`Checking questions ${i + 1}–${Math.min(i + BATCH, qs.length)} of ${qs.length}…`);
-        const res = await callTool<VerifyResult>({ action: 'verify', exam_id: examId, question_ids: qs.slice(i, i + BATCH).map((q) => q.id) });
-        out.push(...res.results);
-        if (res.model) setVerifyModel(res.model);
+        const res = await callTool<VerifyResult>({ action: 'verify', exam_id: examId, question_ids: qs.slice(i, i + BATCH).map((q) => q.id) },
+          (s) => setProgress(`The free AI is busy. Trying again in ${s} s (${i} of ${qs.length} checked)`));
+        out.push(...res.results.map((r) => ({ ...r, problems: problemsOf.get(r.id) })));
         setVerify([...out]);
       }
-      const issues = out.filter((r) => r.agrees === false || r.confidence < 0.6).length;
+      const issues = out.filter((r) => needsLook(r)).length;
       toast[issues ? 'warning' : 'success'](issues ? `${issues} question(s) need a look` : 'AI agrees with every answer');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'AI check failed');
@@ -94,7 +102,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
       : r.question_type === 'MULTI' ? { correct_answer: optionLetters(r.ai_answer).split('').join(',') } : { correct_option: r.ai_answer?.toUpperCase().replace(/[^A-D]/g, '') };
     const { error } = await db.from('questions').update(patch as never).eq('id', r.id);
     if (error) return toast.error(error.message);
-    toast.success(`Q${r.question_number} key updated (logged in the audit log)`);
+    toast.success(`Question ${r.question_number}: answer changed`);
     setVerify((v) => v.map((x) => (x.id === r.id ? { ...x, key: r.ai_answer, agrees: true } : x)));
     onChanged();
   };
@@ -210,7 +218,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
     <>
       <Button variant="outline" onClick={runVerify} disabled={!!busy} className="flex-1 xl:flex-none" title="AI solves every question and compares with your answer key">
         {busy === 'verify' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <BrainCircuit className="w-4 h-4 mr-2" />}
-        AI Check Key
+        Check answers
       </Button>
       <Button variant="outline" onClick={openEditor} disabled={!!busy} className="flex-1 xl:flex-none">
         {busy === 'editor' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Languages className="w-4 h-4 mr-2" />}
@@ -224,19 +232,18 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
       <Dialog open={verifyOpen} onOpenChange={(o) => busy !== 'verify' && setVerifyOpen(o)}>
         <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>AI answer-key check</DialogTitle>
+            <DialogTitle>Check the answers</DialogTitle>
             <DialogDescription>
-              The AI solves each question independently. Disagreements are suggestions only — check them yourself; nothing changes unless you accept.
-              {verifyModel && <span className="block text-xs mt-1">Model: {verifyModel}</span>}
+              The AI solves every question without seeing your answer, then the two are compared. Look at the ones that differ yourself. Nothing changes unless you accept it.
             </DialogDescription>
           </DialogHeader>
           {progress && <p className="text-sm flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {progress}</p>}
           <div className="space-y-2">
             {verify
               .slice()
-              .sort((a, b) => Number(a.agrees !== false) - Number(b.agrees !== false) || a.confidence - b.confidence)
+              .sort((a, b) => Number(needsLook(b)) - Number(needsLook(a)) || Number(a.agrees !== false) - Number(b.agrees !== false) || a.confidence - b.confidence)
               .map((r) => {
-                const issue = r.agrees === false || r.confidence < 0.6;
+                const issue = needsLook(r);
                 return (
                   <div key={r.id} className={`rounded border p-3 text-sm ${r.agrees === false ? 'border-destructive/40 bg-destructive/10' : issue ? 'border-warning/40 bg-warning/10' : ''}`}>
                     <div className="flex flex-wrap items-center gap-2">
@@ -253,6 +260,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
                         </Button>
                       )}
                     </div>
+                    {!!r.problems?.length && <p className="mt-1 font-medium text-destructive">{r.problems.join('. ')}</p>}
                     {r.note && <p className="text-muted-foreground mt-1">{r.note}</p>}
                   </div>
                 );

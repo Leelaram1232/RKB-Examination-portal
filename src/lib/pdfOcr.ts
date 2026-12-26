@@ -75,6 +75,8 @@ export interface OcrOptions {
   examId: string;
   provider?: 'auto' | 'gemini' | 'groq';
   signal?: AbortSignal;
+  /** Only these pages of a PDF (default all). */
+  pages?: number[];
   onProgress?: (p: OcrProgress) => void;
 }
 
@@ -292,7 +294,13 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   const fk = fileKey(file);
   const isPdf = file.type === 'application/pdf';
   const pdf = isPdf ? await loadPdf(file) : null;
-  const total = pdf ? pdf.numPages : 1;
+  const pages = Array.from({ length: pdf ? pdf.numPages : 1 }, (_, i) => i + 1).filter((p) => !pdf || !opts.pages || opts.pages.includes(p));
+  if (!pages.length) {
+    const count = pdf!.numPages;
+    pdf!.destroy();
+    throw new Error(`This file has only ${count} page${count === 1 ? '' : 's'}`);
+  }
+  const total = pages.length;
   const results: PageResult[] = [];
   const failed: number[] = [];
   let done = 0;
@@ -300,7 +308,7 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   const report = (message: string) => opts.onProgress?.({ done, total, failed: [...failed], message });
   report(`Reading ${total} page${total > 1 ? 's' : ''}...`);
 
-  const queue = Array.from({ length: total }, (_, i) => i + 1);
+  const queue = [...pages];
   const worker = async () => {
     while (queue.length) {
       if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');

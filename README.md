@@ -61,7 +61,7 @@ ocr/                     optional self-hosted OCR service (Python)
 |---|---|---|
 | Hall ticket | `/exam/:examId/hall-ticket` (link in approval + reminder emails) | Approved students only; print / save as PDF |
 | Question analysis | Results → exam → **Question Analysis** | Difficulty, discrimination, option choices; flags likely wrong answer keys |
-| AI answer-key check | Questions → **AI Check Key** | AI solves each question; nothing changes unless you accept |
+| AI answer-key check | Questions → **Check answers** | AI solves each question; nothing changes unless you accept |
 | Solutions & translations | Questions → **Translations & Solutions** | AI can draft solutions; admin reviews before saving |
 | Copy questions | Questions → **Copy From Exam** | Question bank reuse, including images |
 | CSV export | Registrations, Sessions, Results, Audit log, Analysis | Opens in Excel |

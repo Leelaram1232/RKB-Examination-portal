@@ -1,1157 +1,433 @@
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { AdminLayout } from '@/components/admin/AdminLayout';
-import { saveQuestions } from '@/lib/saveQuestions';
-import { useExamMarks } from '@/hooks/useExamMarks';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
-import { Loader2, Send, Upload, Sparkles, Save, FileText, Trash2, AlertCircle, BrainCircuit, Pencil, ListChecks } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { FileText, Loader2, Paperclip, Pencil, RotateCcw, Save, Send, Square, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import type { ParsedQuestion } from '@/lib/questionParser';
-import { parseQuestionText } from '@/lib/questionParser';
-import { QuestionPreviewCard } from '@/components/admin/QuestionPreviewCard';
-import { invokeExternalFunction } from '@/lib/supabase';
+import { AdminLayout } from '@/components/admin/AdminLayout';
+import { CandidateCard } from '@/components/admin/CandidateCard';
+import { ChatText } from '@/components/admin/ChatText';
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
+import { useExamMarks } from '@/hooks/useExamMarks';
+import { askAi, checkAnswers, CHECK_BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { extractQuestionsAccurate, type OcrQuestion } from '@/lib/pdfOcr';
+import { questionProblems } from '@/lib/questionProblems';
+import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
+import { getFormat, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
+import type { ChatQuestion } from '../../../supabase/functions/_shared/chat';
 
-interface Message {
-  role: 'user' | 'assistant';
-  content: string;
+interface Message { role: 'user' | 'assistant'; content: string }
+interface Exam { id: string; exam_name: string; exam_format?: string | null }
+interface Reply { reply: string; questions: ChatQuestion[]; left: number; model: string }
+
+const ANY = 'any';
+const KEEP = 60; // messages kept in the saved chat
+const MAX_ROUNDS = 15;
+const FILE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+const IDEAS = [
+  'What is still missing in this exam?',
+  'Write 5 JEE Main questions on rotational motion',
+  'Explain why the time period of a pendulum does not depend on mass',
+];
+
+const plural = (n: number) => `${n} question${n === 1 ? '' : 's'}`;
+const sameSubject = (a: string, b: string) => a.trim().slice(0, 4).toLowerCase() === b.trim().slice(0, 4).toLowerCase();
+const answerOf = (c: Candidate) => c.correctOption || c.correctAnswer || '';
+// Newer than the generated types.
+const history = () => supabase.from('ai_chat_history' as never) as unknown as ReturnType<typeof supabase.from>;
+
+const PAGES = /\bpages?\s*(\d[\d\s,&-]*(?:(?:to|and)\s*\d[\d\s,&-]*)*)/i;
+/** What the teacher wants besides reading the file: "pages 3 to 7, then write 5 similar" gives "then write 5 similar". */
+function wishFor(text: string): string {
+  const rest = text.replace(PAGES, ' ').trim();
+  return /\p{L}/u.test(rest.replace(/\b(read|only|please|from|the|all|extract|get|questions?|this|file|pdf|photo|in|of)\b/gi, '')) ? rest : '';
+}
+/** "pages 3 to 7" or "page 2, 5" in the message that comes with a file. */
+function pagesNamed(text: string): number[] | undefined {
+  const m = text.match(PAGES);
+  if (!m) return undefined;
+  const out = m[1].split(/,|and|&/i).flatMap((p) => {
+    const [a, b] = p.split(/-|to/i).map((x) => Number(x.trim()));
+    return a ? Array.from({ length: Math.max(1, Math.min(200, (b || a) - a + 1)) }, (_, i) => a + i) : [];
+  });
+  return out.length ? [...new Set(out)] : undefined;
 }
 
-interface Exam {
-  id: string;
-  exam_name: string;
-  exam_code: string;
+function problems(c: Candidate): Pick<Candidate, 'isValid' | 'errors'> {
+  const errors = questionProblems({
+    type: dbType(c) === 'NUMERICAL' ? 'FILL_BLANK' : dbType(c), text: c.questionText, options: [c.optionA, c.optionB, c.optionC, c.optionD], key: answerOf(c),
+    pictures: [c.optionAImage && 'A', c.optionBImage && 'B', c.optionCImage && 'C', c.optionDImage && 'D'].filter(Boolean) as string[],
+  });
+  return { errors, isValid: !errors.length };
 }
 
-interface Subject {
-  id: string;
-  name: string;
+function fromFile(q: OcrQuestion, file: string, marks: number): Candidate {
+  const c: Candidate = {
+    id: newId(), questionNumber: q.question_number, questionText: q.question_text, sectionName: q.section_name || 'General',
+    optionA: q.option_a ?? '', optionB: q.option_b ?? '', optionC: q.option_c ?? '', optionD: q.option_d ?? '',
+    optionAImage: q.option_images?.A, optionBImage: q.option_images?.B, optionCImage: q.option_images?.C, optionDImage: q.option_images?.D,
+    questionType: q.question_type === 'NUMERICAL' ? 'FILL_BLANK' : q.question_type, correctOption: q.correct_option ?? '', correctAnswer: q.correct_answer,
+    marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: q.image_url, solution: q.solution_text,
+    figure: null, figureFailed: q.has_image && !q.image_url, writer: '', selected: false, check: { status: 'unchecked' }, from: file,
+  };
+  const p = problems(c);
+  return { ...c, ...p, selected: p.isValid && !c.figureFailed };
 }
 
-type LlmMode = 'groq' | 'gemini' | 'both';
-
-type AuditReport = {
-  exam_id: string;
-  total_questions: number;
-  questions_with_issues: number;
-  items: Array<{
-    id: string;
-    question_number: number;
-    section_name: string | null;
-    question_type: string | null;
-    issues: string[];
-    severity: 'ok' | 'warning' | 'error';
-  }>;
-  markdownSummary: string;
-  gemini_used: boolean;
-  groq_used?: boolean;
-  warnings?: string[];
-};
-
-/** Last audit response meta from edge (deploy / DB source debugging). */
-type AuditRunMeta = {
-  build?: string;
-  question_fetch?: 'primary' | 'external' | 'primary_fallback';
-  audit_warnings?: string[];
-};
+const draftKey = (exam: string) => `rkb-chat-questions:${exam}`;
+function loadDraft(exam: string): Candidate[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(draftKey(exam)) || '[]') as Candidate[];
+    return list.map((c) => (c.check.status === 'checking' ? { ...c, check: { status: 'unchecked' } } : c));
+  } catch { return []; }
+}
 
 export default function AIQuestionAssistant() {
-  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const examId = params.get('exam') || '';
+  const examMarks = useExamMarks(examId);
   const [exams, setExams] = useState<Exam[]>([]);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [selectedExam, setSelectedExam] = useState<string>(() => new URLSearchParams(window.location.search).get('exam') || '');
-  const examMarks = useExamMarks(selectedExam);
-  const lastExamMarks = useRef(examMarks);
-  const [selectedSubject, setSelectedSubject] = useState<string>('');
-  
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      role: 'assistant',
-      content:
-        "Hello! I'm your Advanced Exam Question Generator. I can generate high-quality, non-repeating questions following strict exam standards:\n\n• **MCQs**: Exactly 4 realistic options with one correct key\n• **Fill in the Blanks**: Questions with blanks and separate answers\n• **Exam-Level Quality**: Clear, grammatically correct, and mixed difficulty levels (Easy, Medium, Hard)\n• **PDF/OCR Support**: Extract and generate questions directly from your uploads\n\nHow can I help you today? Choose a model and upload a PDF or type your topic.",
-    },
-  ]);
+  const [subject, setSubject] = useState(ANY);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [input, setInput] = useState('');
-  const [isSending, setIsSending] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [fileUrl, setFileUrl] = useState<string | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
-  
-  const [generatedQuestions, setGeneratedQuestions] = useState<ParsedQuestion[]>([]);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
-  const [chatHistoryId, setChatHistoryId] = useState<string | null>(null);
-  const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
-  const [auditRunMeta, setAuditRunMeta] = useState<AuditRunMeta | null>(null);
-  const [auditLoading, setAuditLoading] = useState(false);
-  const [llmMode, setLlmMode] = useState<LlmMode>('groq');
+  const [file, setFile] = useState<File | null>(null);
+  const [status, setStatus] = useState('');
+  const [problem, setProblem] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [list, setListState] = useState<Candidate[]>(() => loadDraft(examId));
+  const listNow = useRef(list);
+  const stop = useRef(new AbortController());
+  const chatRow = useRef<string | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
 
-  /** Bump when you ship frontend changes so production visibly differs from stale CDN. */
-  const UI_ASSISTANT_REV = '2026-05-05';
+  const exam = exams.find((e) => e.id === examId);
+  const format = getFormat(exam?.exam_format);
+  const subjects = format ? format.subjects.map((s) => s.name) : ['Mathematics', 'Physics', 'Chemistry', 'Botany', 'Zoology'];
+  const busy = !!status;
+  const stopped = () => stop.current.signal.aborted;
 
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const resetChat = () => {
-    setMessages([
-      {
-        role: 'assistant',
-        content:
-          "Hello! I'm your Advanced Exam Question Generator. I can generate high-quality, non-repeating MCQs and Fill in the Blanks with strict quality controls and mixed difficulty levels.\n\nUpload a PDF or type a request to start.",
-      },
-    ]);
-    setInput('');
-    setFileUrl(null);
-    setFileName(null);
-  };
-
-  const handleDeleteChat = async () => {
+  /** The questions stay on this computer until they are saved or removed. */
+  const setList = useCallback((change: (l: Candidate[]) => Candidate[]) => {
+    listNow.current = change(listNow.current);
+    setListState(listNow.current);
     try {
-      resetChat();
-      setGeneratedQuestions([]);
+      if (listNow.current.length) localStorage.setItem(draftKey(examId), JSON.stringify(listNow.current));
+      else localStorage.removeItem(draftKey(examId));
+    } catch { /* storage full: the list still works on this page */ }
+  }, [examId]);
+  const patch = (id: string, change: Partial<Candidate>) => setList((l) => l.map((c) => (c.id === id ? { ...c, ...change } : c)));
 
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        setChatHistoryId(null);
-        toast.success('Chat cleared');
-        return;
-      }
-
-      // Delete stored history row if present (avoid errors when row doesn't exist).
-      if (chatHistoryId) {
-        const { error } = await (supabase as any)
-          .from('ai_chat_history')
-          .delete()
-          .eq('id', chatHistoryId)
-          .eq('user_id', user.id);
-        if (error) console.warn('Failed to delete AI chat history:', error);
-      } else {
-        const { error } = await (supabase as any)
-          .from('ai_chat_history')
-          .delete()
-          .eq('user_id', user.id);
-        if (error) console.warn('Failed to delete AI chat history:', error);
-      }
-
-      setChatHistoryId(null);
-      setAuditReport(null);
-      toast.success('Chat deleted');
-    } catch (e) {
-      console.error('Delete chat error:', e);
-      toast.error('Failed to delete chat');
-    }
-  };
-
-  const parseAssistantContentFallback = (content: string): ParsedQuestion[] => {
-    const text = (content || '').trim();
-    if (!text) return [];
-    // Guardrail: never attempt "plain text" parsing on tagged JSON blocks.
-    // (If we do, the JSON gets treated like question/options and makes garbage preview cards.)
-    if (/<questions_json>/i.test(text)) return [];
-
-    // Normalize common AI formatting variants so the parser can pick them up.
-    // Examples we want to support:
-    // - "Question 1: ..." -> "Q1. ..."
-    // - "Option A)" / "Option A:" -> "A)"/"A."
-    // - "Correct Answer: B" / "Answer - B" -> "Answer: B"
-    const normalized = text
-      .replace(/\r\n/g, '\n')
-      .replace(/^\s*[-*]\s+/gm, '') // remove leading markdown bullets
-      .replace(/Question\s+(\d+)\s*[:\.)-]\s*/gi, 'Q$1. ')
-      .replace(/\bQ\s*\.?\s*(\d+)\s*[:\.)-]\s*/gi, 'Q$1. ')
-      .replace(/\bOption\s*([A-D])\s*[:\.)-]?\s*/gi, '$1) ')
-      .replace(/\bCorrect\s*Answer\b\s*[:\.)-]?\s*/gi, 'Answer: ')
-      .replace(/\bAnswer\s*[-]\s*/gi, 'Answer: ')
-      .replace(/\bAns\s*[:\.)-]?\s*/gi, 'Answer: ');
-
-    // First try the robust parser (works when AI returns numbered questions).
-    const parsed = parseQuestionText(normalized);
-    const fromParser = parsed.sections.flatMap((s) =>
-      s.questions.map((q, idx) => ({
-        ...q,
-        // re-number sequentially in this UI list
-        questionNumber: generatedQuestions.length + idx + 1,
-        sectionName: q.sectionName || s.name || 'General',
-      }))
-    );
-    if (fromParser.length > 0) return fromParser;
-
-    // Fallback: extract bullet/numbered blocks even if the AI reply is conversational.
-    const blocks = normalized
-      // Split where a new question block starts (beginning of string OR after newline)
-      .split(/(?:(?<=\n)|^)\s*(?=\d+[\.\)]\s+|\d+\s*[\.\)]\s+|-)\s*/g)
-      .map((b) => b.trim())
-      .filter(Boolean);
-
-    const toQuestion = (block: string, idx: number): ParsedQuestion => {
-      const m = block.match(/(?:^|\n)\s*(?:Answer|Ans|Correct)\s*[:\-]\s*(.+)$/im);
-      const rawAnswer = m?.[1]?.trim() ?? null;
-      const cleanedQuestion = block
-        .replace(/^\s*(?:\d+[\.\)]|-)\s*/g, '')
-        .replace(/(?:^|\n)\s*(?:Answer|Ans|Correct)\s*[:\-]\s*.+$/im, '')
-        .trim();
-      const firstNonAnswerLine =
-        block
-          .split('\n')
-          .map((l) => l.trim())
-          .find((l) => l && !/(?:Answer|Ans|Correct)\s*[:\-]/i.test(l)) ?? '';
-      const finalQuestionText =
-        cleanedQuestion && cleanedQuestion !== '(No question text provided)'
-          ? cleanedQuestion
-          : firstNonAnswerLine || '(No question text provided)';
-
-      const isMcqKey = rawAnswer ? /^[A-Da-d1-4](?:\)|\.|$)?$/.test(rawAnswer.trim()) : false;
-      return {
-        id: Math.random().toString(36).substring(2, 11),
-        questionNumber: generatedQuestions.length + idx + 1,
-        questionText: finalQuestionText,
-        optionA: '',
-        optionB: '',
-        optionC: '',
-        optionD: '',
-        correctOption: isMcqKey ? rawAnswer!.trim().toUpperCase().replace(/[^A-D1-4]/g, '') : '',
-        questionType: !isMcqKey && rawAnswer ? 'FILL_BLANK' : 'MCQ',
-        correctAnswer: !isMcqKey ? rawAnswer : null,
-        marks: examMarks,
-        negativeMarks: 1,
-        isValid: Boolean(cleanedQuestion) && (rawAnswer ? true : false),
-        errors: [],
-        hasLatex: true,
-        sectionName: 'General',
-      };
-    };
-
-    // Keep questions even if parsing the question text is imperfect,
-    // as long as we have an answer key we can still show in preview.
-    return blocks
-      .map(toQuestion)
-      .filter(
-        (q) =>
-          (q.questionText && q.questionText.trim() && q.questionText !== '(No question text provided)') ||
-          (q.correctOption && q.correctOption.trim()) ||
-          (q.correctAnswer && q.correctAnswer.trim())
-      );
-  };
-
-    const safeParseQuestionsJson = (raw: string): any[] => {
-    const cleaned = String(raw || '')
-      .replace(/```(?:json)?/gi, '')
-      .replace(/```/g, '')
-      .trim();
-    if (!cleaned) return [];
-
-    const sanitizeControlChars = (s: string) => {
-      return s
-        .split(String.fromCharCode(8)).join('\\b')
-        .split(String.fromCharCode(12)).join('\\f')
-        .split(String.fromCharCode(13)).join('\\r')
-        .split(String.fromCharCode(9)).join('\\t')
-        .split(String.fromCharCode(11)).join('\\v');
-    };
-
-    const repairBackslashesInJsonStrings = (s: string) => {
-      let out = '';
-      let inString = false;
-      let escape = false;
-      const isHex = (ch: string) => /^[0-9a-fA-F]$/.test(ch);
-      for (let i = 0; i < s.length; i++) {
-        const ch = s[i];
-        if (!inString) {
-          out += ch;
-          if (ch === '"' && (i === 0 || s[i - 1] !== '\\')) inString = true;
-          continue;
-        }
-        if (escape) {
-          out += ch;
-          escape = false;
-          continue;
-        }
-        if (ch === '\\') {
-          const next = s[i + 1] ?? '';
-          const next2 = s[i + 2] ?? '';
-          const isDefinitelyJsonEscape = (() => {
-            if (!next) return false;
-            if (next === '"' || next === '\\' || next === '/') return true;
-            if (next === 'u') {
-              const h1 = s[i + 2] ?? '', h2 = s[i + 3] ?? '', h3 = s[i + 4] ?? '', h4 = s[i + 5] ?? '';
-              return Boolean(h1 && h2 && h3 && h4 && isHex(h1) && isHex(h2) && isHex(h3) && isHex(h4));
-            }
-            if (/[bfnrt]/.test(next)) {
-              if (next2 && /[A-Za-z]/.test(next2)) return false;
-              return true;
-            }
-            return false;
-          })();
-          out += isDefinitelyJsonEscape ? '\\' : '\\\\';
-          escape = true;
-          continue;
-        }
-        if (ch === '"') {
-          inString = false;
-          out += ch;
-          continue;
-        }
-        out += ch;
-      }
-      return out;
-    };
-
-    const extractJsonArraySubstring = (s: string) => {
-      const start = s.indexOf('[');
-      if (start < 0) return s;
-      let depth = 0, inString = false, escape = false;
-      for (let i = start; i < s.length; i++) {
-        const ch = s[i];
-        if (escape) { escape = false; continue; }
-        if (ch === '\\') { escape = true; continue; }
-        if (ch === '"') { inString = !inString; continue; }
-        if (inString) continue;
-        if (ch === '[') depth += 1;
-        else if (ch === ']') {
-          depth -= 1;
-          if (depth === 0) return s.slice(start, i + 1);
-        }
-      }
-      return s.slice(start);
-    };
-
-    const tryParseWithRecovery = (jsonText: string) => {
-      try {
-        return JSON.parse(jsonText);
-      } catch (e) {
-        // Truncation recovery: find the last complete object in the array
-        const lastBrace = jsonText.lastIndexOf('}');
-        if (lastBrace > 0) {
-          try {
-            const truncatedFixed = jsonText.substring(0, lastBrace + 1) + ']';
-            return JSON.parse(truncatedFixed);
-          } catch {
-            throw e; // throw original error if recovery fails
-          }
-        }
-        throw e;
-      }
-    };
-
-    const base = extractJsonArraySubstring(sanitizeControlChars(cleaned));
-    try {
-      const parsed = tryParseWithRecovery(base);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (e1) {
-      try {
-        const repaired = repairBackslashesInJsonStrings(base);
-        const parsed2 = tryParseWithRecovery(repaired);
-        return Array.isArray(parsed2) ? parsed2 : [];
-      } catch (e2) {
-        const msg1 = e1 instanceof Error ? e1.message : String(e1);
-        const msg2 = e2 instanceof Error ? e2.message : String(e2);
-        console.error('Tagged questions_json parse failed:', msg1, msg2);
-        return [];
-      }
-    }
+  const chooseExam = (id: string) => {
+    // Questions made before an exam was chosen go along to it.
+    const loose = examId ? [] : listNow.current;
+    if (!examId) localStorage.removeItem(draftKey(''));
+    const next = [...loadDraft(id), ...loose];
+    if (next.length) localStorage.setItem(draftKey(id), JSON.stringify(next));
+    listNow.current = next;
+    setListState(next);
+    setSubject(ANY);
+    setParams({ exam: id });
   };
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        
-        const [examsRes, subjectsRes, historyRes] = await Promise.all([
-          supabase.from('exams').select('id, exam_name, exam_code').order('created_at', { ascending: false }),
-          supabase.from('subjects').select('id, name').eq('is_active', true).order('name'),
-          user
-            ? (supabase as any)
-                .from('ai_chat_history')
-                .select('*')
-                .eq('user_id', user.id)
-                .order('updated_at', { ascending: false })
-                .limit(1)
-                .maybeSingle()
-            : Promise.resolve({ data: null, error: null })
-        ]);
-
-        if (examsRes.data) setExams(examsRes.data);
-        if (subjectsRes.data) setSubjects(subjectsRes.data);
-        
-        if (historyRes?.error) {
-          // Avoid noisy 406 errors when there is no history row yet (single-row expectation).
-          console.warn('AI chat history not loaded:', historyRes.error);
-        }
-
-        if (historyRes?.data) {
-          setChatHistoryId(historyRes.data.id);
-          if (historyRes.data.messages && Array.isArray(historyRes.data.messages)) {
-            setMessages(historyRes.data.messages as Message[]);
-          }
-        }
-      } catch (error) {
-        console.error('Error fetching data:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
-
-  // Another exam was picked: questions still on the old default take the new exam's marks (edited ones keep theirs).
-  useEffect(() => {
-    const before = lastExamMarks.current;
-    lastExamMarks.current = examMarks;
-    if (before !== examMarks) {
-      setGeneratedQuestions(prev => prev.map(q => (q.marks === before ? { ...q, marks: examMarks } : q)));
-    }
-  }, [examMarks]);
-
-  useEffect(() => {
-    // Scroll inside the chat panel (not the whole page)
-    const el = scrollRef.current;
-    if (!el) return;
-
-    // Only auto-scroll when user is already near the bottom.
-    // This prevents fighting the user's manual scroll (up/down).
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom < 120;
-    if (isNearBottom) {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    }
-  }, [messages]);
-
-  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    setIsUploading(true);
-    try {
-      const path = `ai-assistant/${Date.now()}-${file.name}`;
-      const { error } = await supabase.storage.from('question-uploads').upload(path, file);
-      if (error) throw error;
-
-      // Prefer signed URL (works even if bucket is private).
-      // Mathpix fetches this URL from a remote server, so public buckets-only will fail.
-      const { data: signed, error: signedErr } =
-        await supabase.storage.from('question-uploads').createSignedUrl(path, 60 * 30);
-
-      if (!signedErr && signed?.signedUrl) {
-        setFileUrl(signed.signedUrl);
-      } else {
-        const { data: { publicUrl } } = supabase.storage.from('question-uploads').getPublicUrl(path);
-        setFileUrl(publicUrl);
-      }
-      setFileName(file.name);
-      toast.success('File uploaded successfully. You can now ask questions about it.');
-    } catch (error) {
-      console.error('Upload error:', error);
-      toast.error('Failed to upload file');
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
-  const handleSendMessage = async () => {
-    if (!input.trim() && !fileUrl) return;
-    if (!selectedExam) {
-      toast.error('Please select an exam first');
-      return;
-    }
-
-    const userMessage = input.trim();
-    setMessages(prev => [...prev, { role: 'user', content: userMessage || (fileUrl ? `Uploaded file: ${fileName}` : '') }]);
-    setInput('');
-    setIsSending(true);
-
-    try {
-      const conversationHistory = messages.map(m => ({ role: m.role, content: m.content }));
-      conversationHistory.push({ role: 'user', content: userMessage });
-
-      const { data, error } = await invokeExternalFunction<any>('ai-question-assistant', {
-        messages: conversationHistory,
-        file_url: fileUrl || undefined,
-        exam_id: selectedExam,
-        subject_id: selectedSubject,
-        llm_mode: llmMode,
-      });
-
-      if (error) throw error;
-      if (!data) throw new Error('No response from AI Assistant');
-
-      const responseData = (() => {
-        if (typeof data === 'string') {
-          try {
-            return JSON.parse(data);
-          } catch {
-            return { content: data, questions: [] };
-          }
-        }
-        return data;
-      })();
-      if ((responseData as any)?.meta?.build) {
-      }
-
-      // Don't show raw `<questions_json>...</questions_json>` in the chat UI.
-      // That block is meant for parsing into preview, not for displaying to admins.
-      const assistantChatContent =
-        typeof responseData.content === 'string'
-          ? responseData.content.replace(/<questions_json>[\s\S]*?<\/questions_json>/i, '').trim()
-          : String((responseData as any)?.content ?? '').trim();
-
-      const newMessages: Message[] = [
-        ...conversationHistory,
-        { role: 'assistant', content: assistantChatContent || '[No response content]' },
-      ];
-      setMessages(newMessages);
-
-      // Persist chat history
+    supabase.from('exams').select('*').order('exam_date', { ascending: false })
+      .then(({ data, error }) => { if (error) toast.error(error.message); setExams((data as unknown as Exam[]) || []); });
+    (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const payload: Record<string, unknown> = {
-          user_id: user.id,
-          messages: newMessages,
-          updated_at: new Date().toISOString(),
-        };
-        // Only include `id` when we already have a history row. Otherwise let DB default generate it.
-        if (chatHistoryId) payload.id = chatHistoryId;
-
-        const { data: savedHistory, error: saveError } = await (supabase as any)
-          .from('ai_chat_history')
-          .upsert(payload)
-          .select();
-
-        if (saveError) {
-          console.error('Failed to save AI chat history:', saveError);
-          toast.error('Chat not saved (DB error). Check console logs.');
-        } else if (Array.isArray(savedHistory) && savedHistory[0]?.id) {
-          setChatHistoryId(savedHistory[0].id);
-        } else if (savedHistory && (savedHistory as any).id) {
-          setChatHistoryId((savedHistory as any).id);
+        const { data } = await history().select('*').eq('user_id', user.id).order('updated_at', { ascending: false }).limit(1).maybeSingle();
+        const row = data as unknown as { id: string; messages: Message[] } | null;
+        if (row) {
+          chatRow.current = row.id;
+          const old = (Array.isArray(row.messages) ? row.messages : []).filter((m) => m?.content && !/^Hello! I'm your Advanced Exam/.test(m.content));
+          setMessages((now) => (now.length ? now : old.slice(-KEEP)));
         }
       }
-      // If there's no authenticated user, chat history can't be persisted.
-      else {
-        console.warn('[AI Assistant] No user session found; chat history will not be saved.');
-      }
+      setLoaded(true);
+    })();
+    const leaving = stop;
+    return () => leaving.current.abort();
+  }, []);
 
-      // Clear the file after it's been processed once to avoid redundant OCR on every message
-      if (fileUrl) {
-        setFileUrl(null);
-        setFileName(null);
-      }
+  useEffect(() => { box.current?.scrollTo({ top: box.current.scrollHeight, behavior: 'smooth' }); }, [messages, status, problem]);
 
-      // Primary source: structured questions array from the edge function.
-      let questionsToProcess: any[] = Array.isArray((responseData as any)?.questions)
-        ? ((responseData as any).questions as any[])
-        : [];
+  const remember = async (all: Message[]) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data } = await history().upsert({
+      ...(chatRow.current ? { id: chatRow.current } : {}), user_id: user.id, messages: all.slice(-KEEP), updated_at: new Date().toISOString(),
+    } as never).select('id');
+    chatRow.current = (data as unknown as { id: string }[] | null)?.[0]?.id ?? chatRow.current;
+  };
 
-      // Fallback: if array is empty but content includes a <questions_json> block, parse it on the client.
-      if (
-        (!questionsToProcess || questionsToProcess.length === 0) &&
-        typeof responseData.content === 'string' &&
-        /<questions_json>/i.test(responseData.content)
-      ) {
-        const text = responseData.content;
-        const tagMatch =
-          text.match(/<questions_json>\s*([\s\S]*?)\s*<\/questions_json>/i) ||
-          text.match(/<questions_json>\s*([\s\S]*)$/i);
-        const inner = tagMatch?.[1] ?? '';
-        const parsedFromTag = inner ? safeParseQuestionsJson(inner) : [];
-        if (Array.isArray(parsedFromTag) && parsedFromTag.length > 0) {
-          questionsToProcess = parsedFromTag;
-        } else {
-          console.warn('[AI Assistant] questions_json present in content but client parse returned 0 items.');
-        }
-      }
-      if (questionsToProcess.length > 0) {
-        const newQuestions = questionsToProcess.map((q: any, idx: number) => ({
-          ...q,
-          id: Math.random().toString(36).substring(2, 11),
-          questionNumber: generatedQuestions.length + idx + 1,
-          isValid: true,
-          errors: [],
-          hasLatex: true,
-          sectionName: q.section_name || 'General',
-          questionText: q.question_text || '(No question text provided)',
-          questionType: (() => {
-            const rawType = String(q.question_type || 'MCQ').toUpperCase();
-            const typeIndicatesFill =
-              rawType.includes('FILL') ||
-              rawType.includes('NUMERICAL') ||
-              rawType.includes('BLANK') ||
-              rawType.includes('SHORT');
+  const newChat = async () => {
+    setMessages([]);
+    setProblem('');
+    chatRow.current = null;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (user) await history().delete().eq('user_id', user.id);
+  };
 
-            const optionVals = [q.option_a, q.option_b, q.option_c, q.option_d];
-            const hasAnyOption = optionVals.some((v: any) => v !== null && v !== undefined && String(v).trim() !== '');
+  const marksFor = (section: string, type: QuestionType) =>
+    format?.subjects.find((s) => sameSubject(s.name, section))?.parts.find((p) => p.type === type)?.marks ?? examMarks;
 
-            const hasCorrectAnswer = q.correct_answer !== null && q.correct_answer !== undefined && String(q.correct_answer).trim() !== '';
+  const waiting = (seconds: number) => setStatus(`The free AI is busy. Trying again in ${seconds} s`);
 
-            // Fallback detection: if model didn't label it, but it has correct_answer and no options -> it's fill-in-the-blank.
-            if (rawType === 'MULTI' && hasAnyOption) return 'MULTI';
-            if (rawType === 'MATCH_COLUMN' && hasAnyOption) return 'MATCH_COLUMN';
-            if (typeIndicatesFill || (hasCorrectAnswer && !hasAnyOption)) return 'FILL_BLANK';
-            return 'MCQ';
-          })() as ParsedQuestion['questionType'],
-          optionA: q.option_a,
-          optionB: q.option_b,
-          optionC: q.option_c,
-          optionD: q.option_d,
-          correctOption: q.correct_option,
-          correctAnswer: q.correct_answer,
-          // The exam decides the marks, not the AI.
-          marks: examMarks,
-          // Preserve diagram/figure image URL from AI extraction
-          imageUrl: q.image_url || null,
-        }));
-        setGeneratedQuestions(prev => [...prev, ...newQuestions]);
-        toast.success(`Generated ${newQuestions.length} questions!`);
-      } else if (typeof responseData.content === 'string' && responseData.content.trim()) {
-        // If the server still returned no questions, show the OCR / status message only.
-        // We already have robust server-side salvage; avoid trying to be smarter here,
-        // since that caused most of the UI bugs you saw.
-        // (No extra parsing here – just rely on the server-generated questions array.)
+  const check = async (ids: string[]) => {
+    for (let i = 0; i < ids.length && !stopped(); i += CHECK_BATCH) {
+      const batch = listNow.current.filter((c) => ids.slice(i, i + CHECK_BATCH).includes(c.id));
+      if (!batch.length) continue;
+      batch.forEach((c) => patch(c.id, { check: { status: 'checking' } }));
+      setStatus(`A second AI is solving them: ${i} of ${ids.length} checked`);
+      try {
+        const checks = await checkAnswers(batch, stopped, waiting);
+        batch.forEach((c, k) => {
+          const now = listNow.current.find((x) => x.id === c.id);
+          if (now?.check.status === 'checking') patch(c.id, { check: checks[k], selected: checks[k].status === 'agrees' && !now.figureFailed && now.isValid });
+        });
+      } catch (e) {
+        setList((l) => l.map((c) => (c.check.status === 'checking' ? { ...c, check: { status: 'unchecked' } } : c)));
+        throw new Error(`The answers could not be checked: ${(e as Error).message}`);
       }
-      
-      // Clear file after processing if it was just uploaded
-      if (fileUrl) {
-        setFileUrl(null);
-        setFileName(null);
-      }
-    } catch (error: any) {
-      console.error('AI ERROR LOG:', error);
-      toast.error('AI Assistant failed to respond');
-      
-      let errorMessage = 'I encountered an error. Please try again.';
-      
-      // Try to extract the most descriptive error possible from Supabase Functions error
-      if (error?.context?.error) {
-        errorMessage = error.context.error;
-      } else if (error?.error?.message) {
-        errorMessage = error.error.message;
-      } else if (error?.message) {
-        errorMessage = error.message;
-      }
-
-      // If we have a context with a response, try to get more info
-      if (error?.context?.response) {
-        try {
-          // This is often not possible directly as context.response is a Response object
-        } catch { /* ignore malformed entry */ }
-      }
-      
-      setMessages(prev => [...prev, { role: 'assistant', content: `Sorry, ${errorMessage}` }]);
-    } finally {
-      setIsSending(false);
     }
   };
 
-  const handleAuditExam = async () => {
-    if (!selectedExam) {
-      toast.error('Please select an exam first');
-      return;
+  /** Puts new questions in the list and changed ones in their place. `numbered` is the list the AI was shown. Returns their ids. */
+  const place = (res: Reply, numbered: Candidate[]): string[] => {
+    const ids: string[] = [];
+    for (const q of res.questions) {
+      const made = toCandidate(q, { section: q.section, marks: marksFor(q.section, q.question_type), writer: res.model });
+      const old = q.replaces ? numbered[q.replaces - 1] : undefined;
+      if (old && !listNow.current.some((c) => c.id === old.id)) continue; // removed meanwhile
+      ids.push(made.id);
+      // The picture of a question read from a file stays with it.
+      if (old) setList((l) => l.map((c) => (c.id === old.id ? { ...made, imageUrl: old.imageUrl, figureFailed: made.figureFailed && !old.imageUrl } : c)));
+      else setList((l) => [...l, made]);
     }
-    setAuditLoading(true);
+    return ids;
+  };
+
+  const readFile = async (f: File, text: string, all: Message[]) => {
+    const { questions, failedPages } = await extractQuestionsAccurate(f, {
+      examId, signal: stop.current.signal, pages: pagesNamed(text),
+      onProgress: (p) => setStatus(`Reading ${f.name}: page ${Math.min(p.done + 1, p.total)} of ${p.total}`),
+    });
+    const made = questions.map((q) => fromFile(q, f.name, marksFor(q.section_name || '', q.question_type)));
+    setList((l) => [...l, ...made]);
+    const open = made.filter((c) => !c.isValid).length;
+    const reply = [
+      made.length ? `I read ${plural(made.length)} from the file. They are in the list.` : `I found no questions in the file.`,
+      open ? `${plural(open)} ${open === 1 ? 'is' : 'are'} not complete, mostly without an answer. Edit them, or write for example "solve question ${listNow.current.findIndex((c) => !c.isValid) + 1}".` : '',
+      failedPages.length ? `Page ${failedPages.join(', ')} could not be read. Attach the same file again and only those pages are read.` : '',
+    ].filter(Boolean).join('\n');
+    const next: Message[] = [...all, { role: 'assistant', content: reply }];
+    setMessages(next);
+    await remember(next);
+    return next;
+  };
+
+  /** `shown` is the chat on the page; `all` is what the AI gets, when that is different. */
+  const talk = async (before: Message[], all = before) => {
+    const written: string[] = [];
+    let left = 0;
+    let empty = 0;
     try {
-      const { data, error } = await invokeExternalFunction<{
-        content?: string;
-        audit?: AuditReport;
-        meta?: {
-          gemini_used?: boolean;
-          groq_used?: boolean;
-          llm_mode?: string;
-          build?: string;
-          question_fetch?: AuditRunMeta['question_fetch'];
-          audit_warnings?: string[];
-          questions_count?: number;
-        };
-      }>('ai-question-assistant', {
-        messages: [{ role: 'user', content: 'Run full exam quality audit.' }],
-        exam_id: selectedExam,
-        action: 'audit_exam',
-        llm_mode: llmMode,
-      });
-      if (error) throw error;
-      if (!data?.audit) {
-        throw new Error('No audit data returned');
-      }
-      setAuditReport(data.audit);
-      setAuditRunMeta({
-        build: data.meta?.build,
-        question_fetch: data.meta?.question_fetch,
-        audit_warnings: data.meta?.audit_warnings,
-      });
-      const aiBits = [
-        data.meta?.groq_used ? 'Groq' : '',
-        data.meta?.gemini_used ? 'Gemini' : '',
-      ].filter(Boolean);
-      const summaryLine = `Quality check (${llmMode}): ${data.audit.total_questions} question(s) scanned, ${data.audit.questions_with_issues} with issues${
-        aiBits.length ? ` — AI: ${aiBits.join(' + ')}` : ' — rules only (set API keys for selected model)'
-      }.`;
-      const assistantBody = `${summaryLine}\n\n${typeof data.content === 'string' ? data.content : ''}`.trim();
-      let toSave: Message[] = [];
-      setMessages((prev) => {
-        toSave = [
-          ...prev,
-          { role: 'user', content: 'Run quality check for all questions in this exam.' },
-          { role: 'assistant', content: assistantBody },
-        ];
-        return toSave;
-      });
-
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user && toSave.length > 0) {
-        const payload: Record<string, unknown> = {
-          user_id: user.id,
-          messages: toSave,
-          updated_at: new Date().toISOString(),
-        };
-        if (chatHistoryId) payload.id = chatHistoryId;
-        const { data: savedHistory, error: saveError } = await (supabase as any)
-          .from('ai_chat_history')
-          .upsert(payload)
-          .select();
-        if (saveError) {
-          console.warn('Failed to save chat after audit:', saveError);
-        } else if (Array.isArray(savedHistory) && savedHistory[0]?.id) {
-          setChatHistoryId(savedHistory[0].id);
-        } else if (savedHistory && (savedHistory as any).id) {
-          setChatHistoryId((savedHistory as any).id);
+      for (let round = 0; round < MAX_ROUNDS && !stopped(); round++) {
+        const numbered = listNow.current;
+        setStatus(written.length ? `Writing: ${written.length} of ${written.length + left} ready` : 'Thinking');
+        const res = await askAi<Reply>('ai-question-assistant', {
+          messages: all.slice(-8), exam_id: examId || undefined, subject: subject === ANY ? undefined : subject, left: left || undefined,
+          draft: numbered.map((c, i) => ({ n: i + 1, type: dbType(c), text: c.questionText, options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD], answer: answerOf(c) })),
+        }, stopped, waiting);
+        if (stopped()) break;
+        if (round === 0) {
+          const shown: Message[] = [...before, { role: 'assistant', content: res.reply }];
+          setMessages(shown);
+          remember(shown);
         }
+        written.push(...place(res, numbered));
+        empty = res.questions.length ? 0 : empty + 1;
+        left = res.left;
+        if (!left || empty > 1) break;
       }
-
-      if (data.audit.total_questions === 0) {
-        toast.error(
-          'Quality check found 0 questions for this exam in the database the edge function used. ' +
-            'If questions live in another Supabase project, set EXTERNAL_SUPABASE_URL and EXTERNAL_SUPABASE_SERVICE_ROLE_KEY on the function, redeploy ai-question-assistant, and try again.'
-        );
-      } else if (data.audit.questions_with_issues === 0) {
-        toast.success('No issues found for saved questions.');
-      } else {
-        toast.success(`Found issues on ${data.audit.questions_with_issues} question(s). See report below.`);
-      }
-      const aw = data.meta?.audit_warnings ?? data.audit.warnings;
-      if (Array.isArray(aw) && aw.length > 0) {
-        toast.warning(`Some AI audit batches failed (${aw.length}). See “Partial audit” in the report.`);
-      }
-    } catch (e: unknown) {
-      console.error('Audit exam error:', e);
-      toast.error(e instanceof Error ? e.message : 'Quality check failed');
-    } finally {
-      setAuditLoading(false);
+      if (left && !stopped()) toast.warning(`${plural(written.length)} written, ${left} could not be. Ask for the rest.`);
+    } catch (e) {
+      // Keep and check what is already there.
+      if (!written.length) throw e;
+      setProblem(`${plural(written.length)} written, then it stopped: ${(e as Error).message}`);
+    }
+    if (written.length) {
+      await check(written);
+      const doubtful = listNow.current.filter((c) => written.includes(c.id) && (c.check.status === 'differs' || c.check.status === 'unsure')).length;
+      if (!stopped()) toast[doubtful ? 'warning' : 'success'](`${plural(written.length)} ready.${doubtful ? ` ${doubtful} to look at: the two AIs do not agree.` : ''} Read each one before saving.`);
     }
   };
 
-  const handleUpdateQuestion = (updated: ParsedQuestion) => {
-    setGeneratedQuestions(prev => prev.map(q => q.id === updated.id ? updated : q));
-  };
-
-  const handleEditMessage = (index: number) => {
-    const message = messages[index];
-    if (message.role !== 'user') return;
-    
-    setInput(message.content);
-    // Remove this message and all subsequent ones
-    setMessages(prev => prev.slice(0, index));
-  };
-
-  const handleSaveAll = async () => {
-    const validQuestions = generatedQuestions.filter(q => q.isValid);
-    if (validQuestions.length === 0) {
-      toast.error('No valid questions to save');
-      return;
-    }
-
-    setIsSaving(true);
+  const run = async (all: Message[], f: File | null) => {
+    stop.current = new AbortController();
+    setProblem('');
+    setStatus('Thinking');
     try {
-      const saved = await saveQuestions(selectedExam, selectedSubject || null, validQuestions.map((q) => ({ ...q, marks: q.marks || examMarks })));
-      toast.success(`Successfully saved ${saved} questions!`);
-      setGeneratedQuestions([]);
-    } catch (error) {
-      console.error('Save error:', error);
-      toast.error(error instanceof Error ? error.message : 'Failed to save questions');
+      if (f) {
+        const words = all[all.length - 1].content.split('\n').slice(1).join('\n');
+        const read = await readFile(f, words, all);
+        const wish = wishFor(words);
+        if (wish && !stopped()) await talk(read, [...read, { role: 'user', content: wish }]);
+      }
+      else await talk(all);
+    } catch (e) {
+      if (!stopped()) setProblem((e as Error).message || 'Something went wrong');
     } finally {
-      setIsSaving(false);
+      setStatus('');
+      setList((l) => l.map((c) => (c.check.status === 'checking' ? { ...c, check: { status: 'unchecked' } } : c)));
     }
   };
 
-  if (isLoading) {
-    return (
-      <AdminLayout title="AI Assistant" description="..." mainClassName="flex flex-col min-h-0">
-        <div className="flex items-center justify-center h-64">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </div>
-      </AdminLayout>
-    );
-  }
+  const send = (text = input) => {
+    const words = text.trim();
+    if (busy || !loaded || (!words && !file)) return;
+    if (file && !examId) return toast.error('Choose the exam first, so the pictures in the file can be stored');
+    const all: Message[] = [...messages, { role: 'user', content: file ? `File: ${file.name}${words ? `\n${words}` : ''}` : words }];
+    setMessages(all);
+    setInput('');
+    setFile(null);
+    lastFile.current = file;
+    run(all, file);
+  };
+  const lastFile = useRef<File | null>(null);
+
+  const attach = (f: File | undefined) => {
+    if (!f) return;
+    if (!FILE_TYPES.includes(f.type)) return toast.error('Attach a PDF or a photo (JPG, PNG, WebP)');
+    setFile(f);
+  };
+
+  const chosen = list.filter((c) => c.selected);
+  const save = async () => {
+    const bad = chosen.find((c) => !c.isValid);
+    if (bad) return toast.error(`Question ${list.indexOf(bad) + 1} is not complete: ${bad.errors.join(', ')}`);
+    setSaving(true);
+    try {
+      const ready: QuestionToSave[] = [];
+      for (const c of chosen) ready.push(await readyToSave(c, (imageUrl) => patch(c.id, { imageUrl })));
+      const n = await saveQuestions(examId, null, ready);
+      const ids = new Set(chosen.map((c) => c.id));
+      setList((l) => l.filter((c) => !ids.has(c.id)));
+      toast.success(`${plural(n)} added to ${exam?.exam_name ?? 'the exam'}`);
+    } catch (e) {
+      toast.error((e as { message?: string })?.message || 'Could not save');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <AdminLayout
-      title="Questions"
-      mainClassName="flex flex-col min-h-0"
-    >
-      <div className="flex flex-col h-full min-h-0 gap-4">
-        <div className="flex items-center justify-between">
-          <div className="flex flex-wrap gap-2 items-center">
-            <div className="w-64 min-w-[12rem]">
-              <select
-                className="w-full p-2 border rounded-md text-sm"
-                value={selectedExam}
-                onChange={(e) => {
-                  setSelectedExam(e.target.value);
-                  setAuditReport(null);
-                  setAuditRunMeta(null);
-                }}
-              >
-                <option value="">Select Exam *</option>
-                {exams.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.exam_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="w-48 min-w-[10rem]">
-              <select
-                className="w-full p-2 border rounded-md text-sm"
-                value={selectedSubject}
-                onChange={(e) => setSelectedSubject(e.target.value)}
-              >
-                <option value="">All Subjects</option>
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!selectedExam || auditLoading}
-              onClick={handleAuditExam}
-              className="shrink-0"
-            >
-              {auditLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              ) : (
-                <ListChecks className="h-4 w-4 mr-2" />
-              )}
-              Quality check (all questions)
-            </Button>
+    <AdminLayout title="Questions">
+      <div className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2 lg:max-w-3xl">
+          <div>
+            <Label htmlFor="exam">Exam</Label>
+            <Select value={examId} onValueChange={chooseExam} disabled={busy || saving}>
+              <SelectTrigger id="exam" className="mt-1"><SelectValue placeholder="Choose an exam" /></SelectTrigger>
+              <SelectContent>{exams.map((e) => <SelectItem key={e.id} value={e.id}>{e.exam_name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="subject">Subject</Label>
+            <Select value={subject} onValueChange={setSubject} disabled={busy}>
+              <SelectTrigger id="subject" className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ANY}>As I write it</SelectItem>
+                {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
-        {auditReport && (
-          <Card className="border-warning/40 bg-warning/10 ">
-            <CardHeader className="py-3 px-4">
-              <CardTitle className="text-sm flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 text-warning" />
-                Exam quality report
-                <Badge variant="outline" className="font-normal">
-                  {auditReport.total_questions} total
-                </Badge>
-                {auditReport.questions_with_issues > 0 ? (
-                  <Badge variant="destructive" className="font-normal">
-                    {auditReport.questions_with_issues} with issues
-                  </Badge>
-                ) : (
-                  <Badge variant="secondary" className="font-normal">
-                    No issues
-                  </Badge>
-                )}
-                {auditReport.groq_used && (
-                  <Badge variant="outline" className="font-normal">
-                    Groq review
-                  </Badge>
-                )}
-                {auditReport.gemini_used && (
-                  <Badge variant="outline" className="font-normal">
-                    Gemini review
-                  </Badge>
-                )}
-              </CardTitle>
-              <CardDescription className="space-y-2">
-                <p>
-                  Fix issues in Admin → Questions for this exam. MCQ: ensure all four options have text,{' '}
-                  <code className="text-xs">correct_option</code> matches the right choice, and the answer exists in the options.
-                </p>
-                {(auditRunMeta?.build || auditRunMeta?.question_fetch) && (
-                  <p className="text-xs font-mono text-muted-foreground flex flex-wrap gap-x-3 gap-y-1">
-                    {auditRunMeta.build && <span>edge: {auditRunMeta.build}</span>}
-                    {auditRunMeta.question_fetch && (
-                      <span>
-                        questions DB:{' '}
-                        {auditRunMeta.question_fetch === 'external'
-                          ? 'external Supabase'
-                          : auditRunMeta.question_fetch === 'primary_fallback'
-                            ? 'primary (fallback — external had 0 rows)'
-                            : 'primary'}
-                      </span>
-                    )}
-                  </p>
-                )}
-                {(() => {
-                  const partial =
-                    auditRunMeta?.audit_warnings?.length
-                      ? auditRunMeta.audit_warnings
-                      : auditReport.warnings?.length
-                        ? auditReport.warnings
-                        : [];
-                  if (partial.length === 0) return null;
-                  return (
-                    <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
-                      <p className="font-medium text-warning mb-1">Partial audit (some AI batches failed)</p>
-                      <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
-                        {partial.map((w, i) => (
-                          <li key={i}>{w}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  );
-                })()}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="max-h-[28rem] overflow-y-auto px-4 pb-4 [-webkit-overflow-scrolling:touch] touch-pan-y">
-              <table className="w-full text-sm border-collapse">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="py-2 pr-2">Q#</th>
-                    <th className="py-2 pr-2">Type</th>
-                    <th className="py-2 pr-2">Severity</th>
-                    <th className="py-2">Issues</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {auditReport.items
-                    .filter((it) => it.issues.length > 0)
-                    .map((it) => (
-                      <tr key={it.id} className="border-b border-border/60 align-top">
-                        <td className="py-2 pr-2 font-mono whitespace-nowrap">{it.question_number}</td>
-                        <td className="py-2 pr-2 text-xs">{it.question_type || 'MCQ'}</td>
-                        <td className="py-2 pr-2">
-                          <Badge
-                            variant={
-                              it.severity === 'error'
-                                ? 'destructive'
-                                : it.severity === 'warning'
-                                  ? 'secondary'
-                                  : 'outline'
-                            }
-                          >
-                            {it.severity}
-                          </Badge>
-                        </td>
-                        <td className="py-2">
-                          <ul className="list-disc pl-4 space-y-1">
-                            {it.issues.map((iss, j) => (
-                              <li key={j}>{iss}</li>
-                            ))}
-                          </ul>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-              {auditReport.items.every((it) => it.issues.length === 0) && (
-                <p className="text-sm text-muted-foreground py-2">
-                  No structural problems detected. Add <code className="text-xs">GEMINI_API_KEY</code> to the edge
-                  function for an additional AI pass on answer correctness.
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        )}
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+          <section aria-label="Chat" className="flex h-[70dvh] min-h-[26rem] flex-col rounded border bg-card lg:sticky lg:top-4 lg:h-[calc(100dvh-15rem)]">
+            <div className="flex items-center justify-between border-b px-4 py-2">
+              <h2 className="font-semibold">Chat</h2>
+              <Button variant="ghost" size="sm" onClick={newChat} disabled={busy || !messages.length}>New chat</Button>
+            </div>
 
-        {/* On small screens: cap chat row height so composer stays in view. */}
-        <div className="grid grid-cols-1 gap-6 h-full flex-1 min-h-0 overflow-hidden lg:grid-cols-3 max-lg:grid-rows-[minmax(240px,min(52dvh,32rem))_minmax(0,1fr)] lg:grid-rows-1">
-          {/* Chat Sidebar */}
-          <Card className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden shadow-md border-primary/20 lg:col-span-1">
-            <CardHeader className="space-y-2 py-3 px-4 bg-primary/5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle className="text-sm flex items-center gap-2">
-                  <BrainCircuit className="h-4 w-4 text-primary" />
-                  AI Assistant
-                </CardTitle>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleDeleteChat}
-                  disabled={isSending}
-                  title="Delete chat"
-                  className="text-destructive shrink-0"
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete chat
-                </Button>
-              </div>
-              <div className="flex flex-col gap-1">
-                <Label htmlFor="ai-llm-mode" className="text-xs text-muted-foreground">
-                  Model (chat + quality check)
-                </Label>
-                <select
-                  id="ai-llm-mode"
-                  className="w-full max-w-full rounded-md border bg-background px-2 py-1.5 text-sm"
-                  value={llmMode}
-                  onChange={(e) => setLlmMode(e.target.value as LlmMode)}
-                  disabled={isSending}
-                  title="Groq: fast Llama. Gemini: Google only. Both: Groq draft then Gemini merge."
-                >
-                  <option value="groq">Groq</option>
-                  <option value="gemini">Gemini</option>
-                  <option value="both">Both (Groq → Gemini)</option>
-                </select>
-              </div>
-              {fileName && (
-                <div className="flex items-center gap-2 rounded-md bg-primary/10 px-2 py-1.5 text-xs text-primary">
-                  <FileText className="h-3 w-3 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate" title={fileName}>
-                    {fileName}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFileUrl(null);
-                      setFileName(null);
-                    }}
-                    className="shrink-0 rounded p-1 hover:bg-primary/20"
-                    title="Remove PDF"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              )}
-            </CardHeader>
-            <CardContent className="isolate flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-              <div
-                ref={scrollRef}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-y-auto px-4 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch] touch-pan-y"
-              >
-                <div className="py-4 space-y-4">
-                  {messages.map((m, i) => (
-                    <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} group mb-4`}>
-                      <div className="flex items-start gap-2 max-w-[85%]">
-                        {m.role === 'user' && !isSending && (
-                          <button 
-                            onClick={() => handleEditMessage(i)}
-                            className="p-1 mt-1 text-muted-foreground hover:text-primary opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                            title="Edit message"
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </button>
-                        )}
-                        <div className={`rounded-lg p-3 text-sm ${
-                          m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted border'
-                        }`}>
-                          {m.content}
-                        </div>
-                      </div>
-                    </div>
+            <div ref={box} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-sm" aria-live="polite">
+              {!messages.length && loaded && (
+                <div className="space-y-3">
+                  <p className="text-muted-foreground">Ask a doubt, ask for questions, or attach a question paper. New questions come in the list, and nothing is saved until you press Save.</p>
+                  {IDEAS.map((t) => (
+                    <button key={t} type="button" className="block w-full rounded border px-3 py-2 text-left hover:bg-muted" onClick={() => send(t)}>{t}</button>
                   ))}
-                  {isSending && (
-                    <div className="flex justify-start">
-                      <div className="bg-muted border rounded-lg p-3">
-                        <Loader2 className="h-4 w-4 animate-spin text-primary" />
-                      </div>
-                    </div>
+                </div>
+              )}
+              {messages.map((m, i) => (
+                <div key={i} className={`group flex items-start gap-1 ${m.role === 'user' ? 'justify-end' : ''}`}>
+                  {m.role === 'user' && !busy && (
+                    <Button variant="ghost" size="icon" className="h-7 w-7 opacity-0 focus:opacity-100 group-hover:opacity-100" aria-label="Edit and send again"
+                      onClick={() => { setInput(m.content.replace(/^File: .*\n?/, '')); setMessages(messages.slice(0, i)); setProblem(''); }}><Pencil className="h-3.5 w-3.5" /></Button>
                   )}
-                  <div ref={messagesEndRef} />
+                  <div className={`max-w-[88%] rounded px-3 py-2 ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}><ChatText text={m.content} /></div>
                 </div>
-              </div>
-              
-              <div className="relative z-30 mt-auto shrink-0 border-t bg-card p-3 shadow-[0_-8px_24px_-8px_rgba(0,0,0,0.15)] sm:p-4">
-                <div className="flex gap-2">
-                  <input 
-                    type="file" 
-                    className="hidden" 
-                    ref={fileInputRef} 
-                    onChange={handleFileUpload}
-                    accept=".pdf,.png,.jpg,.jpeg,.webp,.gif"
-                  />
-                  <Button 
-                    variant="outline" 
-                    size="icon" 
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={isUploading || isSending}
-                    title="Upload PDF or Image (supports Telugu, Hindi, English)"
-                  >
-                    <Upload className="h-4 w-4" />
-                  </Button>
-                  <div className="flex-1 relative">
-                    <Input 
-                      placeholder="Type a request..." 
-                      className="pr-10"
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleSendMessage()}
-                    />
-                    <Button 
-                      size="icon" 
-                      variant="ghost" 
-                      className="absolute right-0 top-0 h-full"
-                      onClick={handleSendMessage}
-                      disabled={isSending || (!input.trim() && !fileUrl)}
-                    >
-                      <Send className="h-4 w-4" />
-                    </Button>
-                  </div>
+              ))}
+              {busy && <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{status}</p>}
+              {problem && (
+                <div role="alert" className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2">
+                  <p>{problem}</p>
+                  {messages[messages.length - 1]?.role === 'user' && (
+                    <Button variant="outline" size="sm" className="mt-2" onClick={() => run(messages, lastFile.current)}><RotateCcw className="mr-1 h-4 w-4" />Try again</Button>
+                  )}
                 </div>
-              </div>
-            </CardContent>
-          </Card>
+              )}
+            </div>
 
-          {/* Question Preview Area */}
-          <div className="lg:col-span-2 flex flex-col h-full min-h-0 overflow-hidden">
-            <Card className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden shadow-lg">
-              <CardHeader className="flex flex-row items-center justify-between py-3 px-6 border-b">
-                <div>
-                  <CardTitle className="text-lg">Generated Questions</CardTitle>
-                  <CardDescription>{generatedQuestions.length} questions in preview</CardDescription>
+            <div className="space-y-2 border-t p-3">
+              {file && (
+                <div className="flex items-center gap-2 rounded bg-muted px-2 py-1 text-sm">
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  <Button variant="ghost" size="icon" className="h-6 w-6" aria-label="Remove the file" onClick={() => setFile(null)}><X className="h-4 w-4" /></Button>
                 </div>
-                {generatedQuestions.length > 0 && (
-                  <Button onClick={handleSaveAll} disabled={isSaving}>
-                    {isSaving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
-                    Save {generatedQuestions.filter(q => q.isValid).length} Questions
+              )}
+              <div className="flex items-end gap-2">
+                <input ref={picker} type="file" className="hidden" accept={FILE_TYPES.join(',')} onChange={(e) => { attach(e.target.files?.[0]); e.target.value = ''; }} />
+                <Button variant="outline" size="icon" aria-label="Attach a PDF or photo" title="Attach a PDF or photo" disabled={busy} onClick={() => picker.current?.click()}><Paperclip className="h-4 w-4" /></Button>
+                <Textarea aria-label="Your message" rows={2} className="max-h-40 min-h-[2.5rem] resize-none" value={input}
+                  placeholder={file ? 'Optional: pages 3 to 7, or what to do with it' : 'Write your message'}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+                {busy
+                  ? <Button variant="outline" size="icon" aria-label="Stop" title="Stop" onClick={() => stop.current.abort()}><Square className="h-4 w-4" /></Button>
+                  : <Button size="icon" aria-label="Send" disabled={!loaded || (!input.trim() && !file)} onClick={() => send()}><Send className="h-4 w-4" /></Button>}
+              </div>
+            </div>
+          </section>
+
+          <section aria-label="Questions to review" className="min-w-0 space-y-4">
+            {list.length === 0 ? (
+              <div className="rounded border border-dashed p-8 text-center text-sm text-muted-foreground">Questions you ask for appear here, numbered. You can then write "make question 2 harder".</div>
+            ) : (
+              <>
+                <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 rounded border bg-background p-3">
+                  <span className="font-medium">{list.length} to review, {chosen.length} ticked</span>
+                  <Button variant="outline" size="sm" onClick={() => setList((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
+                  <Button size="sm" className="ml-auto" disabled={!chosen.length || saving || busy || !examId} onClick={save}>
+                    {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{examId ? `Save ${chosen.length} to the exam` : 'Choose an exam to save'}
                   </Button>
-                )}
-              </CardHeader>
-              <CardContent className="flex flex-col flex-1 p-0 overflow-hidden min-h-0">
-                {generatedQuestions.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-center justify-center text-muted-foreground p-12 text-center">
-                    <Sparkles className="h-12 w-12 mb-4 opacity-20" />
-                    <h3 className="text-lg font-medium mb-1">No questions generated yet</h3>
-                    <p className="text-sm max-w-xs">
-                      Use the AI Assistant on the left to generate new questions or analyze an uploaded PDF.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-auto p-6 [scrollbar-gutter:stable] [-webkit-overflow-scrolling:touch] touch-pan-y">
-                    <div className="space-y-6 pb-6">
-                      {generatedQuestions.map((q) => (
-                        <div key={q.id} className="relative group">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="absolute -top-2 -right-2 h-8 w-8 rounded-full bg-background shadow-md opacity-0 group-hover:opacity-100 transition-opacity z-10"
-                            onClick={() => setGeneratedQuestions(prev => prev.filter(item => item.id !== q.id))}
-                          >
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                          <QuestionPreviewCard
-                            question={q}
-                            sectionName={(q as any).sectionName || 'General'}
-                            onUpdate={handleUpdateQuestion}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+                </div>
+                {list.map((c, i) => (
+                  <CandidateCard key={c.id} number={i + 1} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onRemove={() => setList((l) => l.filter((x) => x.id !== c.id))}
+                    onCheck={async () => {
+                      stop.current = new AbortController();
+                      try { await check([c.id]); } catch (e) { toast.error((e as Error).message); } finally { setStatus(''); }
+                    }} />
+                ))}
+              </>
+            )}
+          </section>
         </div>
       </div>
     </AdminLayout>

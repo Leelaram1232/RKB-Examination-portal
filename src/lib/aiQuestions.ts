@@ -1,0 +1,101 @@
+import { supabase } from '@/integrations/supabase/client';
+import { callServer } from '@/lib/supabase';
+import { cleanFigure, drawFigure, svgToJpeg, type AnyFigure } from '@/lib/figures';
+import { rememberLocalPreview } from '@/lib/storageUrl';
+import type { QuestionToSave } from '@/lib/saveQuestions';
+import type { QuestionType } from '../../supabase/functions/_shared/examFormats';
+import type { GeneratedQuestion } from '../../supabase/functions/_shared/questionGen';
+import { judgeAnswer } from '../../supabase/functions/_shared/scoring';
+
+/** What the AI pages (Write new questions, Chat) share. */
+export type Check =
+  | { status: 'checking' | 'edited' | 'unchecked' }
+  | { status: 'agrees' | 'differs' | 'unsure'; answer: string | null; note: string; independent: boolean };
+
+/** A question on the page that is not saved yet. */
+export interface Candidate extends QuestionToSave {
+  selected: boolean;
+  figure: AnyFigure | null;
+  /** The question needs a diagram that could not be drawn. */
+  figureFailed: boolean;
+  /** The AI that wrote it; empty when it was copied or read from a file. */
+  writer: string;
+  check: Check;
+  /** Name of the exam or file it comes from. */
+  from?: string;
+}
+
+export const CHECK_BATCH = 3;
+const RETRIES = 3;
+const RETRY_SECONDS = 25;
+
+export const newId = () => crypto.randomUUID();
+export const dbType = (q: QuestionToSave): QuestionType => (q.questionType === 'FILL_BLANK' ? 'NUMERICAL' : q.questionType || 'MCQ');
+export const mentionsFigure = (text: string) => /\b(as shown|shown in|(?:in|from) the (?:figure|diagram|graph|circuit)|the (?:given|adjoining|following) (?:figure|diagram|graph|circuit))\b/i.test(text);
+
+/** Calls an AI function. The free AI plans allow a few requests each minute, so a busy AI is asked again. */
+export async function askAi<T>(name: string, body: object, stopped: () => boolean, onWait?: (seconds: number) => void): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callServer<T>(name, body, 'The AI did not answer. Please try again.');
+    } catch (e) {
+      const busy = /busy|too many|429/i.test((e as Error).message);
+      if (!busy || attempt >= RETRIES || stopped()) throw e;
+      for (let s = RETRY_SECONDS; s > 0 && !stopped(); s--) {
+        onWait?.(s);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      if (stopped()) throw e;
+    }
+  }
+}
+
+export function toCandidate(q: GeneratedQuestion, more: { section: string; marks: number; writer: string }): Candidate {
+  const figure = cleanFigure(q.figure);
+  const isNumber = q.question_type === 'NUMERICAL';
+  const inText = isNumber || q.question_type === 'MULTI';
+  return {
+    id: newId(), questionNumber: 0, questionText: q.question_text, sectionName: more.section, subject: q.chapter,
+    optionA: q.options?.[0] ?? '', optionB: q.options?.[1] ?? '', optionC: q.options?.[2] ?? '', optionD: q.options?.[3] ?? '',
+    questionType: isNumber ? 'FILL_BLANK' : q.question_type as Exclude<QuestionType, 'NUMERICAL'>,
+    correctOption: inText ? '' : q.answer, correctAnswer: inText ? q.answer : null,
+    marks: more.marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: null, solution: q.solution,
+    figure, figureFailed: !figure && (!!q.figure || mentionsFigure(q.question_text)),
+    writer: more.writer, selected: false, check: { status: 'unchecked' },
+  };
+}
+
+/** The other AI solves the questions without seeing the answers; only then are the two compared. */
+export async function checkAnswers(batch: Candidate[], stopped: () => boolean, onWait?: (seconds: number) => void): Promise<Check[]> {
+  const res = await askAi<{ independent: boolean; results: { answer: string | null; confidence: number; note: string }[] }>('generate-questions', {
+    action: 'check',
+    writer: batch[0].writer,
+    questions: batch.map((c) => ({
+      question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl,
+      options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD],
+    })),
+  }, stopped, onWait);
+  return batch.map((c, i) => {
+    const r = res.results[i];
+    const agrees = !!r?.answer && judgeAnswer(
+      { question_type: dbType(c), correct_option: c.correctOption || null, correct_answer: c.correctAnswer || null },
+      { selected_option: r.answer.toUpperCase().replace(/[^A-D]/g, ''), text_answer: r.answer },
+    ).status === 'correct';
+    return { status: !r?.answer || r.confidence < 0.5 ? 'unsure' : agrees ? 'agrees' : 'differs', answer: r?.answer ?? null, note: r?.note || '', independent: res.independent };
+  });
+}
+
+/** Uploads the drawn diagram, and marks questions whose answer nobody confirmed. */
+export async function readyToSave(c: Candidate, onUploaded: (imageUrl: string) => void): Promise<QuestionToSave> {
+  let imageUrl = c.imageUrl;
+  if (!imageUrl && c.figure) {
+    const { blob } = await svgToJpeg(drawFigure(c.figure));
+    const path = `question-images/figure-${newId()}.jpg`;
+    const { error } = await supabase.storage.from('question-uploads').upload(path, blob, { contentType: 'image/jpeg' });
+    if (error) throw new Error(`The diagram could not be saved: ${error.message}`);
+    imageUrl = supabase.storage.from('question-uploads').getPublicUrl(path).data.publicUrl;
+    rememberLocalPreview(imageUrl, blob);
+    onUploaded(imageUrl); // not uploaded twice if the save has to be repeated
+  }
+  return { ...c, imageUrl, needsReview: !c.from && c.check.status !== 'agrees' && c.check.status !== 'edited' };
+}

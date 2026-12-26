@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Copy, ExternalLink, Globe, Loader2, RefreshCw, Save, Sparkles, Square, Trash2 } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Loader2, Save, Sparkles, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
-import { QuestionPreviewCard } from '@/components/admin/QuestionPreviewCard';
-import { MathRenderer } from '@/components/exam/MathRenderer';
-import { Badge } from '@/components/ui/badge';
+import { CandidateCard } from '@/components/admin/CandidateCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -16,63 +14,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { cleanFigure, drawFigure, svgToJpeg, type AnyFigure } from '@/lib/figures';
-import { rememberLocalPreview } from '@/lib/storageUrl';
+import { askAi, checkAnswers, CHECK_BATCH as BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
 import { chaptersFor, OFFICIAL_PAPERS } from '@/lib/syllabus';
 import { checkFormat, getFormat, TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
-import { judgeAnswer } from '../../../supabase/functions/_shared/scoring';
 import type { GeneratedQuestion } from '../../../supabase/functions/_shared/questionGen';
-
-type Check =
-  | { status: 'checking' | 'edited' | 'unchecked' }
-  | { status: 'agrees' | 'differs' | 'unsure'; answer: string | null; note: string; independent: boolean };
-
-interface Candidate extends QuestionToSave {
-  selected: boolean;
-  figure: AnyFigure | null;
-  /** The question needs a diagram that could not be drawn. */
-  figureFailed: boolean;
-  writer: string;
-  check: Check;
-  /** Name of the exam it was copied from. */
-  from?: string;
-}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- rows also carry columns that are newer than the generated types
 type Row = Record<string, any>;
 interface Part { subject: string; type: QuestionType; marks: number; count: number }
 
-const BATCH = 3;
 const COPY_LIMIT = 200;
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const sample = <T,>(list: T[], n: number) => [...list].sort(() => Math.random() - 0.5).slice(0, n);
-const newId = () => crypto.randomUUID();
-const dbType = (q: QuestionToSave): QuestionType => (q.questionType === 'FILL_BLANK' ? 'NUMERICAL' : q.questionType || 'MCQ');
-const mentionsFigure = (text: string) => /\b(as shown|shown in|(?:in|from) the (?:figure|diagram|graph|circuit)|the (?:given|adjoining|following) (?:figure|diagram|graph|circuit))\b/i.test(text);
-
-async function callGenerator<T>(body: Record<string, unknown>, stopped: () => boolean): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const { data, error } = await supabase.functions.invoke('generate-questions', { body });
-    if (error) throw new Error('The question generator did not answer. Check that the generate-questions function is deployed and that you are signed in.');
-    if (data?.success) return data as T;
-    // The free AI plans allow a few questions each minute.
-    if (!data?.busy || attempt >= 3 || stopped()) throw new Error(data?.error || 'The question generator failed');
-    for (let s = 0; s < 25 && !stopped(); s++) await wait(1000);
-  }
-}
-
-function CheckBadge({ check, writer }: { check: Check; writer: string }) {
-  switch (check.status) {
-    case 'checking': return <Badge variant="outline"><Loader2 className="mr-1 h-3 w-3 animate-spin" />Second AI is solving it</Badge>;
-    case 'agrees': return <Badge className="bg-success"><CheckCircle2 className="mr-1 h-3 w-3" />{check.independent ? 'Second AI got the same answer' : 'Same AI solved it again: same answer'}</Badge>;
-    case 'differs': return <Badge variant="destructive"><AlertTriangle className="mr-1 h-3 w-3" />Second AI got {check.answer}</Badge>;
-    case 'unsure': return <Badge variant="outline" className="border-warning"><AlertTriangle className="mr-1 h-3 w-3" />Second AI is not sure</Badge>;
-    case 'edited': return <Badge variant="secondary">Edited by you</Badge>;
-    default: return writer ? <Badge variant="outline" className="border-warning">Answer not checked</Badge> : null;
-  }
-}
-
 export default function QuestionGenerator() {
   const [params, setParams] = useSearchParams();
   const examId = params.get('exam') || '';
@@ -139,30 +92,11 @@ export default function QuestionGenerator() {
   const patch = (id: string, change: Partial<Candidate> | ((c: Candidate) => Partial<Candidate>)) =>
     setCandidates((list) => list.map((c) => (c.id === id ? { ...c, ...(typeof change === 'function' ? change(c) : change) } : c)));
 
-  /** The other AI solves the questions without seeing the answers; only then are the two compared. */
   const checkBatch = async (batch: Candidate[]) => {
     batch.forEach((c) => patch(c.id, { check: { status: 'checking' } }));
     try {
-      const res = await callGenerator<{ independent: boolean; results: { answer: string | null; confidence: number; note: string }[] }>({
-        action: 'check',
-        writer: batch[0].writer,
-        questions: batch.map((c) => ({
-          question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl,
-          options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD],
-        })),
-      }, () => stop.current);
-      batch.forEach((c, i) => {
-        const r = res.results[i];
-        const agrees = !!r?.answer && judgeAnswer(
-          { question_type: dbType(c), correct_option: c.correctOption || null, correct_answer: c.correctAnswer || null },
-          { selected_option: r.answer.toUpperCase().replace(/[^A-D]/g, ''), text_answer: r.answer },
-        ).status === 'correct';
-        const status = !r?.answer || r.confidence < 0.5 ? 'unsure' : agrees ? 'agrees' : 'differs';
-        patch(c.id, (now) => (now.check.status !== 'checking' ? {} : {
-          check: { status, answer: r?.answer ?? null, note: r?.note || '', independent: res.independent },
-          selected: status === 'agrees' && !now.figureFailed,
-        }));
-      });
+      const checks = await checkAnswers(batch, () => stop.current);
+      batch.forEach((c, i) => patch(c.id, (now) => (now.check.status !== 'checking' ? {} : { check: checks[i], selected: checks[i].status === 'agrees' && !now.figureFailed })));
     } catch (e) {
       batch.forEach((c) => patch(c.id, { check: { status: 'unchecked' } }));
       throw e;
@@ -185,7 +119,7 @@ export default function QuestionGenerator() {
         if (useWeb && !notes.has(part.subject)) {
           setProgress(`Looking online: recent ${part.subject} questions…`);
           try {
-            notes.set(part.subject, (await callGenerator<{ notes: string }>({ action: 'research', format: exam.exam_format, subject: part.subject, chapters: chosen }, () => stop.current)).notes);
+            notes.set(part.subject, (await askAi<{ notes: string }>('generate-questions', { action: 'research', format: exam.exam_format, subject: part.subject, chapters: chosen }, () => stop.current)).notes);
           } catch (e) {
             notes.set(part.subject, '');
             toast.warning(`${e instanceof Error ? e.message : 'Web search failed'}. Continuing without it.`);
@@ -196,7 +130,7 @@ export default function QuestionGenerator() {
         let left = part.count;
         for (let tries = Math.ceil(part.count / BATCH) + 2; left > 0 && tries > 0 && !stop.current; tries--) {
           setProgress(`Writing ${part.subject}, ${TYPE_NAMES[part.type]}: ${done} of ${total} ready`);
-          const res = await callGenerator<{ model: string; questions: GeneratedQuestion[]; dropped: number }>({
+          const res = await askAi<{ model: string; questions: GeneratedQuestion[]; dropped: number }>('generate-questions', {
             action: 'write', format: exam.exam_format, subject: part.subject, type: part.type, count: Math.min(BATCH, left),
             chapters: sample(pool, BATCH), difficulty, diagrams, instructions: instructions || undefined,
             examples: sample(examples, 3).map((q) => [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].filter(Boolean).join(' | ')),
@@ -204,19 +138,7 @@ export default function QuestionGenerator() {
             research: notes.get(part.subject) || undefined,
           }, () => stop.current);
           dropped += res.dropped;
-          const batch = res.questions.slice(0, left).map((q): Candidate => {
-            const figure = cleanFigure(q.figure);
-            const isNumber = q.question_type === 'NUMERICAL';
-            return {
-              id: newId(), questionNumber: 0, questionText: q.question_text, sectionName: part.subject, subject: q.chapter,
-              optionA: q.options?.[0] ?? '', optionB: q.options?.[1] ?? '', optionC: q.options?.[2] ?? '', optionD: q.options?.[3] ?? '',
-              questionType: isNumber ? 'FILL_BLANK' : q.question_type as Exclude<QuestionType, 'NUMERICAL'>,
-              correctOption: isNumber || q.question_type === 'MULTI' ? '' : q.answer, correctAnswer: isNumber || q.question_type === 'MULTI' ? q.answer : null,
-              marks: part.marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: null, solution: q.solution,
-              figure, figureFailed: !figure && (!!q.figure || mentionsFigure(q.question_text)),
-              writer: res.model, selected: false, check: { status: 'unchecked' },
-            };
-          });
+          const batch = res.questions.slice(0, left).map((q) => toCandidate(q, { section: part.subject, marks: part.marks, writer: res.model }));
           if (!batch.length) continue;
           written.push(...batch.map((c) => c.questionText));
           setCandidates((list) => [...list, ...batch]);
@@ -268,19 +190,7 @@ export default function QuestionGenerator() {
     setSaving(true);
     try {
       const ready: QuestionToSave[] = [];
-      for (const c of chosen) {
-        let imageUrl = c.imageUrl;
-        if (!imageUrl && c.figure) {
-          const { blob } = await svgToJpeg(drawFigure(c.figure));
-          const path = `question-images/figure-${newId()}.jpg`;
-          const { error } = await supabase.storage.from('question-uploads').upload(path, blob, { contentType: 'image/jpeg' });
-          if (error) throw new Error(`The diagram could not be saved: ${error.message}`);
-          imageUrl = supabase.storage.from('question-uploads').getPublicUrl(path).data.publicUrl;
-          rememberLocalPreview(imageUrl, blob);
-          patch(c.id, { imageUrl }); // not uploaded twice if the save has to be repeated
-        }
-        ready.push({ ...c, imageUrl, needsReview: !c.from && c.check.status !== 'agrees' && c.check.status !== 'edited' });
-      }
+      for (const c of chosen) ready.push(await readyToSave(c, (imageUrl) => patch(c.id, { imageUrl })));
       const n = await saveQuestions(examId, null, ready);
       const ids = new Set(chosen.map((c) => c.id));
       setCandidates((list) => list.filter((c) => !ids.has(c.id)));
@@ -465,31 +375,8 @@ export default function QuestionGenerator() {
               </Button>
             </div>
             {candidates.map((c) => (
-              <div key={c.id} className="space-y-2 rounded border p-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Checkbox checked={c.selected} aria-label="Use this question" onCheckedChange={(on) => patch(c.id, { selected: on === true })} />
-                  {c.from ? <Badge variant="secondary">From {c.from}</Badge> : <CheckBadge check={c.check} writer={c.writer} />}
-                  {c.figureFailed && !c.imageUrl && <Badge variant="destructive">Needs a picture: edit and upload one</Badge>}
-                  <div className="ml-auto flex gap-1">
-                    <Button size="sm" variant="ghost" disabled={busy || c.check.status === 'checking'} onClick={() => recheck(c)}><RefreshCw className="mr-1 h-4 w-4" />{c.writer ? 'Check again' : 'Check the answer'}</Button>
-                    <Button size="sm" variant="ghost" aria-label="Remove this question" onClick={() => setCandidates((l) => l.filter((x) => x.id !== c.id))}><Trash2 className="h-4 w-4" /></Button>
-                  </div>
-                </div>
-                {'note' in c.check && c.check.status !== 'agrees' && c.check.note && <p className="text-sm text-warning ">Second AI: {c.check.note}</p>}
-                {c.figure && !c.imageUrl && (
-                  <div className="relative mx-auto w-fit">
-                    <img className="max-h-64 rounded border bg-white" alt="Diagram for this question" src={`data:image/svg+xml;utf8,${encodeURIComponent(drawFigure(c.figure))}`} />
-                    <Button size="sm" variant="ghost" className="absolute right-1 top-1" aria-label="Remove the diagram" onClick={() => patch(c.id, { figure: null, figureFailed: mentionsFigure(c.questionText) })}><Trash2 className="h-4 w-4" /></Button>
-                  </div>
-                )}
-                <QuestionPreviewCard question={c} sectionName={c.sectionName || ''} onUpdate={(u) => patch(c.id, (now) => ({ ...now, ...u, figure: now.figure, figureFailed: now.figureFailed, check: { status: 'edited' }, selected: u.isValid }))} />
-                {c.solution && (
-                  <details className="text-sm">
-                    <summary className="cursor-pointer font-medium">Solution</summary>
-                    <div className="mt-2 whitespace-pre-wrap"><MathRenderer content={c.solution} /></div>
-                  </details>
-                )}
-              </div>
+              <CandidateCard key={c.id} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onCheck={() => recheck(c)}
+                onRemove={() => setCandidates((l) => l.filter((x) => x.id !== c.id))} />
             ))}
           </section>
         )}
