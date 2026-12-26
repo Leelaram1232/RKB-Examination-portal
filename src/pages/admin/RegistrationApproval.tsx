@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle, XCircle, Clock, Eye, Search, User, Power, RefreshCw, Mail, Bell } from 'lucide-react';
+import { StorageImage } from '@/lib/storageUrl';
+import { CheckCircle, XCircle, Clock, Eye, Search, User, Power, RefreshCw, Mail, Bell, Download } from 'lucide-react';
+import { downloadCsv } from '@/lib/csv';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -506,6 +508,33 @@ const RegistrationApproval = () => {
         <Card>
           <CardContent className="pt-6">
             <div className="flex flex-col md:flex-row gap-4">
+              <Button
+                variant="outline"
+                className="md:order-last"
+                disabled={!filteredRegistrations.length}
+                onClick={() => downloadCsv('registrations', filteredRegistrations, [
+                  { header: 'Registration No', value: (r) => r.registration_number },
+                  { header: 'Name', value: (r) => r.full_name },
+                  { header: 'Email', value: (r) => r.email },
+                  { header: 'Mobile', value: (r) => r.mobile },
+                  { header: 'Gender', value: (r) => r.gender },
+                  { header: 'Date of birth', value: (r) => r.date_of_birth },
+                  { header: 'Class', value: (r) => r.class },
+                  { header: 'School', value: (r) => r.school_name },
+                  { header: 'Board', value: (r) => r.board },
+                  { header: 'City', value: (r) => r.city },
+                  { header: 'State', value: (r) => r.state },
+                  { header: 'Exam', value: (r) => r.exams?.exam_name },
+                  { header: 'Status', value: (r) => r.approval_status },
+                  { header: 'Payment', value: (r) => r.payment_status },
+                  { header: 'Amount', value: (r) => r.payment_amount },
+                  { header: 'Transaction', value: (r) => r.transaction_id },
+                  { header: 'Login enabled', value: (r) => (r.exam_login_enabled ? 'yes' : 'no') },
+                  { header: 'Registered at', value: (r) => r.created_at },
+                ])}
+              >
+                <Download className="w-4 h-4 mr-2" /> Export CSV
+              </Button>
               <div className="flex-1 relative">
                 <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                 <Input
@@ -817,7 +846,7 @@ const RegistrationApproval = () => {
                     {selectedRegistration.photo_url && (
                       <div>
                         <p className="text-sm text-muted-foreground mb-2">Photo</p>
-                        <img 
+                        <StorageImage 
                           src={selectedRegistration.photo_url} 
                           alt="Student photo" 
                           className="w-24 h-24 object-cover rounded-lg border"
@@ -827,7 +856,7 @@ const RegistrationApproval = () => {
                     {selectedRegistration.signature_url && (
                       <div>
                         <p className="text-sm text-muted-foreground mb-2">Signature</p>
-                        <img 
+                        <StorageImage 
                           src={selectedRegistration.signature_url} 
                           alt="Signature" 
                           className="h-16 object-contain rounded border bg-white p-1"

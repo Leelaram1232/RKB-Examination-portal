@@ -11,7 +11,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { registration_id } = await req.json();
+    const { registration_id, return_origin } = await req.json();
 
     console.log('=== CREATE CASHFREE ORDER START ===');
     console.log('Registration ID:', registration_id);
@@ -54,7 +54,7 @@ Deno.serve(async (req) => {
       console.error('Profile fetch failed:', profileError);
       throw new Error('Student profile not found');
     }
-    console.log('Profile found:', profile.full_name);
+    console.log('Profile found for student:', registration.student_id);
 
     // Check if already paid
     if (registration.payment_status === 'completed') {
@@ -73,6 +73,22 @@ Deno.serve(async (req) => {
     const appId = Deno.env.get('CASHFREE_APP_ID');
     const secretKey = Deno.env.get('CASHFREE_SECRET_KEY');
     const environment = Deno.env.get('CASHFREE_ENVIRONMENT') || 'sandbox';
+
+    // Where Cashfree sends the student back. Only allow-listed origins (no open redirect).
+    // PUBLIC_SITE_URL: production site (default https://rkbems.site)
+    // ALLOWED_RETURN_ORIGINS: optional extra comma-separated origins
+    // localhost is accepted only in sandbox mode, for local testing.
+    const trimSlash = (u: string) => u.trim().replace(/\/+$/, '');
+    const siteUrl = trimSlash(Deno.env.get('PUBLIC_SITE_URL') || 'https://rkbems.site');
+    const allowedOrigins = new Set([
+      siteUrl,
+      ...(Deno.env.get('ALLOWED_RETURN_ORIGINS') || '').split(',').map(trimSlash).filter(Boolean),
+    ]);
+    const requestedOrigin = typeof return_origin === 'string' ? trimSlash(return_origin) : '';
+    const isLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(requestedOrigin);
+    const returnBase = allowedOrigins.has(requestedOrigin) || (environment !== 'production' && isLocal)
+      ? requestedOrigin
+      : siteUrl;
     
     if (!appId || !secretKey) {
       throw new Error('Cashfree credentials not configured');
@@ -110,7 +126,7 @@ Deno.serve(async (req) => {
         customer_phone: formattedPhone,
       },
       order_meta: {
-        return_url: `https://rkbems.site/payment-status?order_id=${orderId}&registration_id=${registration_id}`,
+        return_url: `${returnBase}/payment-status?order_id=${orderId}&registration_id=${registration_id}`,
         // Webhook goes to Lovable Cloud where cashfree-webhook function is deployed
         notify_url: `${lovableCloudUrl}/functions/v1/cashfree-webhook`,
       },

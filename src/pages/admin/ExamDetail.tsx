@@ -21,6 +21,8 @@ import { Badge } from '@/components/ui/badge';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
+import { FormatCheckCard } from '@/components/admin/FormatCheckCard';
 
 interface Exam {
   id: string;
@@ -46,6 +48,9 @@ interface Exam {
   proctoring_enabled: boolean | null;
   max_violations: number | null;
   auto_submit_on_violations: boolean | null;
+  app_test_id?: string | null;
+  exam_format?: string | null;
+  results_published?: boolean | null;
 }
 
 interface Stats {
@@ -75,6 +80,7 @@ const ExamDetail = () => {
   });
   const [isLoading, setIsLoading] = useState(true);
 
+  const [reload, setReload] = useState(0);
   useEffect(() => {
     const fetchExamDetails = async () => {
       if (!id) return;
@@ -120,7 +126,7 @@ const ExamDetail = () => {
     };
 
     fetchExamDetails();
-  }, [id, navigate]);
+  }, [id, navigate, reload]);
 
   const formatStatus = (status: string) => {
     return status.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
@@ -173,6 +179,8 @@ const ExamDetail = () => {
             </Button>
           </div>
         </div>
+
+        <AppConnectionCard exam={exam} onOpened={(changes) => setExam((prev) => (prev ? { ...prev, ...changes } : prev))} />
 
         {/* Status & Quick Stats */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -230,6 +238,8 @@ const ExamDetail = () => {
             </CardContent>
           </Card>
         </div>
+
+        <FormatCheckCard examId={exam.id} formatId={exam.exam_format} total={exam.total_marks} passing={exam.passing_marks} onChanged={() => setReload((n) => n + 1)} />
 
         {/* Exam Details */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

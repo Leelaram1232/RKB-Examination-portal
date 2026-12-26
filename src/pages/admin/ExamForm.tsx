@@ -37,6 +37,7 @@ import {
 import { Checkbox } from '@/components/ui/checkbox';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { Label } from '@/components/ui/label';
@@ -44,6 +45,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar } from '@/components/ui/calendar';
 import { CalendarIcon } from 'lucide-react';
 import { format } from 'date-fns';
+import { EXAM_FORMATS, formatMarking, formatQuestions, formatTotal, getFormat } from '../../../supabase/functions/_shared/examFormats';
 
 interface Subject {
   id: string;
@@ -61,15 +63,15 @@ const examSchema = z.object({
   duration_minutes: z.coerce.number().min(1, 'Duration must be at least 1 minute'),
   total_marks: z.coerce.number().min(1, 'Total marks must be at least 1'),
   passing_marks: z.coerce.number().min(0),
+  exam_format: z.string().default(''),
   marks_per_question: z.coerce.number().min(1).default(4),
-  marks_per_wrong: z.coerce.number().min(0).default(1),
   registration_start: z.string().min(1, 'Registration start date is required'),
   registration_end: z.string().min(1, 'Registration end date is required'),
   eligibility_class: z.string().optional(),
   eligibility_category: z.string().optional(),
   eligibility_year: z.string().optional(),
   negative_marking: z.boolean().default(false),
-  negative_mark_value: z.coerce.number().min(0).default(0.25),
+  negative_mark_value: z.coerce.number().min(0).default(1),
   status: z.enum(['draft', 'registration_open', 'registration_closed', 'conducted', 'results_published']),
   is_active: z.boolean().default(true),
   proctoring_enabled: z.boolean().default(false),
@@ -78,6 +80,13 @@ const examSchema = z.object({
   voice_monitoring_enabled: z.boolean().default(false),
   screen_recording_enabled: z.boolean().default(false),
   liberty_level: z.enum(['strict', 'moderate', 'relaxed']).default('moderate'),
+  rank_tie_break: z.enum(['maths_then_wrong', 'fewer_wrong', 'none']).default('maths_then_wrong'),
+  show_answers_after_results: z.boolean().default(false),
+  calculator_enabled: z.boolean().default(false),
+  shuffle_questions: z.boolean().default(false),
+  shuffle_options: z.boolean().default(false),
+  reminders_enabled: z.boolean().default(true),
+  secondary_language: z.string().max(40).optional().nullable(),
   registration_type: z.enum(['free', 'paid']).default('free'),
   registration_amount: z.coerce.number().min(0).default(0),
   photo_required: z.boolean().default(false),
@@ -95,6 +104,8 @@ const ExamForm = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isFetching, setIsFetching] = useState(!!id);
   const isEditing = !!id;
+  const [savedFormat, setSavedFormat] = useState('');
+  const [fromApp, setFromApp] = useState(false);
 
   // Subject management
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -117,14 +128,14 @@ const ExamForm = () => {
       total_marks: 100,
       passing_marks: 40,
       marks_per_question: 4,
-      marks_per_wrong: 1,
+      exam_format: '',
       registration_start: '',
       registration_end: '',
       eligibility_class: '',
       eligibility_category: '',
       eligibility_year: '',
       negative_marking: false,
-      negative_mark_value: 0.25,
+      negative_mark_value: 1,
       status: 'draft',
       is_active: true,
       proctoring_enabled: false,
@@ -133,6 +144,13 @@ const ExamForm = () => {
       voice_monitoring_enabled: false,
       screen_recording_enabled: false,
       liberty_level: 'moderate',
+      rank_tie_break: 'maths_then_wrong',
+      show_answers_after_results: false,
+      calculator_enabled: false,
+      shuffle_questions: false,
+      shuffle_options: false,
+      reminders_enabled: true,
+      secondary_language: '',
       registration_type: 'free',
       registration_amount: 0,
       photo_required: false,
@@ -227,7 +245,10 @@ const ExamForm = () => {
         }
 
         if (data) {
+          setSavedFormat(data.exam_format || '');
+          setFromApp(!!data.app_test_id);
           form.reset({
+            exam_format: data.exam_format || '',
             exam_name: data.exam_name,
             exam_code: data.exam_code,
             description: data.description || '',
@@ -236,14 +257,16 @@ const ExamForm = () => {
             exam_time: data.exam_time,
             duration_minutes: data.duration_minutes,
             total_marks: data.total_marks,
-            passing_marks: data.passing_marks || 40,
+            passing_marks: data.passing_marks ?? 40,
+            marks_per_question: data.marks_per_question ?? 4,
             registration_start: data.registration_start.split('T')[0],
             registration_end: data.registration_end.split('T')[0],
             eligibility_class: data.eligibility_class || '',
             eligibility_category: data.eligibility_category || '',
             eligibility_year: data.eligibility_year || '',
             negative_marking: data.negative_marking || false,
-            negative_mark_value: data.negative_mark_value || 0.25,
+            // Scoring uses marks_per_wrong, so show that: it is what is really deducted.
+            negative_mark_value: data.marks_per_wrong ?? data.negative_mark_value ?? 1,
             status: data.status as ExamFormData['status'],
             is_active: data.is_active,
             proctoring_enabled: data.proctoring_enabled || false,
@@ -252,6 +275,13 @@ const ExamForm = () => {
             voice_monitoring_enabled: (data as any).voice_monitoring_enabled || false,
             screen_recording_enabled: (data as any).screen_recording_enabled || false,
             liberty_level: ((data as any).liberty_level as 'strict' | 'moderate' | 'relaxed') || 'moderate',
+            rank_tie_break: ((data as any).rank_tie_break as 'maths_then_wrong' | 'fewer_wrong' | 'none') || 'maths_then_wrong',
+            show_answers_after_results: !!(data as any).show_answers_after_results,
+            calculator_enabled: !!(data as any).calculator_enabled,
+            shuffle_questions: !!(data as any).shuffle_questions,
+            shuffle_options: !!(data as any).shuffle_options,
+            reminders_enabled: (data as any).reminders_enabled ?? true,
+            secondary_language: (data as any).secondary_language || '',
             registration_type: (data as any).registration_type || 'free',
             registration_amount: (data as any).registration_amount || 0,
             photo_required: (data as any).photo_required || false,
@@ -270,8 +300,24 @@ const ExamForm = () => {
     }
   }, [id, form, navigate]);
 
+  /** Fills in the official pattern. The marks of questions already in the exam change when the exam is saved. */
+  const chooseFormat = (value: string) => {
+    const chosen = getFormat(value);
+    form.setValue('exam_format', chosen ? chosen.id : '');
+    if (!chosen) return;
+    const first = chosen.subjects[0].parts[0];
+    const negative = Math.max(...chosen.subjects.flatMap((s) => s.parts.map((p) => p.negative)));
+    if (!fromApp) form.setValue('duration_minutes', chosen.minutes); // the RKB app owns the schedule of its tests
+    form.setValue('total_marks', formatTotal(chosen));
+    form.setValue('passing_marks', chosen.passing);
+    form.setValue('marks_per_question', first.marks);
+    form.setValue('negative_marking', negative > 0);
+    form.setValue('negative_mark_value', negative);
+  };
+
   const onSubmit = async (data: ExamFormData) => {
     setIsLoading(true);
+    const chosenFormat = getFormat(data.exam_format);
 
     const examData = {
       exam_name: data.exam_name,
@@ -284,7 +330,11 @@ const ExamForm = () => {
       total_marks: data.total_marks,
       passing_marks: data.passing_marks,
       marks_per_question: data.marks_per_question,
-      marks_per_wrong: data.marks_per_wrong,
+      // Only sent when used, so exams still save before the exam formats migration is applied.
+      ...(chosenFormat || savedFormat
+        ? { exam_format: chosenFormat?.id ?? null, marking: chosenFormat ? (formatMarking(chosenFormat) as unknown as Json) : null }
+        : {}),
+      marks_per_wrong: data.negative_mark_value, // the value scoring deducts
       registration_start: new Date(data.registration_start).toISOString(),
       registration_end: (() => {
         const d = new Date(data.registration_end);
@@ -304,6 +354,13 @@ const ExamForm = () => {
       voice_monitoring_enabled: data.voice_monitoring_enabled,
       screen_recording_enabled: data.screen_recording_enabled,
       liberty_level: data.liberty_level,
+      rank_tie_break: data.rank_tie_break,
+      show_answers_after_results: data.show_answers_after_results,
+      calculator_enabled: data.calculator_enabled,
+      shuffle_questions: data.shuffle_questions,
+      shuffle_options: data.shuffle_options,
+      reminders_enabled: data.reminders_enabled,
+      secondary_language: data.secondary_language?.trim() || null,
       registration_type: data.registration_type,
       registration_amount: data.registration_type === 'paid' ? data.registration_amount : 0,
       photo_required: data.photo_required,
@@ -843,7 +900,49 @@ const ExamForm = () => {
                 <CardDescription>Configure marks and grading options</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <FormField
+                  control={form.control}
+                  name="exam_format"
+                  render={({ field }) => {
+                    const chosen = getFormat(field.value);
+                    return (
+                      <FormItem>
+                        <FormLabel>Exam Format</FormLabel>
+                        <Select value={field.value || 'custom'} onValueChange={chooseFormat}>
+                          <FormControl>
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="custom">My own marks</SelectItem>
+                            {EXAM_FORMATS.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>
+                          {chosen
+                            ? `Full paper: ${formatQuestions(chosen)} questions, ${formatTotal(chosen)} marks, ${chosen.minutes} minutes. Each question type gets its official marks and negative marks. For a shorter test, change the duration and total. ${chosen.note ?? ''}`
+                            : 'Choose JEE or EAPCET to use the official marking.'}
+                        </FormDescription>
+                      </FormItem>
+                    );
+                  }}
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="marks_per_question"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Marks per Question</FormLabel>
+                        <FormControl>
+                          <Input type="number" min={1} step={1} {...field} />
+                        </FormControl>
+                        <FormDescription>EAPCET 1, JEE Main 4. Used for new questions.</FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
                   <FormField
                     control={form.control}
                     name="total_marks"
@@ -895,7 +994,10 @@ const ExamForm = () => {
                     )}
                   />
 
-                  {form.watch('negative_marking') && (
+                  {form.watch('negative_marking') && getFormat(form.watch('exam_format')) && (
+                    <p className="text-sm text-muted-foreground">The exam format sets the deduction for each question type.</p>
+                  )}
+                  {form.watch('negative_marking') && !getFormat(form.watch('exam_format')) && (
                     <FormField
                       control={form.control}
                       name="negative_mark_value"
@@ -903,7 +1005,7 @@ const ExamForm = () => {
                         <FormItem>
                           <FormLabel>Negative Mark Value</FormLabel>
                           <FormControl>
-                            <Input type="number" step="0.25" min={0} {...field} />
+                            <Input type="number" step="any" min={0} {...field} />
                           </FormControl>
                           <FormDescription>
                             Marks deducted per wrong answer
@@ -1057,6 +1159,126 @@ const ExamForm = () => {
                             <SelectItem value="relaxed">Relaxed</SelectItem>
                           </SelectContent>
                         </Select>
+                        <FormDescription>Also sets automatic camera monitoring sensitivity</FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="rank_tie_break"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Rank Tie-Break</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value}>
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select tie-break" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="maths_then_wrong">Mathematics marks, then fewer wrong</SelectItem>
+                            <SelectItem value="fewer_wrong">Fewer wrong answers</SelectItem>
+                            <SelectItem value="none">None (equal marks share rank)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormDescription>Students still tied after this share the same rank</FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="show_answers_after_results"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Show answers & solutions after results</FormLabel>
+                          <FormDescription>Students see each question with their answer, the correct answer and the solution on their scorecard</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="calculator_enabled"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">On-screen calculator</FormLabel>
+                          <FormDescription>Scientific calculator available during the exam</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="shuffle_questions"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Shuffle question order</FormLabel>
+                          <FormDescription>Each student gets a different order within each section</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="shuffle_options"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Shuffle option order</FormLabel>
+                          <FormDescription>Each student sees MCQ options A–D in a different order (scoring is unaffected)</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="reminders_enabled"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Send reminder emails</FormLabel>
+                          <FormDescription>Email approved students the day before the exam (needs the daily schedule, see docs/REMINDERS.md)</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="secondary_language"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Second language (optional)</FormLabel>
+                        <FormControl>
+                          <Input placeholder="e.g. Telugu or Hindi" maxLength={40} {...field} value={field.value ?? ''} />
+                        </FormControl>
+                        <FormDescription>Students can switch each question to this language when a translation is added (Questions → Translations & solutions)</FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}

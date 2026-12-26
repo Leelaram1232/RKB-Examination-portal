@@ -17,6 +17,8 @@ import { PublicLayout } from '@/components/layout/PublicLayout';
 import { useToast } from '@/hooks/use-toast';
 import { CameraGate } from '@/components/exam/CameraGate';
 
+import { markingLines } from '../../supabase/functions/_shared/examFormats';
+
 interface ExamSession {
   session_id: string;
   registration_id: string;
@@ -24,6 +26,7 @@ interface ExamSession {
   student_name: string;
   start_time: string;
   is_resume: boolean;
+  questions?: { question_type?: string | null; marks: number; negative_marks?: number | null }[];
   exam: {
     exam_name: string;
     duration_minutes: number;
@@ -133,13 +136,18 @@ export default function ExamInstructions() {
     return null;
   }
 
+  // Exams with a format have different marks for each question type.
+  const mixedMarking = (session.questions || []).some((q) => q.negative_marks != null || q.question_type === 'MULTI');
+
   const generalInstructions = [
     'The examination will start as soon as you click "Start Exam".',
     `Total time allotted is ${session.exam.duration_minutes} minutes.`,
     `The exam contains questions worth ${session.exam.total_marks} marks in total.`,
-    session.exam.negative_marking 
-      ? `Negative marking is applicable. ${session.exam.negative_mark_value} marks will be deducted for each wrong answer.`
-      : 'There is no negative marking for wrong answers.',
+    ...(mixedMarking
+      ? markingLines(session.questions || [], session.exam)
+      : [session.exam.negative_marking
+        ? `Negative marking is applicable. ${session.exam.negative_mark_value} marks will be deducted for each wrong answer.`
+        : 'There is no negative marking for wrong answers.']),
     'You can navigate between questions using the question palette on the right.',
     'You can mark questions for review and revisit them later.',
     'Your answers are saved automatically when you navigate to another question.',
@@ -199,7 +207,7 @@ export default function ExamInstructions() {
                 <BookOpen className="w-6 h-6 mx-auto mb-2 text-primary" />
                 <p className="text-sm text-muted-foreground">Negative Marks</p>
                 <p className="font-semibold">
-                  {session.exam.negative_marking ? session.exam.negative_mark_value : 'None'}
+                  {mixedMarking && session.exam.negative_marking ? 'See below' : session.exam.negative_marking ? session.exam.negative_mark_value : 'None'}
                 </p>
               </div>
               <div className="text-center p-4 bg-secondary/30 rounded-lg">

@@ -26,6 +26,7 @@ export function containsLatex(text: string): boolean {
 }
 
 // Normalize control characters that may have been produced by JSON parsing
+/* eslint-disable no-control-regex -- matching control characters is the purpose here */
 function normalizeLatexString(text: string): string {
   return text
     .replace(/\u0008/g, '\\b')
@@ -34,10 +35,11 @@ function normalizeLatexString(text: string): string {
     .replace(/\u0009/g, '\\t')
     .replace(/\u000b/g, '\\v');
 }
+/* eslint-enable no-control-regex */
 
 // Strip delimiters from a math string
 function stripDelimiters(math: string): string {
-  let s = math.trim();
+  const s = math.trim();
   if (s.startsWith('$$') && s.endsWith('$$')) return s.slice(2, -2);
   if (s.startsWith('\\[') && s.endsWith('\\]')) return s.slice(2, -2);
   if (s.startsWith('$') && s.endsWith('$')) return s.slice(1, -1);

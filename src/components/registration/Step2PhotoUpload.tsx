@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { StorageImage, rememberLocalPreview } from '@/lib/storageUrl';
 import { UseFormReturn } from 'react-hook-form';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -60,6 +61,8 @@ export const Step2PhotoUpload = ({
       const { data: { publicUrl } } = supabase.storage
         .from('student-uploads')
         .getPublicUrl(fileName);
+      // Bucket is private: preview from the device; admins see it via signed URLs
+      rememberLocalPreview(publicUrl, file);
 
       if (type === 'photo') {
         setValue('photo_url', publicUrl);
@@ -109,7 +112,7 @@ export const Step2PhotoUpload = ({
               {photoUrl ? (
                 <div className="space-y-4">
                   <div className="relative inline-block">
-                    <img 
+                    <StorageImage 
                       src={photoUrl} 
                       alt="Student" 
                       className="h-40 w-32 object-cover rounded-lg mx-auto"
@@ -163,7 +166,7 @@ export const Step2PhotoUpload = ({
               {signatureUrl ? (
                 <div className="space-y-4">
                   <div className="relative inline-block">
-                    <img 
+                    <StorageImage 
                       src={signatureUrl} 
                       alt="Signature" 
                       className="h-24 w-48 object-contain rounded-lg mx-auto bg-white p-2"

@@ -20,7 +20,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { AdminLayout } from '@/components/admin/AdminLayout';
-import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { supabase } from '@/lib/supabase';
 import { Room, RemoteParticipant, RemoteTrackPublication } from 'livekit-client';
@@ -284,11 +283,11 @@ const LiveMonitoring = () => {
         await room.connect(data.url, data.token);
         livekitRoomRef.current = room;
 
-        const handleTrack = (pub: RemoteTrackPublication) => {
+        // livekit-client v2: publications do not reference their participant, so pass the identity in
+        const handleTrack = (pub: RemoteTrackPublication, sessionId: string) => {
           const track = pub.track;
           if (!track) return;
 
-          const sessionId = pub.participant.identity;
           const elementId = pub.trackName === 'camera' ? `cam-${sessionId}` : `screen-${sessionId}`;
           const el = document.getElementById(elementId) as HTMLVideoElement | null;
           if (el) {
@@ -297,11 +296,11 @@ const LiveMonitoring = () => {
         };
 
         const handleParticipant = (p: RemoteParticipant) => {
-          p.tracks.forEach((pub) => handleTrack(pub));
-          p.on('trackSubscribed', (_track, pub) => handleTrack(pub));
+          p.trackPublications.forEach((pub) => handleTrack(pub, p.identity));
+          p.on('trackSubscribed', (_track, pub) => handleTrack(pub, p.identity));
         };
 
-        room.participants.forEach(handleParticipant);
+        room.remoteParticipants.forEach(handleParticipant);
         room.on('participantConnected', handleParticipant);
 
         console.log('[LiveKit] Admin connected to room for exam', examId);
@@ -455,7 +454,6 @@ const LiveMonitoring = () => {
       <div className="fixed bottom-4 right-4 z-50 bg-black/80 text-white p-3 rounded-lg text-xs font-mono shadow-xl border border-white/20">
         <p className="font-bold border-b border-white/20 mb-1 pb-1">Data Debugger</p>
         <p>Exam ID: {examId?.substring(0, 8)}...</p>
-        <p>Registrations: {registrations.size}</p>
         <p>Active Sessions: {sessions.length}</p>
         <button 
           onClick={() => fetchData()} 

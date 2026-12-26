@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { requireAdmin } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -68,8 +69,9 @@ function normalizeCorrectOption(value: unknown): 'A' | 'B' | 'C' | 'D' | null {
 }
 
 async function downloadFileAsDataUrl(fileUrl: string): Promise<FileContent> {
-  const mimeType = getMimeType(fileUrl);
-  const filename = decodeURIComponent(fileUrl.split('/').pop() || 'document');
+  const cleanUrl = fileUrl.split('?')[0];
+  const mimeType = getMimeType(cleanUrl);
+  const filename = decodeURIComponent(cleanUrl.split('/').pop() || 'document');
 
   const res = await fetch(fileUrl);
   if (!res.ok) throw new Error(`Failed to download file: ${res.status}`);
@@ -255,6 +257,9 @@ async function callMathpixPdf(fileUrl: string, appId: string, appKey: string): P
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
 
+  const denied = await requireAdmin(req, corsHeaders);
+  if (denied) return denied;
+
   console.log('=== EXTRACT QUESTIONS START ===');
   console.log('[OCR] Timestamp:', new Date().toISOString());
 
@@ -281,6 +286,14 @@ Deno.serve(async (req) => {
 
     await supabase.from('exam_question_uploads').update({ status: 'processing' }).eq('id', body.upload_id);
 
+    // question-uploads is private: download through a short-lived signed URL
+    let fetchUrl = body.file_url;
+    const storageMatch = body.file_url.split('?')[0].match(/\/storage\/v1\/object\/(?:public|authenticated)\/question-uploads\/(.+)$/);
+    if (storageMatch) {
+      const { data: signed } = await supabase.storage.from('question-uploads').createSignedUrl(decodeURIComponent(storageMatch[1]), 60 * 30);
+      if (signed?.signedUrl) fetchUrl = signed.signedUrl;
+    }
+
     // Download file (we might not need this if using Mathpix but keep it for fallback)
     let file: FileContent | null = null;
     
@@ -289,7 +302,7 @@ Deno.serve(async (req) => {
     if (mathpixAppId && mathpixAppKey && body.file_url.toLowerCase().endsWith('.pdf')) {
       try {
         console.log('[OCR] Attempting Mathpix extraction...');
-        mathpixMmd = await callMathpixPdf(body.file_url, mathpixAppId, mathpixAppKey);
+        mathpixMmd = await callMathpixPdf(fetchUrl, mathpixAppId, mathpixAppKey);
         console.log('[OCR] Mathpix extraction successful. Length:', mathpixMmd.length);
       } catch (e) {
         console.error('[OCR] Mathpix failed, falling back:', e instanceof Error ? e.message : String(e));
@@ -298,7 +311,7 @@ Deno.serve(async (req) => {
 
     if (!mathpixMmd) {
       try {
-        file = await downloadFileAsDataUrl(body.file_url);
+        file = await downloadFileAsDataUrl(fetchUrl);
         console.log('[OCR] File downloaded, mime:', file.type, 'name:', file.filename, 'dataUrlBytes:', file.data.length);
       } catch (e) {
         console.error('[OCR] Failed to download file:', e);

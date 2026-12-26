@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, CheckCircle, XCircle, Minus, RefreshCw, Loader2 } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Button } from '@/components/ui/button';
@@ -24,6 +23,7 @@ import {
 } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { answerKey, judgeAnswer, optionLetters } from '../../../supabase/functions/_shared/scoring';
 
 interface Question {
   id: string;
@@ -171,9 +171,9 @@ export default function StudentAnswerReview() {
 
     const fetchUsingProxy = async () => {
       try {
-        const { data: response, error: proxyError } = await invokeExternalFunction<any>(
-          'admin-update-answers', 
-          { session_id: sessionId }, 
+        // GET with the session id in the query string (the function reads it from the URL)
+        const { data: response, error: proxyError } = await supabase.functions.invoke<any>(
+          `admin-update-answers?session_id=${encodeURIComponent(sessionId || '')}`,
           { method: 'GET' }
         );
 
@@ -356,47 +356,17 @@ export default function StudentAnswerReview() {
     : questions.filter(q => q.section_name === activeSection);
 
   const getAnswerStatus = (question: any) => {
+    // The same rules as the real scoring ("2.50" matches 2.5, ranges, several correct options)
     const ansData = answers.get(question.id);
-    const type = question.question_type || 'MCQ';
-
-    if (!ansData) return 'unanswered';
-
-    if (type === 'NUMERICAL') {
-      const s = ansData.text?.toString().trim().toLowerCase();
-      // Try correct_answer first, then fallback to correct_option
-      const c = (question.correct_answer || question.correct_option)?.toString().trim().toLowerCase();
-      if (!s) return 'unanswered';
-      return s === c ? 'correct' : 'wrong';
-    }
-
-    if (!ansData.option) return 'unanswered';
-    return ansData.option === question.correct_option ? 'correct' : 'wrong';
+    return judgeAnswer(question, { selected_option: ansData?.option, text_answer: ansData?.text }).status;
   };
+  const countStatus = (...wanted: string[]) => questions.filter((q) => wanted.includes(getAnswerStatus(q))).length;
 
   const stats = {
     total: questions.length,
     answered: Array.from(answers.values()).filter(a => a?.option || a?.text).length,
-    correct: questions.filter(q => {
-      const ans = answers.get(q.id);
-      if (q.question_type === 'NUMERICAL') {
-        const student = ans?.text?.toString().trim().toLowerCase();
-        const correct = (q.correct_answer || q.correct_option)?.toString().trim().toLowerCase();
-        return student && student === correct;
-      }
-      return ans?.option === q.correct_option;
-    }).length,
-    wrong: questions.filter(q => {
-      const ans = answers.get(q.id);
-      const hasAns = q.question_type === 'NUMERICAL' ? !!ans?.text : !!ans?.option;
-      if (!hasAns) return false;
-      
-      if (q.question_type === 'NUMERICAL') {
-        const student = ans?.text?.toString().trim().toLowerCase();
-        const correct = (q.correct_answer || q.correct_option)?.toString().trim().toLowerCase();
-        return student && student !== correct;
-      }
-      return ans?.option !== q.correct_option;
-    }).length,
+    correct: countStatus('correct', 'partial'),
+    wrong: countStatus('wrong'),
   };
 
   if (isLoading) {
@@ -526,12 +496,12 @@ export default function StudentAnswerReview() {
                         <TableCell>
                           <div className="max-w-lg">
                             <p className="text-sm line-clamp-2">{question.question_text}</p>
-                            {type === 'MCQ' ? (
+                            {type !== 'NUMERICAL' ? (
                               <div className="mt-1 text-xs text-muted-foreground space-x-2">
-                                <span className={question.correct_option === 'A' ? 'font-bold text-green-600' : ''}>A: {question.option_a?.substring(0, 20)}</span>
-                                <span className={question.correct_option === 'B' ? 'font-bold text-green-600' : ''}>B: {question.option_b?.substring(0, 20)}</span>
-                                <span className={question.correct_option === 'C' ? 'font-bold text-green-600' : ''}>C: {question.option_c?.substring(0, 20)}</span>
-                                <span className={question.correct_option === 'D' ? 'font-bold text-green-600' : ''}>D: {question.option_d?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('A') ? 'font-bold text-green-600' : ''}>A: {question.option_a?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('B') ? 'font-bold text-green-600' : ''}>B: {question.option_b?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('C') ? 'font-bold text-green-600' : ''}>C: {question.option_c?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('D') ? 'font-bold text-green-600' : ''}>D: {question.option_d?.substring(0, 20)}</span>
                               </div>
                             ) : (
                               <Badge variant="secondary" className="mt-1 text-[10px]">Text/Character Answer</Badge>
@@ -539,8 +509,8 @@ export default function StudentAnswerReview() {
                           </div>
                         </TableCell>
                         <TableCell className="text-center">
-                          {type === 'MCQ' ? (
-                            <Badge className="bg-green-600">{question.correct_option}</Badge>
+                          {type !== 'NUMERICAL' ? (
+                            <Badge className="bg-green-600">{answerKey(question)}</Badge>
                           ) : (
                             <div className="max-w-[150px] overflow-hidden text-ellipsis whitespace-nowrap">
                               <Badge className="bg-green-600 border-none px-2 py-0.5 text-[10px]">
@@ -550,7 +520,15 @@ export default function StudentAnswerReview() {
                           )}
                         </TableCell>
                         <TableCell>
-                          {type === 'MCQ' ? (
+                          {type === 'MULTI' ? (
+                            <Input
+                              value={ansData?.text || ''}
+                              onChange={(e) => handleTextAnswerChange(question.id, optionLetters(e.target.value))}
+                              placeholder="e.g. AC"
+                              aria-label="Chosen options"
+                              className="text-center font-mono"
+                            />
+                          ) : type !== 'NUMERICAL' ? (
                             <Select
                               value={ansData?.option || 'none'}
                               onValueChange={(value) => handleAnswerChange(question.id, value)}
@@ -578,6 +556,9 @@ export default function StudentAnswerReview() {
                         <TableCell className="text-center">
                           {status === 'correct' && (
                             <CheckCircle className="w-5 h-5 text-green-600 inline" />
+                          )}
+                          {status === 'partial' && (
+                            <span title="Partly correct"><CheckCircle className="w-5 h-5 text-amber-500 inline" /></span>
                           )}
                           {status === 'wrong' && (
                             <XCircle className="w-5 h-5 text-red-600 inline" />

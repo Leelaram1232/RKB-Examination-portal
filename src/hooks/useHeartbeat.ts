@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { supabase } from '@/integrations/supabase/client';
+import { sendProctoringEvent } from '@/lib/proctoring';
 
 interface UseHeartbeatOptions {
   sessionId: string | undefined;
@@ -19,10 +19,7 @@ export const useHeartbeat = ({
 
     const sendHeartbeat = async () => {
       try {
-        await supabase
-          .from('exam_sessions')
-          .update({ heartbeat_at: new Date().toISOString() })
-          .eq('id', sessionId);
+        await sendProctoringEvent(sessionId, 'heartbeat');
       } catch (error) {
         console.error('Heartbeat error:', error);
       }

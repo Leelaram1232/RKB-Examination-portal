@@ -1,0 +1,344 @@
+import { supabase } from '@/integrations/supabase/client';
+
+/**
+ * Accurate page-by-page question extraction with real diagram capture.
+ *
+ *  1. Render each PDF page in the admin's browser (pdf.js) and read its text layer
+ *     (digital PDFs give exact characters; scanned pages have none).
+ *  2. Send one downscaled page image (+ text layer) to the `ocr-page` edge function.
+ *  3. Crop the returned diagram / option-image boxes from the full-resolution
+ *     render and upload them to the public `question-images` bucket.
+ *  4. Merge questions across pages and apply any answer-key page.
+ *
+ * Pages are processed two at a time and released immediately to limit memory.
+ * Finished pages are cached per file, so "retry" only re-processes failed pages.
+ */
+
+type OptKey = 'A' | 'B' | 'C' | 'D';
+type Box = [number, number, number, number];
+const OPT_KEYS: OptKey[] = ['A', 'B', 'C', 'D'];
+
+export interface OcrQuestion {
+  question_number: number;
+  question_text: string;
+  question_type: 'MCQ' | 'NUMERICAL' | 'MATCH_COLUMN';
+  option_a?: string;
+  option_b?: string;
+  option_c?: string;
+  option_d?: string;
+  section_name: string;
+  suggested_marks: number;
+  correct_option: OptKey | null;
+  correct_answer: string | null;
+  solution_text: string | null;
+  /** Answer confidence used by the review UI (0 = no answer found). */
+  confidence_score: number;
+  /** Model's confidence that the text was read exactly. */
+  read_confidence: number;
+  has_image: boolean;
+  image_description: string | null;
+  image_url: string | null;
+  option_images: Partial<Record<OptKey, string>>;
+  page_number: number;
+  selected: boolean;
+}
+
+interface PageQuestionDto {
+  question_number: number;
+  question_text: string;
+  question_type: OcrQuestion['question_type'];
+  options: Partial<Record<OptKey, string>>;
+  correct_option: OptKey | null;
+  correct_answer: string | null;
+  section_name: string | null;
+  diagram_box: Box | null;
+  option_boxes: Partial<Record<OptKey, Box>>;
+  confidence: number;
+  continues_from_previous_page: boolean;
+}
+
+interface PageResult {
+  page: number;
+  questions: (PageQuestionDto & { image_url: string | null; option_images: Partial<Record<OptKey, string>> })[];
+  answer_key: { question_number: number; answer: string }[];
+  model: string;
+}
+
+export interface OcrProgress {
+  done: number;
+  total: number;
+  failed: number[];
+  message: string;
+}
+
+export interface OcrOptions {
+  examId: string;
+  provider?: 'auto' | 'gemini' | 'groq';
+  signal?: AbortSignal;
+  onProgress?: (p: OcrProgress) => void;
+}
+
+const RENDER_MAX_WIDTH = 2000; // full-res render used for crops
+const AI_MAX_WIDTH = 1600; // image sent to the model
+const CONCURRENCY = 2;
+const pageCache = new Map<string, PageResult>();
+
+const fileKey = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
+
+async function loadPdf(file: File) {
+  const pdfjs = await import('pdfjs-dist');
+  const { default: workerUrl } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  return pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+}
+
+function scaledCopy(src: HTMLCanvasElement, maxWidth: number): HTMLCanvasElement {
+  const scale = Math.min(1, maxWidth / src.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * scale);
+  c.height = Math.round(src.height * scale);
+  c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function renderPdfPage(pdf: any, pageNumber: number): Promise<{ canvas: HTMLCanvasElement; text: string }> {
+  const page = await pdf.getPage(pageNumber);
+  const base = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(3, RENDER_MAX_WIDTH / base.width) });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(viewport.width);
+  canvas.height = Math.round(viewport.height);
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  const content = await page.getTextContent();
+  const text = content.items
+    .map((it: any) => (it.str ?? '') + (it.hasEOL ? '\n' : ' '))
+    .join('')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  page.cleanup();
+  return { canvas, text };
+}
+
+async function renderImageFile(file: File): Promise<{ canvas: HTMLCanvasElement; text: string }> {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, RENDER_MAX_WIDTH / bmp.width);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext('2d')!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  bmp.close();
+  return { canvas, text: '' };
+}
+
+async function cropAndUpload(canvas: HTMLCanvasElement, box: Box, path: string): Promise<string | null> {
+  const [y1, x1, y2, x2] = box;
+  const padX = canvas.width * 0.008;
+  const padY = canvas.height * 0.006;
+  const sx = Math.max(0, Math.floor((x1 / 1000) * canvas.width - padX));
+  const sy = Math.max(0, Math.floor((y1 / 1000) * canvas.height - padY));
+  const ex = Math.min(canvas.width, Math.ceil((x2 / 1000) * canvas.width + padX));
+  const ey = Math.min(canvas.height, Math.ceil((y2 / 1000) * canvas.height + padY));
+  if (ex - sx < 12 || ey - sy < 12) return null;
+
+  const c = document.createElement('canvas');
+  c.width = ex - sx;
+  c.height = ey - sy;
+  c.getContext('2d')!.drawImage(canvas, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+  c.width = 0;
+  if (!blob) return null;
+
+  const { error } = await supabase.storage.from('question-images').upload(path, blob, { contentType: 'image/png', upsert: true });
+  if (error) {
+    console.error('[pdfOcr] crop upload failed:', error.message);
+    return null;
+  }
+  return supabase.storage.from('question-images').getPublicUrl(path).data.publicUrl;
+}
+
+async function processPage(
+  canvas: HTMLCanvasElement,
+  text: string,
+  page: number,
+  batch: string,
+  opts: OcrOptions,
+): Promise<PageResult> {
+  const aiCanvas = scaledCopy(canvas, AI_MAX_WIDTH);
+  const image = aiCanvas.toDataURL('image/jpeg', 0.85);
+  aiCanvas.width = 0;
+
+  const { data, error } = await supabase.functions.invoke<any>('ocr-page', {
+    body: { image, page_number: page, text_layer: text || undefined, provider: opts.provider || 'auto' },
+  });
+  if (error || !data?.success) throw new Error(error?.message || data?.error || `Page ${page} failed`);
+
+  const questions: PageResult['questions'] = [];
+  for (const q of data.questions as PageQuestionDto[]) {
+    const tag = `p${page}_q${q.question_number || 'x'}`;
+    const image_url = q.diagram_box
+      ? await cropAndUpload(canvas, q.diagram_box, `ocr/${opts.examId}/${batch}/${tag}.png`)
+      : null;
+    const option_images: Partial<Record<OptKey, string>> = {};
+    for (const k of OPT_KEYS) {
+      const b = q.option_boxes?.[k];
+      if (!b) continue;
+      const url = await cropAndUpload(canvas, b, `ocr/${opts.examId}/${batch}/${tag}_${k}.png`);
+      if (url) option_images[k] = url;
+    }
+    questions.push({ ...q, image_url, option_images });
+  }
+  return { page, questions, answer_key: data.answer_key || [], model: data.model };
+}
+
+function answerToOption(answer: string): OptKey | null {
+  const a = answer.trim().toUpperCase().replace(/[()[\].\s]/g, '');
+  if (/^[A-D]$/.test(a)) return a as OptKey;
+  if (/^[1-4]$/.test(a)) return OPT_KEYS[Number(a) - 1]; // papers that number options (1)-(4)
+  return null;
+}
+
+/** Merge per-page results into one ordered question list. */
+export function mergePages(pages: PageResult[]): OcrQuestion[] {
+  const out: OcrQuestion[] = [];
+  const byNumber = new Map<number, OcrQuestion>();
+  const key = new Map<number, string>();
+
+  for (const p of [...pages].sort((a, b) => a.page - b.page)) {
+    for (const a of p.answer_key) key.set(a.question_number, a.answer);
+
+    for (const q of p.questions) {
+      const last = out[out.length - 1];
+      // Continuation of the previous page's last question
+      const target = q.continues_from_previous_page && last && (!q.question_number || q.question_number === last.question_number)
+        ? last
+        : q.question_number ? byNumber.get(q.question_number) : undefined;
+
+      if (target) {
+        if (q.question_text && !target.question_text.includes(q.question_text)) {
+          target.question_text = `${target.question_text}\n${q.question_text}`.trim();
+        }
+        for (const k of OPT_KEYS) {
+          const field = `option_${k.toLowerCase()}` as 'option_a';
+          if (!target[field] && q.options[k]) target[field] = q.options[k];
+          if (!target.option_images[k] && q.option_images[k]) target.option_images[k] = q.option_images[k]!;
+        }
+        if (!target.image_url && q.image_url) target.image_url = q.image_url;
+        target.correct_option ||= q.correct_option;
+        target.correct_answer ||= q.correct_answer;
+        target.read_confidence = Math.min(target.read_confidence, q.confidence);
+        continue;
+      }
+      if (!q.question_number) continue; // orphan fragment with nothing to attach to
+
+      const item: OcrQuestion = {
+        question_number: q.question_number,
+        question_text: q.question_text,
+        question_type: q.question_type,
+        option_a: q.options.A,
+        option_b: q.options.B,
+        option_c: q.options.C,
+        option_d: q.options.D,
+        section_name: q.section_name || 'General',
+        suggested_marks: 4,
+        correct_option: q.correct_option,
+        correct_answer: q.correct_answer,
+        solution_text: null,
+        confidence_score: 0,
+        read_confidence: q.confidence,
+        has_image: false,
+        image_description: null,
+        image_url: q.image_url,
+        option_images: q.option_images,
+        page_number: p.page,
+        selected: true,
+      };
+      out.push(item);
+      byNumber.set(item.question_number, item);
+    }
+  }
+
+  for (const q of out) {
+    const k = key.get(q.question_number);
+    if (k) {
+      if (q.question_type === 'MCQ') q.correct_option ||= answerToOption(k);
+      else q.correct_answer ||= k;
+    }
+    q.has_image = !!q.image_url || Object.keys(q.option_images).length > 0;
+    if (q.has_image) q.image_description = q.image_url ? 'Diagram captured from page' : 'Option images captured';
+
+    // Answer confidence for the review UI: 0 = needs an answer
+    const hasAnswer = q.question_type === 'MCQ' ? !!q.correct_option : !!q.correct_answer;
+    let conf = hasAnswer ? q.read_confidence : 0;
+    if (q.question_type === 'MCQ') {
+      const filled = OPT_KEYS.filter((o) => q[`option_${o.toLowerCase()}` as 'option_a'] || q.option_images[o]).length;
+      if (filled < 4) conf *= 0.6; // missing options: needs review
+    }
+    q.confidence_score = Math.round(conf * 100) / 100;
+  }
+  return out.sort((a, b) => a.question_number - b.question_number);
+}
+
+/** Run the full pipeline for a PDF or image file. */
+export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Promise<{
+  questions: OcrQuestion[];
+  failedPages: number[];
+  models: string[];
+}> {
+  const batch = `${Date.now()}`;
+  const fk = fileKey(file);
+  const isPdf = file.type === 'application/pdf';
+  const pdf = isPdf ? await loadPdf(file) : null;
+  const total = pdf ? pdf.numPages : 1;
+  const results: PageResult[] = [];
+  const failed: number[] = [];
+  let done = 0;
+
+  const report = (message: string) => opts.onProgress?.({ done, total, failed: [...failed], message });
+  report(`Reading ${total} page${total > 1 ? 's' : ''}...`);
+
+  const queue = Array.from({ length: total }, (_, i) => i + 1);
+  const worker = async () => {
+    while (queue.length) {
+      if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      const page = queue.shift()!;
+      const cacheKey = `${fk}:${page}`;
+      const cached = pageCache.get(cacheKey);
+      if (cached) {
+        results.push(cached);
+      } else {
+        try {
+          const { canvas, text } = pdf ? await renderPdfPage(pdf, page) : await renderImageFile(file);
+          try {
+            const r = await processPage(canvas, text, page, batch, opts);
+            pageCache.set(cacheKey, r);
+            results.push(r);
+          } finally {
+            canvas.width = 0; // release memory
+          }
+        } catch (e) {
+          if ((e as Error)?.name === 'AbortError') throw e;
+          console.error(`[pdfOcr] page ${page} failed:`, e);
+          failed.push(page);
+        }
+      }
+      done++;
+      report(`Processed page ${done} of ${total}`);
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+  } finally {
+    pdf?.destroy();
+  }
+
+  return {
+    questions: mergePages(results),
+    failedPages: failed.sort((a, b) => a - b),
+    models: [...new Set(results.map((r) => r.model))],
+  };
+}

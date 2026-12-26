@@ -1,4 +1,7 @@
+import { appEnv, pushResults } from '../_shared/appConnection.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { requireAdmin, auditLog } from '../_shared/auth.ts';
+import { rankExam } from '../_shared/ranking.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -15,6 +18,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
+
+  const denied = await requireAdmin(req, corsHeaders);
+  if (denied) return denied;
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -33,86 +39,22 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Fetch all results for this exam
-    console.log(`[CALCULATE-RANKINGS] Fetching results for exam: ${data.exam_id}`);
-    const { data: results, error: resultsError } = await supabase
-      .from('results')
-      .select('id, obtained_marks, wrong_count, calculated_at, section_wise_scores')
-      .eq('exam_id', data.exam_id);
-
-    if (resultsError) {
-      console.error('[CALCULATE-RANKINGS] Error fetching results:', resultsError);
-      return new Response(
-        JSON.stringify({ error: `Failed to fetch results: ${resultsError.message}` }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    if (!results || results.length === 0) {
-      console.log('[CALCULATE-RANKINGS] No results found');
+    const summary = await rankExam(supabase, data.exam_id);
+    if (summary.total_results === 0) {
       return new Response(
         JSON.stringify({ error: 'No results found for this exam' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    console.log(`[CALCULATE-RANKINGS] Found ${results.length} results to rank`);
+    const { data: exam } = await supabase.from('exams').select('results_published').eq('id', data.exam_id).maybeSingle();
+    if (exam?.results_published) await pushResults(supabase, data.exam_id, appEnv());
 
-    // Robust Sort Function
-    const sortedResults = [...results].sort((a, b) => {
-      // 1. Total marks (descending)
-      const aMarks = a.obtained_marks ?? 0;
-      const bMarks = b.obtained_marks ?? 0;
-      if (aMarks !== bMarks) {
-        return bMarks - aMarks;
-      }
-
-      // 2. Tie-breaker 1: Mathematics marks (descending)
-      const aMaths = (a.section_wise_scores as any)?.Mathematics?.marks || 0;
-      const bMaths = (b.section_wise_scores as any)?.Mathematics?.marks || 0;
-      if (aMaths !== bMaths) {
-        return bMaths - aMaths;
-      }
-
-      // 3. Tie-breaker 2: Wrong count (ascending - fewer is better)
-      const aWrong = a.wrong_count ?? 0;
-      const bWrong = b.wrong_count ?? 0;
-      if (aWrong !== bWrong) {
-        return aWrong - bWrong;
-      }
-
-      // 4. Tie-breaker 3: Earlier submission (ascending)
-      const aTime = a.calculated_at ? new Date(a.calculated_at).getTime() : 0;
-      const bTime = b.calculated_at ? new Date(b.calculated_at).getTime() : 0;
-      return aTime - bTime;
-    });
-
-    // Update ranks sequentially
-    console.log('[CALCULATE-RANKINGS] Starting rank updates...');
-    let updateCount = 0;
-    for (let i = 0; i < sortedResults.length; i++) {
-      const rank = i + 1;
-      const result = sortedResults[i];
-
-      const { error: updateError } = await supabase
-        .from('results')
-        .update({ rank })
-        .eq('id', result.id);
-
-      if (updateError) {
-        console.error(`[CALCULATE-RANKINGS] Error updating rank ${rank} for result ${result.id}:`, updateError);
-      } else {
-        updateCount++;
-      }
-    }
-
-    console.log(`[CALCULATE-RANKINGS] Successfully updated ranks for ${updateCount} students`);
-
+    await auditLog(req, 'ranks_calculated', 'exam', data.exam_id, data.exam_id, { results: summary.total_results, tie_break: summary.tie_break });
     return new Response(
       JSON.stringify({
         success: true,
-        total_results: results.length,
-        ranks_updated: updateCount,
+        ...summary,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

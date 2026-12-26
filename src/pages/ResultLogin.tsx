@@ -22,7 +22,7 @@ import { PublicLayout } from '@/components/layout/PublicLayout';
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(6, 'Password must be 6 digits (DDMMYY format)').max(6, 'Password must be 6 digits'),
+  password: z.string().trim().min(4, 'Enter your password (DOB as DDMMYY)').max(64),
 });
 
 type LoginFormData = z.infer<typeof loginSchema>;
@@ -199,13 +199,13 @@ export default function ResultLogin() {
                               type="password"
                               placeholder="DDMMYY"
                               className="pl-10"
-                              maxLength={6}
+                              maxLength={64}
                               {...field}
                             />
                           </div>
                         </FormControl>
                         <FormDescription>
-                          Your Date of Birth in DDMMYY format (e.g., 150100 for 15th Jan 2000)
+                          Your Date of Birth in DDMMYY format (e.g., 150100 for 15th Jan 2000), or the exam password given to you
                         </FormDescription>
                         <FormMessage />
                       </FormItem>

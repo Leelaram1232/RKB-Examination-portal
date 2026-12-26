@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -5,38 +6,49 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import Index from "./pages/Index";
-import AdminLogin from "./pages/AdminLogin";
-import AdminDashboard from "./pages/AdminDashboard";
-import ExamList from "./pages/admin/ExamList";
-import ExamForm from "./pages/admin/ExamForm";
-import ExamDetail from "./pages/admin/ExamDetail";
-import RegistrationApproval from "./pages/admin/RegistrationApproval";
-import QuestionManagement from "@/pages/admin/QuestionManagement";
-import SmartQuestionPaste from "@/pages/admin/SmartQuestionPaste";
-import AIQuestionAssistant from "@/pages/admin/AIQuestionAssistant";
-import SessionManagement from "./pages/admin/SessionManagement";
-import LiveMonitoring from "./pages/admin/LiveMonitoring";
-import ExamRegistration from "./pages/ExamRegistration";
-import ExamRegistrationWizard from "./pages/ExamRegistrationWizard";
-import ExamLogin from "./pages/ExamLogin";
-import ExamInstructions from "./pages/ExamInstructions";
-import ExamInterface from "./pages/ExamInterface";
-import ExamResult from "./pages/ExamResult";
-import ExamSubmitted from "./pages/ExamSubmitted";
-import Results from "./pages/Results";
-import ResultLogin from "./pages/ResultLogin";
-import StudentScorecard from "./pages/StudentScorecard";
-import ResultsManagement from "./pages/admin/ResultsManagement";
-import ExamResults from "./pages/admin/ExamResults";
-import StudentAnswerReview from "./pages/admin/StudentAnswerReview";
-import TermsAndConditions from "./pages/TermsAndConditions";
-import RefundPolicy from "./pages/RefundPolicy";
-import PaymentStatus from "./pages/PaymentStatus";
-import RegistrationPayment from "./pages/RegistrationPayment";
-import NotFound from "./pages/NotFound";
+const AdminLogin = lazy(() => import("./pages/AdminLogin"));
+const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
+const ExamList = lazy(() => import("./pages/admin/ExamList"));
+const ExamForm = lazy(() => import("./pages/admin/ExamForm"));
+const ExamDetail = lazy(() => import("./pages/admin/ExamDetail"));
+const RegistrationApproval = lazy(() => import("./pages/admin/RegistrationApproval"));
+const QuestionManagement = lazy(() => import("@/pages/admin/QuestionManagement"));
+const SmartQuestionPaste = lazy(() => import("@/pages/admin/SmartQuestionPaste"));
+const QuestionGenerator = lazy(() => import("@/pages/admin/QuestionGenerator"));
+const AIQuestionAssistant = lazy(() => import("@/pages/admin/AIQuestionAssistant"));
+const SessionManagement = lazy(() => import("./pages/admin/SessionManagement"));
+const LiveMonitoring = lazy(() => import("./pages/admin/LiveMonitoring"));
+const ExamRegistrationWizard = lazy(() => import("./pages/ExamRegistrationWizard"));
+const ExamLogin = lazy(() => import("./pages/ExamLogin"));
+const ExamLaunch = lazy(() => import("./pages/ExamLaunch"));
+const ExamInstructions = lazy(() => import("./pages/ExamInstructions"));
+const ExamInterface = lazy(() => import("./pages/ExamInterface"));
+const ExamResult = lazy(() => import("./pages/ExamResult"));
+const ExamSubmitted = lazy(() => import("./pages/ExamSubmitted"));
+const Results = lazy(() => import("./pages/Results"));
+const ResultLogin = lazy(() => import("./pages/ResultLogin"));
+const StudentScorecard = lazy(() => import("./pages/StudentScorecard"));
+const ResultsManagement = lazy(() => import("./pages/admin/ResultsManagement"));
+const ExamResults = lazy(() => import("./pages/admin/ExamResults"));
+const StudentAnswerReview = lazy(() => import("./pages/admin/StudentAnswerReview"));
+const TermsAndConditions = lazy(() => import("./pages/TermsAndConditions"));
+const RefundPolicy = lazy(() => import("./pages/RefundPolicy"));
+const PaymentStatus = lazy(() => import("./pages/PaymentStatus"));
+const RegistrationPayment = lazy(() => import("./pages/RegistrationPayment"));
+const HallTicket = lazy(() => import("./pages/HallTicket"));
+const QuestionAnalytics = lazy(() => import("./pages/admin/QuestionAnalytics"));
+const AuditLog = lazy(() => import("./pages/admin/AuditLog"));
+const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
+
+const PageLoader = () => (
+  <div className="min-h-screen flex items-center justify-center" role="status" aria-label="Loading">
+    <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
+  </div>
+);
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
@@ -45,15 +57,19 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <AuthProvider>
+          <ErrorBoundary>
+          <Suspense fallback={<PageLoader />}>
           <Routes>
             {/* Public Routes */}
             <Route path="/" element={<Index />} />
             <Route path="/admin/login" element={<AdminLogin />} />
             <Route path="/exam/:examId/register" element={<ExamRegistrationWizard />} />
             <Route path="/exam/:examId/login" element={<ExamLogin />} />
+            <Route path="/exam/:examId/launch" element={<ExamLaunch />} />
             <Route path="/exam/:examId/instructions" element={<ExamInstructions />} />
             <Route path="/exam/:examId/take" element={<ExamInterface />} />
             <Route path="/exam/:examId/result" element={<ExamResult />} />
+            <Route path="/exam/:examId/hall-ticket" element={<HallTicket />} />
             <Route path="/exam/:examId/submitted" element={<ExamSubmitted />} />
             
             {/* Public Results Routes */}
@@ -133,6 +149,14 @@ const App = () => (
               }
             />
             <Route
+              path="/admin/questions/generate"
+              element={
+                <ProtectedRoute requiredRole="admin">
+                  <QuestionGenerator />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/admin/questions/ai-assistant"
               element={
                 <ProtectedRoute requiredRole="admin">
@@ -145,6 +169,22 @@ const App = () => (
               element={
                 <ProtectedRoute requiredRole="admin">
                   <ResultsManagement />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/results/:examId/analytics"
+              element={
+                <ProtectedRoute requiredRole="admin">
+                  <QuestionAnalytics />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/audit"
+              element={
+                <ProtectedRoute requiredRole="admin">
+                  <AuditLog />
                 </ProtectedRoute>
               }
             />
@@ -184,6 +224,8 @@ const App = () => (
             {/* Catch-all */}
             <Route path="*" element={<NotFound />} />
           </Routes>
+          </Suspense>
+          </ErrorBoundary>
         </AuthProvider>
       </BrowserRouter>
     </TooltipProvider>

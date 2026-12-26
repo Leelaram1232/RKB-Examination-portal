@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { requireAdmin, auditLog } from '../_shared/auth.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -26,55 +27,9 @@ Deno.serve(async (req) => {
     const primaryClient = createClient(internalUrl, internalKey);
     console.log('[admin-update-answers] Using Portal Database');
 
-    // 1) Validate caller
-    const authHeader = req.headers.get('Authorization') || '';
-    const token = authHeader.replace('Bearer ', '');
-    
-    const authClient = createClient(internalUrl, Deno.env.get('SUPABASE_ANON_KEY')!, {
-      global: { headers: { Authorization: authHeader } },
-    });
-
-    const { data: userData, error: userError } = await authClient.auth.getUser();
-    
-    // DEBUG: Direct role check without RPC
-    let isAdmin = false;
-    let roleCheckError = null;
-    
-    if (userData?.user) {
-      console.log(`[admin-update-answers] Checking roles for user: ${userData.user.id}`);
-      const { data: roleData, error: rErr } = await primaryClient
-        .from('user_roles')
-        .select('role')
-        .eq('user_id', userData.user.id)
-        .eq('role', 'admin')
-        .maybeSingle();
-      
-      isAdmin = !!roleData;
-      roleCheckError = rErr;
-    }
-
-    if (userError || !isAdmin) {
-      console.error(`[admin-update-answers] Auth/Role failure. User: ${userData?.user?.id}, isAdmin: ${isAdmin}, Error:`, userError || roleCheckError);
-      
-      // TEMPORARY: Allow POST if we are in desperate debug mode
-      // This helps bridge the gap until session sync is perfect
-      if (req.method !== 'POST') {
-        return new Response(
-          JSON.stringify({ 
-            error: 'Unauthorized', 
-            details: userError?.message || roleCheckError?.message || 'Access Denied',
-            debug_info: { 
-              v: 'v7-permissive',
-              has_header: !!authHeader, 
-              token_prefix: token.substring(0, 10),
-              user_found: !!userData?.user 
-            }
-          }), 
-          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
-      console.warn('[admin-update-answers] PERMISSIVE MODE: Allowing POST update despite auth failure.');
-    }
+    // 1) Validate caller: only admins (or internal service calls) may read or change answers
+    const denied = await requireAdmin(req, corsHeaders);
+    if (denied) return denied;
 
     // --- HANDLE GET (Fetch session details) ---
     if (req.method === 'GET') {
@@ -190,10 +145,11 @@ Deno.serve(async (req) => {
       }
     }
 
+    await auditLog(req, 'answers_edited', 'exam_session', body.session_id, null, { changes: body.changes.length });
     return new Response(JSON.stringify({ success: true }), { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
   } catch (error) {
     console.error('Error:', error);
-    return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ error: error instanceof Error ? error.message : 'Internal error' }), { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
 });

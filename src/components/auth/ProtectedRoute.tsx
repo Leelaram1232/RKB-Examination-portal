@@ -25,14 +25,15 @@ export const ProtectedRoute = ({ children, requiredRole }: ProtectedRouteProps) 
 
   if (!user) {
     // Redirect to appropriate login based on required role
-    const loginPath = requiredRole === 'admin' ? '/admin/login' : '/auth';
+    // There is no generic /auth page; students log in per exam, so send them home
+    const loginPath = requiredRole === 'admin' ? '/admin/login' : '/';
     return <Navigate to={loginPath} state={{ from: location }} replace />;
   }
 
   if (requiredRole && userRole !== requiredRole) {
     // User is logged in but doesn't have the required role
     if (requiredRole === 'admin') {
-      return <Navigate to="/auth" replace />;
+      return <Navigate to="/admin/login" replace />;
     }
     return <Navigate to="/" replace />;
   }

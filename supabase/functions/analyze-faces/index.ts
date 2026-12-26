@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { groqChat, groqKeys } from '../_shared/groq.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -18,13 +19,7 @@ type FaceAnalysis = {
   confidence: number;
 };
 
-async function callGroqVision(params: {
-  apiKey: string;
-  model: string;
-  imageDataUrl: string;
-}): Promise<FaceAnalysis> {
-  const { apiKey, model, imageDataUrl } = params;
-
+async function callVision(imageDataUrl: string): Promise<FaceAnalysis> {
   const system = `You are an exam proctoring AI that analyzes webcam images to detect:
 1) Number of faces visible (0, 1, 2+)
 2) Whether the primary face is looking at the screen/camera
@@ -45,39 +40,26 @@ Rules:
 - confidence must be 0.0..1.0
 - If unsure, return best estimate with lower confidence.`;
 
-  const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      messages: [
-        { role: 'system', content: system },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Analyze this webcam image for proctoring policy violations.' },
-            { type: 'image_url', image_url: { url: imageDataUrl } },
-          ],
-        },
-      ],
-      max_tokens: 400,
-    }),
+  const { content } = await groqChat({
+    only: 'groq', // webcam pictures are not sent to any other AI by this call
+    models: ['qwen/qwen3.8-27b', 'qwen/qwen3.6-27b'],
+    envKey: 'GROQ_VISION_MODEL',
+    temperature: 0,
+    maxTokens: 1000,
+    messages: [
+      { role: 'system', content: system },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Analyze this webcam image for proctoring policy violations.' },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ],
+      },
+    ],
   });
 
-  if (!resp.ok) {
-    const t = await resp.text();
-    throw new Error(`Groq Vision error ${resp.status}: ${t}`);
-  }
-
-  const data = await resp.json();
-  const content = data?.choices?.[0]?.message?.content || '';
-
   const jsonMatch = typeof content === 'string' ? content.match(/\{[\s\S]*\}/) : null;
-  if (!jsonMatch) throw new Error('Groq response missing JSON');
+  if (!jsonMatch) throw new Error('Vision response missing JSON');
 
   const parsed = JSON.parse(jsonMatch[0]) as Partial<FaceAnalysis>;
   return {
@@ -193,8 +175,6 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const lovableApiKey = Deno.env.get('LOVABLE_API_KEY') || '';
-    const groqApiKey = Deno.env.get('GROQ_API_KEY') || '';
-    const groqModel = Deno.env.get('GROQ_VISION_MODEL') || 'llama-3.2-90b-vision-preview';
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
@@ -208,12 +188,32 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Use Groq Vision if configured; otherwise fall back to Lovable gateway
+    // Only analyse frames for a real, active exam session (prevents anyone with the
+    // public anon key from spending the vision-model credits).
+    const { data: activeSession, error: activeErr } = await supabase
+      .from('exam_sessions')
+      .select('id, is_completed')
+      .eq('id', data.session_id)
+      .maybeSingle();
+    if (activeErr || !activeSession || activeSession.is_completed) {
+      return new Response(
+        JSON.stringify({ error: 'Invalid or inactive exam session' }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    if (typeof data.image_data !== 'string' || data.image_data.length > 2_000_000) {
+      return new Response(
+        JSON.stringify({ error: 'Image too large' }),
+        { status: 413, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Use Groq vision if configured; otherwise fall back to Lovable gateway
     let analysis: FaceAnalysis;
     try {
-      if (groqApiKey) {
-        analysis = await callGroqVision({ apiKey: groqApiKey, model: groqModel, imageDataUrl: data.image_data });
-        console.log('[FACES] Groq analysis:', analysis);
+      if (groqKeys().length) {
+        analysis = await callVision(data.image_data);
+        console.log('[FACES] Vision analysis:', analysis);
       } else {
         analysis = await callLovableGatewayVision({ lovableApiKey, imageDataUrl: data.image_data });
         console.log('[FACES] Gateway analysis:', analysis);

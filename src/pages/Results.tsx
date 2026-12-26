@@ -24,12 +24,13 @@ export default function Results() {
     const fetchPublishedResults = async () => {
       const { data, error } = await supabase
         .from('exams')
-        .select('id, exam_name, exam_code, exam_date, results_published_at, total_marks')
+        .select('*')
         .eq('results_published', true)
         .order('results_published_at', { ascending: false });
 
       if (!error && data) {
-        setPublishedExams(data);
+        // Results of exams from the RKB app are shown in the app.
+        setPublishedExams(data.filter((exam) => !exam.app_test_id));
       }
       setIsLoading(false);
     };

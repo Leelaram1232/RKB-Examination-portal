@@ -1,3 +1,4 @@
+import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { useState, useEffect } from 'react';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -44,6 +45,8 @@ interface Question {
   option_c: string;
   option_d: string;
   correct_option: string | null;
+  correct_answer?: string | null;
+  question_type?: string | null;
   section_name: string;
   marks: number;
   ocr_confidence: number | null;
@@ -125,8 +128,11 @@ export default function QuestionReview() {
   const handleSaveReview = async () => {
     if (!selectedQuestion) return;
 
-    if (!selectedQuestion.correct_option) {
-      toast.error('Please select a correct answer');
+    // Numerical and multiple-correct answers are kept in correct_answer.
+    const isMulti = selectedQuestion.question_type === 'MULTI';
+    const isText = isMulti || selectedQuestion.question_type === 'NUMERICAL';
+    if (isMulti ? !optionLetters(selectedQuestion.correct_answer) : !answerKey(selectedQuestion)?.trim()) {
+      toast.error('Please enter the correct answer');
       return;
     }
 
@@ -141,7 +147,9 @@ export default function QuestionReview() {
           option_b: selectedQuestion.option_b,
           option_c: selectedQuestion.option_c,
           option_d: selectedQuestion.option_d,
-          correct_option: selectedQuestion.correct_option,
+          ...(isText
+            ? { correct_answer: isMulti ? optionLetters(selectedQuestion.correct_answer).split('').join(',') : answerKey(selectedQuestion) }
+            : { correct_option: selectedQuestion.correct_option }),
           section_name: selectedQuestion.section_name,
           marks: selectedQuestion.marks,
           review_status: 'approved',
@@ -164,7 +172,7 @@ export default function QuestionReview() {
   };
 
   const handleBulkApprove = async () => {
-    const pendingQuestions = questions.filter(q => q.review_status === 'pending' && q.correct_option);
+    const pendingQuestions = questions.filter(q => q.review_status === 'pending' && answerKey(q));
     
     if (pendingQuestions.length === 0) {
       toast.error('No questions with answers ready for approval');
@@ -346,8 +354,8 @@ export default function QuestionReview() {
                           <MathRenderer content={question.question_text} />
                         </TableCell>
                         <TableCell>
-                          {question.correct_option ? (
-                            <Badge>{question.correct_option}</Badge>
+                          {answerKey(question) ? (
+                            <Badge>{answerKey(question)}</Badge>
                           ) : (
                             <Badge variant="destructive">Missing</Badge>
                           )}
@@ -511,7 +519,14 @@ export default function QuestionReview() {
 
               <div>
                 <Label>Correct Answer *</Label>
-                <Select
+                {selectedQuestion.question_type === 'MULTI' || selectedQuestion.question_type === 'NUMERICAL' ? (
+                  <Input
+                    aria-label="Correct answer"
+                    placeholder={selectedQuestion.question_type === 'MULTI' ? 'All correct letters, e.g. A,C' : 'Number'}
+                    value={selectedQuestion.correct_answer || ''}
+                    onChange={(e) => setSelectedQuestion({ ...selectedQuestion, correct_answer: e.target.value })}
+                  />
+                ) : <Select
                   value={selectedQuestion.correct_option || ''}
                   onValueChange={(value) => setSelectedQuestion({
                     ...selectedQuestion,
@@ -527,7 +542,7 @@ export default function QuestionReview() {
                     <SelectItem value="C">Option C</SelectItem>
                     <SelectItem value="D">Option D</SelectItem>
                   </SelectContent>
-                </Select>
+                </Select>}
               </div>
             </div>
           )}

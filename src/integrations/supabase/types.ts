@@ -201,8 +201,41 @@ export type Database = {
           },
         ]
       }
+      app_exam_sync: {
+        Row: {
+          absent: number
+          attempted_at: string
+          exam_id: string
+          message: string | null
+          ok: boolean
+          sent: number
+          unfinished: number
+        }
+        Insert: {
+          absent?: number
+          attempted_at?: string
+          exam_id: string
+          message?: string | null
+          ok: boolean
+          sent?: number
+          unfinished?: number
+        }
+        Update: {
+          absent?: number
+          attempted_at?: string
+          exam_id?: string
+          message?: string | null
+          ok?: boolean
+          sent?: number
+          unfinished?: number
+        }
+        Relationships: []
+      }
       exams: {
         Row: {
+          marking: Json | null
+          exam_format: string | null
+          app_test_id: string | null
           approval_required: boolean | null
           auto_submit_on_violations: boolean | null
           created_at: string | null
@@ -242,6 +275,9 @@ export type Database = {
           voice_monitoring_enabled: boolean | null
         }
         Insert: {
+          marking?: Json | null
+          exam_format?: string | null
+          app_test_id?: string | null
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null
@@ -281,6 +317,9 @@ export type Database = {
           voice_monitoring_enabled?: boolean | null
         }
         Update: {
+          marking?: Json | null
+          exam_format?: string | null
+          app_test_id?: string | null
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null
@@ -323,6 +362,7 @@ export type Database = {
       }
       profiles: {
         Row: {
+          app_student_id: string | null
           academic_year: string | null
           address: string | null
           board: string | null
@@ -343,6 +383,7 @@ export type Database = {
           updated_at: string | null
         }
         Insert: {
+          app_student_id?: string | null
           academic_year?: string | null
           address?: string | null
           board?: string | null
@@ -363,6 +404,7 @@ export type Database = {
           updated_at?: string | null
         }
         Update: {
+          app_student_id?: string | null
           academic_year?: string | null
           address?: string | null
           board?: string | null
@@ -424,6 +466,8 @@ export type Database = {
       }
       questions: {
         Row: {
+          question_type: string | null
+          negative_marks: number | null
           correct_option: string
           created_at: string | null
           exam_id: string
@@ -443,6 +487,8 @@ export type Database = {
           subject_id: string | null
         }
         Insert: {
+          question_type?: string | null
+          negative_marks?: number | null
           correct_option: string
           created_at?: string | null
           exam_id: string
@@ -462,6 +508,8 @@ export type Database = {
           subject_id?: string | null
         }
         Update: {
+          question_type?: string | null
+          negative_marks?: number | null
           correct_option?: string
           created_at?: string | null
           exam_id?: string

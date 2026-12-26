@@ -57,9 +57,9 @@ Deno.serve(async (req) => {
     const primaryBaseUrl = isProduction
       ? "https://api.cashfree.com"
       : "https://sandbox.cashfree.com";
-    const secondaryBaseUrl = isProduction
-      ? "https://sandbox.cashfree.com"
-      : "https://api.cashfree.com";
+    // Retry against the SAME environment only. Falling back to the other
+    // environment could accept a sandbox (test) payment in production.
+    const secondaryBaseUrl = primaryBaseUrl;
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
@@ -233,6 +233,26 @@ Deno.serve(async (req) => {
 
     console.log("Cashfree status:", orderData.order_status, "->", paymentStatus);
 
+    // The order must belong to this registration and cover its fee
+    if (regId && paymentStatus === "completed") {
+      const regCheck = await fetchRegistrationDetails(supabase, regId);
+      const expected = Number(regCheck?.payment_amount ?? 0);
+      const paid = Number(orderData.order_amount ?? 0);
+      const orderMatches = !regCheck?.cashfree_order_id || regCheck.cashfree_order_id === orderId;
+      if (!regCheck || !orderMatches || !(expected > 0 && paid >= expected)) {
+        console.error(`[verify-payment] Rejecting order ${orderId}: paid ${paid}, expected ${expected}, orderMatches ${orderMatches}`);
+        return jsonResponse({ success: false, payment_status: "pending", error: "Payment could not be matched to this registration. Please contact support." }, 400);
+      }
+    }
+
+    // Never downgrade an already-completed registration (e.g. revisiting an old failed order link)
+    if (regId && paymentStatus !== "completed") {
+      const current = await fetchRegistrationDetails(supabase, regId);
+      if (current?.payment_status === "completed") {
+        return jsonResponse({ success: true, payment_status: "completed", order_id: current.cashfree_order_id, registration: current });
+      }
+    }
+
     // Update DB if we have regId
     if (regId) {
       const updateData: Record<string, unknown> = {};
@@ -317,7 +337,7 @@ Deno.serve(async (req) => {
         }
 
         if (regId) {
-          const registration = await fetchRegistrationDetails(supabase, regId);
+          const registration = await fetchRegistrationDetails(createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!), regId);
 
           if (registration && registration.payment_status === "completed") {
             return jsonResponse({

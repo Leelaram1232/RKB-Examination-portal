@@ -61,7 +61,8 @@ const Index = () => {
         // Explicitly check is_active (handle potential null/undefined)
         const isActive = exam.is_active === true;
         
-        return isWithinWindow && isActive;
+        // Exams from the RKB app are opened from the app, not registered for here.
+        return isWithinWindow && isActive && !exam.app_test_id;
       });
       
       setRegistrationExams(filteredRegExams);
@@ -80,7 +81,7 @@ const Index = () => {
         const availableNow = todayExams.filter(exam => {
           const examStart = parseExamDateTime(exam.exam_date, exam.exam_time);
           const examEnd = new Date(examStart.getTime() + exam.duration_minutes * 60000);
-          return now >= examStart && now <= examEnd;
+          return now >= examStart && now <= examEnd && !exam.app_test_id;
         });
         setLiveExams(availableNow);
       }

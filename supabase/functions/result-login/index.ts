@@ -1,4 +1,7 @@
+import { findCandidates, pickStudent, AMBIGUOUS_MESSAGE } from '../_shared/studentAuth.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { clientIp, isRateLimited, recordAttempt, RATE_LIMIT_MESSAGE } from '../_shared/rateLimit.ts';
+import { buildReview } from '../_shared/review.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,34 +12,6 @@ interface LoginRequest {
   email: string;
   password: string; // DOB in DDMMYY format
   exam_id: string;
-}
-
-// Generate DOB-based password (DDMMYY format), without timezone day shifts.
-function generateDobPassword(dob: string): string {
-  const raw = String(dob || '').trim();
-  if (/^\d{6}$/.test(raw)) return raw;
-
-  const mIso = raw.match(/^(\d{4})[-/](\d{2})[-/](\d{2})$/);
-  if (mIso) {
-    const year4 = mIso[1];
-    const month2 = mIso[2];
-    const day2 = mIso[3];
-    return `${day2}${month2}${year4.slice(-2)}`;
-  }
-
-  const mDmy = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-  if (mDmy) {
-    const day2 = mDmy[1];
-    const month2 = mDmy[2];
-    const year4 = mDmy[3];
-    return `${day2}${month2}${year4.slice(-2)}`;
-  }
-
-  const date = new Date(raw);
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const year = String(date.getUTCFullYear()).slice(-2);
-  return `${day}${month}${year}`;
 }
 
 Deno.serve(async (req) => {
@@ -57,7 +32,7 @@ Deno.serve(async (req) => {
     if (!rawBody) throw new Error('Empty request body');
     const data: LoginRequest = JSON.parse(rawBody);
     
-    console.log('[result-login] Request for exam:', data.exam_id, 'Email:', data.email);
+    console.log('[result-login] Request for exam:', data.exam_id);
 
     if (!data.email || !data.password || !data.exam_id) {
       return new Response(
@@ -66,20 +41,10 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Normalize password (allow users to type DD-MM-YY etc)
-    const enteredDigits = String(data.password || '').replace(/\D/g, '');
-    // Validate password format (should be 6 digits)
-    if (enteredDigits.length !== 6) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Invalid password format. Use DDMMYY (e.g., 150100)' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
     // Check if exam exists and results are published
     const { data: exam, error: examError } = await primaryClient
       .from('exams')
-      .select('id, exam_name, exam_code, exam_date, total_marks, passing_marks, results_published')
+      .select('*')
       .eq('id', data.exam_id)
       .single();
 
@@ -98,59 +63,42 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Find student by email
-    const { data: profile, error: profileError } = await primaryClient
-      .from('profiles')
-      .select('id, full_name, email, date_of_birth')
-      .eq('email', data.email.toLowerCase())
-      .single();
-
-    if (profileError || !profile) {
-      console.error('Profile not found:', profileError);
+    // Brute-force protection
+    const accountKey = `${data.exam_id}:${String(data.email).toLowerCase().trim()}`;
+    const ip = clientIp(req);
+    if (await isRateLimited(primaryClient, 'result-login', accountKey, ip)) {
       return new Response(
-        JSON.stringify({ success: false, error: 'No account found with this email' }),
-        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        JSON.stringify({ success: false, error: RATE_LIMIT_MESSAGE }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    // Verify DOB matches
-    if (!profile.date_of_birth) {
+    // Find the student: everyone with this email who registered for this exam, then match the password
+    const candidates = await findCandidates(
+      primaryClient, data.exam_id, data.email,
+      'id, registration_number, photo_url, signature_url, exam_password',
+    );
+    const picked = pickStudent(candidates, data.password);
+    if (picked.kind !== 'match') {
+      const [status, error] = picked.kind === 'ambiguous'
+        ? [409, AMBIGUOUS_MESSAGE]
+        : candidates.length === 0
+          ? [404, 'No registration found for this exam with this email']
+          : candidates.every((c) => !c.profile.date_of_birth)
+            ? [400, 'Date of birth not set for this account']
+            : [401, 'Invalid password. Please use your DOB (DDMMYY).'];
+      if (picked.kind === 'none') await recordAttempt(primaryClient, 'result-login', accountKey, ip, false);
       return new Response(
-        JSON.stringify({ success: false, error: 'Date of birth not set for this account' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        JSON.stringify({ success: false, error }),
+        { status: status as number, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    // Convert DOB to DDMMYY format
-    const expectedPassword = generateDobPassword(profile.date_of_birth);
-
-    if (enteredDigits !== expectedPassword) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Invalid password. Please use your DOB (DDMMYY).' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
-    // Get registration for this student and exam (include photo and signature)
-    const { data: registration, error: regError } = await primaryClient
-      .from('registrations')
-      .select('id, registration_number, photo_url, signature_url')
-      .eq('student_id', profile.id)
-      .eq('exam_id', data.exam_id)
-      .single();
-
-    if (regError || !registration) {
-      console.error('Registration not found:', regError);
-      return new Response(
-        JSON.stringify({ success: false, error: 'You did not register for this exam' }),
-        { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
+    const { profile, registration } = picked.student;
 
     // Get result for this student and exam
     const { data: result, error: resultError } = await primaryClient
       .from('results')
-      .select('id, obtained_marks, correct_count, wrong_count, unanswered_count, is_pass, section_wise_scores, calculated_at, rank')
+      .select('id, session_id, obtained_marks, correct_count, wrong_count, unanswered_count, is_pass, section_wise_scores, calculated_at, rank, percentile')
       .eq('student_id', profile.id)
       .eq('exam_id', data.exam_id)
       .single();
@@ -163,7 +111,30 @@ Deno.serve(async (req) => {
       );
     }
 
-    console.log('Result login successful for:', profile.email);
+    console.log('Result login successful');
+
+    // student-uploads is private: hand the scorecard short-lived signed URLs
+    const signStudentFile = async (url: string | null): Promise<string | null> => {
+      if (!url) return null;
+      const m = url.split('?')[0].match(/\/storage\/v1\/object\/(?:public|authenticated)\/student-uploads\/(.+)$/);
+      if (!m) return url;
+      const { data: signed } = await primaryClient.storage.from('student-uploads').createSignedUrl(decodeURIComponent(m[1]), 60 * 60);
+      return signed?.signedUrl || null;
+    };
+    const [photoUrl, signatureUrl] = await Promise.all([
+      signStudentFile(registration.photo_url),
+      signStudentFile(registration.signature_url),
+    ]);
+
+    // Detailed answer review: only after publishing, and only if the exam allows it
+    let review = null;
+    if (exam.results_published && exam.show_answers_after_results && result.session_id) {
+      try {
+        review = await buildReview(primaryClient, exam, result.session_id);
+      } catch (e) {
+        console.error('[result-login] review failed:', e instanceof Error ? e.message : e);
+      }
+    }
 
     return new Response(
       JSON.stringify({
@@ -173,8 +144,8 @@ Deno.serve(async (req) => {
           email: profile.email,
           date_of_birth: profile.date_of_birth,
           registration_number: registration.registration_number,
-          photo_url: registration.photo_url || null,
-          signature_url: registration.signature_url || null,
+          photo_url: photoUrl,
+          signature_url: signatureUrl,
         },
         exam: {
           exam_name: exam.exam_name,
@@ -192,7 +163,9 @@ Deno.serve(async (req) => {
           section_wise_scores: result.section_wise_scores,
           calculated_at: result.calculated_at,
           rank: result.rank,
+          percentile: result.percentile,
         },
+        review,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

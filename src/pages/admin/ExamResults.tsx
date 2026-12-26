@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle, Printer, RefreshCw, Trophy, Loader2, Eye, Download, FileDown, Trash2, Users, Mail } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
@@ -27,8 +28,12 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
+import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { downloadCsv } from '@/lib/csv';
+import { generateCertificates } from '@/lib/certificates';
+import { BarChart3, Award, Sheet } from 'lucide-react';
 
 interface SectionScore {
   correct: number;
@@ -72,6 +77,8 @@ interface ExamInfo {
   negative_marking: boolean;
   marks_per_question: number | null;
   marks_per_wrong: number | null;
+  app_test_id?: string | null;
+  status?: string;
 }
 
 export default function ExamResults() {
@@ -81,6 +88,7 @@ export default function ExamResults() {
   const [results, setResults] = useState<StudentResult[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [showPublishDialog, setShowPublishDialog] = useState(false);
   const [showUnpublishDialog, setShowUnpublishDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -101,7 +109,7 @@ export default function ExamResults() {
         // Fetch exam info
         const { data: exam, error: examError } = await supabase
           .from('exams')
-          .select('id, exam_name, exam_code, exam_date, total_marks, passing_marks, results_published, results_published_at, duration_minutes, negative_marking, marks_per_question, marks_per_wrong')
+          .select('*')
           .eq('id', examId)
           .maybeSingle();
 
@@ -213,31 +221,34 @@ export default function ExamResults() {
     };
 
     fetchData();
-  }, [examId, navigate]);
+  }, [examId, navigate, refreshKey]);
 
   const handlePublishResults = async () => {
     if (!examId) return;
 
     setIsPublishing(true);
 
-    const { error } = await supabase
-      .from('exams')
-      .update({
-        results_published: true,
-        results_published_at: new Date().toISOString(),
-      })
-      .eq('id', examId);
+    // Ranks are calculated on the server first; nothing is published if that fails.
+    const { data: published, error } = await invokeExternalFunction<any>('publish-results', { exam_id: examId });
 
     setIsPublishing(false);
     setShowPublishDialog(false);
 
-    if (error) {
-      toast.error('Failed to publish results');
+    if (error || !published?.success) {
+      console.error('[Results] Publish failed:', error || published?.error);
+      toast.error(published?.error || 'Failed to publish results');
       return;
     }
 
-    toast.success('Results published successfully!');
-    setExamInfo((prev) => prev ? { ...prev, results_published: true, results_published_at: new Date().toISOString() } : null);
+    toast.success(`Results published. Ranks calculated for ${published.ranks_updated} students.`);
+    if (published.app_sync?.linked && !published.app_sync.ok) {
+      toast.error(`The results did not reach the RKB app. ${published.app_sync.message}`);
+    }
+    setExamInfo((prev) => prev ? { ...prev, results_published: true, results_published_at: published.results_published_at } : null);
+    setRefreshKey((k) => k + 1); // show the new ranks
+
+    // Students of the RKB app are told by the app; they have no email here.
+    if (examInfo?.app_test_id) return;
 
     // Trigger email notifications in background
     console.log('[Results] Triggering student email notifications...');
@@ -261,21 +272,19 @@ export default function ExamResults() {
 
     setIsPublishing(true);
 
-    const { error } = await supabase
-      .from('exams')
-      .update({
-        results_published: false,
-        results_published_at: null,
-      })
-      .eq('id', examId);
+    const { data: undone, error } = await invokeExternalFunction<any>('publish-results', { exam_id: examId, action: 'unpublish' });
 
     setIsPublishing(false);
     setShowUnpublishDialog(false);
 
-    if (error) {
-      toast.error('Failed to unpublish results');
+    if (error || !undone?.success) {
+      toast.error(undone?.error || 'Failed to unpublish results');
       return;
     }
+    if (undone.app_sync?.linked && !undone.app_sync.ok) {
+      toast.error(`The RKB app still shows the old results. ${undone.app_sync.message}`);
+    }
+    setRefreshKey((k) => k + 1);
 
     toast.success('Results unpublished. You can make changes and publish again.');
     setExamInfo((prev) =>
@@ -397,6 +406,11 @@ export default function ExamResults() {
       toast.success(`Deleted ${selectedStudents.size} student results`);
       setSelectedStudents(new Set());
       setResults(results.filter(r => !selectedStudents.has(r.id)));
+      if (examInfo?.app_test_id && examInfo.results_published) {
+        const { data: resent } = await invokeExternalFunction<any>('publish-results', { exam_id: examId, action: 'resend' });
+        if (!resent?.success) toast.error('The RKB app still shows the deleted results. Use Send to app again.');
+        setRefreshKey((k) => k + 1);
+      }
     } catch (error: any) {
       console.error('Delete error:', error);
       toast.error(error.message || 'Failed to delete selected results');
@@ -407,6 +421,45 @@ export default function ExamResults() {
   };
 
   // Generate student list PDF (all students with their details)
+  // ----- Phase 5: CSV export + certificates -----
+  const exportResultsCsv = () => {
+    const sections = Array.from(new Set(results.flatMap((r) => Object.keys(r.section_wise_scores || {}))));
+    downloadCsv(`${examInfo?.exam_code || 'exam'}-results`, [...results].sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9)), [
+      { header: 'Rank', value: (r) => r.rank },
+      { header: 'Registration No', value: (r) => r.registration_number },
+      { header: 'Name', value: (r) => r.student_name },
+      { header: 'Email', value: (r) => r.email },
+      { header: 'Marks', value: (r) => r.obtained_marks },
+      { header: 'Out of', value: () => examInfo?.total_marks },
+      { header: 'Percentile', value: (r) => r.percentile },
+      { header: 'Correct', value: (r) => r.correct_count },
+      { header: 'Wrong', value: (r) => r.wrong_count },
+      { header: 'Unanswered', value: (r) => r.unanswered_count },
+      { header: 'Result', value: (r) => (r.is_pass ? 'Pass' : 'Fail') },
+      ...sections.map((name) => ({ header: `${name} marks`, value: (r: StudentResult) => r.section_wise_scores?.[name]?.marks ?? '' })),
+    ]);
+  };
+
+  const handleCertificates = async (kind: 'merit' | 'participation') => {
+    if (!examInfo) return;
+    const picked = selectedStudents.size ? results.filter((r) => selectedStudents.has(r.id)) : results;
+    const list = (kind === 'merit' ? picked.filter((r) => r.rank != null && r.rank <= 10) : picked)
+      .sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9));
+    if (!list.length) {
+      toast.error(kind === 'merit' ? 'No ranked students in the top 10. Calculate rankings first.' : 'No students to certify');
+      return;
+    }
+    setIsGeneratingPDF(true);
+    try {
+      await generateCertificates(list, examInfo, { kind });
+      toast.success(`Generated ${list.length} certificate(s)`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Certificate generation failed');
+    } finally {
+      setIsGeneratingPDF(false);
+    }
+  };
+
   const generateStudentListPDF = async () => {
     if (!examInfo || results.length === 0) return;
 
@@ -947,6 +1000,10 @@ export default function ExamResults() {
         </Card>
       </div>
 
+      {examInfo.app_test_id && (
+        <div className="mb-6"><AppConnectionCard exam={examInfo} refreshKey={refreshKey} onOpened={(changes) => setExamInfo((prev) => (prev ? { ...prev, ...changes } : prev))} /></div>
+      )}
+
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
@@ -993,8 +1050,26 @@ export default function ExamResults() {
                 )}
                 Download Student List
               </Button>
-              <Button 
-                variant="outline" 
+              <Button variant="outline" asChild>
+                <Link to={`/admin/results/${examId}/analytics`}>
+                  <BarChart3 className="w-4 h-4 mr-2" />
+                  Question Analysis
+                </Link>
+              </Button>
+              <Button variant="outline" onClick={exportResultsCsv}>
+                <Sheet className="w-4 h-4 mr-2" />
+                Export CSV
+              </Button>
+              <Button variant="outline" onClick={() => handleCertificates('merit')} disabled={isGeneratingPDF} title="Top 10 ranks (or selected students within the top 10)">
+                <Award className="w-4 h-4 mr-2" />
+                Merit Certificates
+              </Button>
+              <Button variant="outline" onClick={() => handleCertificates('participation')} disabled={isGeneratingPDF} title="Selected students, or everyone">
+                <Award className="w-4 h-4 mr-2" />
+                Participation Certificates
+              </Button>
+              <Button
+                variant="outline"
                 onClick={handleCalculateRankings}
                 disabled={isCalculatingRanks}
               >
@@ -1103,7 +1178,7 @@ export default function ExamResults() {
                       <TableCell>
                         <div className="flex items-center gap-2">
                           {result.photo_url && (
-                            <img 
+                            <StorageImage 
                               src={result.photo_url} 
                               alt="" 
                               className="w-8 h-8 rounded-full object-cover"

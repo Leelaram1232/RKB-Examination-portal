@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { optionLetters } from '../../supabase/functions/_shared/scoring';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Flag, RotateCcw, Send, AlertTriangle, Maximize, MessageSquare, Eye, RefreshCw, User, Clock, Shield, CheckSquare, Check, Cloud, Loader2, WifiOff } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flag, RotateCcw, Send, AlertTriangle, Maximize, MessageSquare, Eye, RefreshCw, User, Clock, Shield, CheckSquare, Check, Cloud, Loader2, WifiOff, Calculator, Languages } from 'lucide-react';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -20,10 +21,13 @@ import { QuestionPanel } from '@/components/exam/QuestionPanel';
 import { NavigationGrid, QuestionStatus } from '@/components/exam/NavigationGrid';
 import { Card, CardContent } from '@/components/ui/card';
 import { CameraMonitor } from '@/components/exam/CameraMonitor';
+import { ScientificCalculator } from '@/components/exam/ScientificCalculator';
+import { shuffleQuestions, optionPermutation, type OptionKey } from '@/lib/shuffle';
 import { AudioMonitor } from '@/components/exam/AudioMonitor';
 import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useHeartbeat } from '@/hooks/useHeartbeat';
+import { sendProctoringEvent } from '@/lib/proctoring';
 import { Room, createLocalVideoTrack } from 'livekit-client';
 
 interface Question {
@@ -38,13 +42,19 @@ interface Question {
   subject_name: string | null;
   subject_id: string | null;
   marks: number;
-  question_type?: 'MCQ' | 'NUMERICAL' | 'MATCH_COLUMN' | null;
+  question_type?: 'MCQ' | 'MULTI' | 'NUMERICAL' | 'MATCH_COLUMN' | null;
+  negative_marks?: number | null;
   // Image fields
   image_url?: string | null;
   option_a_image?: string | null;
   option_b_image?: string | null;
   option_c_image?: string | null;
   option_d_image?: string | null;
+  question_text_alt?: string | null;
+  option_a_alt?: string | null;
+  option_b_alt?: string | null;
+  option_c_alt?: string | null;
+  option_d_alt?: string | null;
 }
 
 interface ExamSession {
@@ -56,7 +66,7 @@ interface ExamSession {
   is_resume: boolean;
   remaining_minutes?: number; // For resumed sessions
   questions: Question[];
-  existing_answers: { question_id: string; selected_option: string | null; is_marked_for_review: boolean }[];
+  existing_answers: { question_id: string; selected_option: string | null; text_answer?: string | null; is_marked_for_review: boolean }[];
   exam: {
     id: string;
     exam_name: string;
@@ -71,6 +81,10 @@ interface ExamSession {
     voice_monitoring_enabled: boolean | null;
     screen_recording_enabled: boolean | null;
     liberty_level: string | null;
+    calculator_enabled?: boolean;
+    shuffle_questions?: boolean;
+    shuffle_options?: boolean;
+    secondary_language?: string | null;
   };
 }
 
@@ -111,7 +125,6 @@ export default function ExamInterface() {
   const [showViolationWarning, setShowViolationWarning] = useState(false);
   const [lastViolationType, setLastViolationType] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [showCameraWarning, setShowCameraWarning] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
   
   // Admin message states
@@ -122,6 +135,7 @@ export default function ExamInterface() {
   const violationRef = useRef(0);
   const violationsRef = useRef<ViolationRecord[]>([]);
   const livekitRoomRef = useRef<Room | null>(null);
+  const screenPickerOpenRef = useRef(false);
   
   // Get proctoring settings from exam
   const proctoringEnabled = session?.exam?.proctoring_enabled ?? false;
@@ -146,19 +160,28 @@ export default function ExamInterface() {
   );
 
   const currentQuestion = sectionQuestions[currentQuestionIndex];
+  const [showCalculator, setShowCalculator] = useState(false);
+  const [showAltLanguage, setShowAltLanguage] = useState(false);
+  const secondaryLanguage = session?.exam?.secondary_language || null;
+  const hasAltText = useMemo(() => !!secondaryLanguage && questions.some((q) => q.question_text_alt), [secondaryLanguage, questions]);
+  const currentOptionOrder = useMemo(() => {
+    if (!currentQuestion || !session?.exam?.shuffle_options || (currentQuestion.question_type || 'MCQ') === 'NUMERICAL') return null;
+    const present = (['A', 'B', 'C', 'D'] as OptionKey[]).filter((k) => {
+      const q = currentQuestion as unknown as Record<string, unknown>;
+      return q[`option_${k.toLowerCase()}`] || q[`option_${k.toLowerCase()}_image`];
+    });
+    return optionPermutation(currentQuestion.id, session.session_id, present);
+  }, [currentQuestion, session]);
+  // With shuffling, number by position (matches the navigation grid) instead of the original number
+  const currentDisplayNumber = session?.exam?.shuffle_questions && currentQuestion ? currentQuestionIndex + 1 : undefined;
 
   // Save violation to database
   const saveViolationToDatabase = useCallback(async (type: string, count: number, allViolations: ViolationRecord[]) => {
     if (!session) return;
 
     try {
-      await supabase
-        .from('exam_sessions')
-        .update({
-          violation_count: count,
-          proctoring_violations: allViolations as any
-        })
-        .eq('id', session.session_id);
+      // Server appends the record and increments the count (students cannot write exam_sessions directly)
+      await sendProctoringEvent(session.session_id, 'violation', { type, details: `client count ${count}` });
     } catch (error) {
       console.error('Failed to save violation:', error);
     }
@@ -169,13 +192,7 @@ export default function ExamInterface() {
     if (!session) return;
 
     try {
-      await supabase
-        .from('exam_sessions')
-        .update({
-          is_blocked: true,
-          blocked_at: new Date().toISOString()
-        })
-        .eq('id', session.session_id);
+      await sendProctoringEvent(session.session_id, 'block');
       
       setIsBlocked(true);
     } catch (error) {
@@ -239,8 +256,12 @@ export default function ExamInterface() {
         return;
       }
 
-      setQuestions(questionsData);
-      setActiveSection(questionsData[0]?.subject_name || questionsData[0]?.section_name || '');
+      // Per-student order (deterministic from the session id, so a refresh keeps the same order)
+      const ordered = parsedSession.exam?.shuffle_questions
+        ? shuffleQuestions(questionsData, parsedSession.session_id)
+        : questionsData;
+      setQuestions(ordered);
+      setActiveSection(ordered[0]?.subject_name || ordered[0]?.section_name || '');
 
       // Load existing answers from session (for resume)
       if (parsedSession.existing_answers && parsedSession.existing_answers.length > 0) {
@@ -249,6 +270,7 @@ export default function ExamInterface() {
           answersMap.set(ans.question_id, {
             question_id: ans.question_id,
             selected_option: ans.selected_option,
+            text_answer: ans.text_answer ?? null, // numerical and multiple-correct answers
             is_marked_for_review: ans.is_marked_for_review || false,
           });
         });
@@ -256,11 +278,7 @@ export default function ExamInterface() {
       }
 
       // Check if session is blocked
-      const { data: sessionStatus } = await supabase
-        .from('exam_sessions')
-        .select('is_blocked, violation_count, proctoring_violations')
-        .eq('id', parsedSession.session_id)
-        .single();
+      const sessionStatus = await sendProctoringEvent<any>(parsedSession.session_id, 'status');
  
       if (sessionStatus?.is_blocked) {
         setIsBlocked(true);
@@ -540,49 +558,10 @@ export default function ExamInterface() {
             saveAnswer(questionId, selectedOption, textAnswer, isMarkedForReview, retryCount + 1, false);
           }, (retryCount + 1) * 1000);
         } else {
-          // If all retries failed (or it was a background sync), try the direct DB fallback
-          try {
-            // Try upsert first (most efficient)
-            const { error: fallbackError } = await supabase
-              .from('student_answers')
-              .upsert({
-                session_id: session.session_id,
-                question_id: questionId,
-                selected_option: selectedOption,
-                text_answer: textAnswer,
-                is_marked_for_review: !!isMarkedForReview,
-                answered_at: new Date().toISOString()
-              }, { onConflict: 'session_id,question_id' });
-
-            if (fallbackError) {
-              console.warn('[SAVE_ANSWER] Upsert fallback failed, trying simple insert:', fallbackError);
-              // If upsert fails (likely due to missing unique constraint), try simple insert
-              // This might create duplicates but is better than losing data
-              const { error: insertError } = await supabase
-                .from('student_answers')
-                .insert({
-                  session_id: session.session_id,
-                  question_id: questionId,
-                  selected_option: selectedOption,
-                  text_answer: textAnswer,
-                  is_marked_for_review: !!isMarkedForReview,
-                  answered_at: new Date().toISOString()
-                });
-              
-              if (insertError) throw insertError;
-            }
-
-            // If we got here, one of the fallbacks worked
-            setUnsyncedAnswers(prev => {
-              const next = new Set(prev);
-              next.delete(questionId);
-              if (next.size === 0) setSyncStatus('synced');
-              return next;
-            });
-          } catch (e) {
-            console.error('[SAVE_ANSWER] All fallbacks failed:', e);
-            setSyncStatus(navigator.onLine ? 'error' : 'offline');
-          }
+          // All retries failed: keep the answer in the unsynced set + localStorage backup.
+          // The background sync interval retries it through save-answer (which enforces the deadline).
+          console.error('[SAVE_ANSWER] Save failed after retries; will retry in background');
+          setSyncStatus(navigator.onLine ? 'error' : 'offline');
         }
       }
     },
@@ -609,7 +588,15 @@ export default function ExamInterface() {
     (option: string) => {
       if (!currentQuestion) return;
       const existingAnswer = answers.get(currentQuestion.id);
-      saveAnswer(currentQuestion.id, option, null, existingAnswer?.is_marked_for_review || false);
+      const marked = existingAnswer?.is_marked_for_review || false;
+      if (currentQuestion.question_type === 'MULTI') {
+        // Tapping an option adds or removes it. Saved as text ("AC").
+        const chosen = optionLetters(existingAnswer?.text_answer);
+        const next = chosen.includes(option) ? chosen.replace(option, '') : optionLetters(chosen + option);
+        saveAnswer(currentQuestion.id, null, next || null, marked);
+        return;
+      }
+      saveAnswer(currentQuestion.id, option, null, marked);
     },
     [currentQuestion, answers, saveAnswer]
   );
@@ -699,29 +686,28 @@ export default function ExamInterface() {
       } catch (error: any) {
         console.error('[SUBMIT] Main submission failed:', error);
         
-        // --- EMERGENCY FALLBACK ---
-        // If the edge function fails (401, 500, etc.), try to at least mark the session as finished
-        // so the student can "come out" of the exam.
-        try {
-          console.log('[SUBMIT] Attempting emergency database fallback...');
-          await supabase
-            .from('exam_sessions')
-            .update({
-              is_completed: true,
-              exam_status: isTerminatedByAdmin ? 'terminated_by_admin' : 'finally_submitted',
-              submitted_at: new Date().toISOString()
-            })
-            .eq('id', session.session_id);
-          
+        // Retry the real submission a couple of times. (The old fallback wrote
+        // exam_sessions directly, which RLS blocks for anonymous students, and it
+        // told students their exam was saved even when no result was created.)
+        let confirmed = false;
+        for (let attempt = 1; attempt <= 2 && !confirmed; attempt++) {
+          await new Promise((r) => setTimeout(r, attempt * 1500));
+          try {
+            const { data: retry, error: retryErr } = await invokeExternalFunction<any>('submit-exam', {
+              session_id: session.session_id,
+              is_auto_submit: isAutoSubmit,
+              is_terminated_by_admin: isTerminatedByAdmin,
+            });
+            confirmed = !retryErr && !!retry?.success;
+          } catch (retryError) {
+            console.error('[SUBMIT] Retry failed:', retryError);
+          }
+        }
+
+        if (!confirmed) {
           toast({
-            title: 'Exam Finish (Manual Sync)',
-            description: 'Your answers were saved, but evaluation might be delayed. You can close this window.',
-          });
-        } catch (fallbackError) {
-          console.error('[SUBMIT] Emergency fallback also failed:', fallbackError);
-          toast({
-            title: 'Submission Connectivity Issue',
-            description: 'We encountered a problem. Please notify the invigilator, but your session has been closed for safety.',
+            title: 'Submission not confirmed',
+            description: 'Your saved answers are on the server, but final submission could not be confirmed. Please inform the invigilator so it can be finalised.',
             variant: 'destructive',
           });
         }
@@ -744,6 +730,8 @@ export default function ExamInterface() {
   // Handle violation
   const handleViolation = useCallback((type: string) => {
     if (isBlocked) return;
+    // Focus/fullscreen loss caused by the browser's screen-share picker is not cheating
+    if (screenPickerOpenRef.current) return;
     
     // Prevent double-counting: if a violation occurred within the last 2 seconds, ignore this one.
     // (e.g. Escaping fullscreen triggers 'fullscreenchange' AND 'blur' almost instantly)
@@ -785,10 +773,14 @@ export default function ExamInterface() {
   }, [isBlocked, maxViolations, autoSubmitOnViolations, saveViolationToDatabase, blockExamSession, handleSubmit]);
   
   // Handle camera proctoring violation
-  const handleCameraViolation = useCallback(() => {
-    handleViolation('Head Movement Detected');
-    setShowCameraWarning(true);
+  // Camera violations come from the automatic on-device monitor with their real type
+  const handleCameraViolation = useCallback((type: string) => {
+    handleViolation(type);
   }, [handleViolation]);
+
+  const handleCameraAutoSubmit = useCallback(() => {
+    handleSubmit(true);
+  }, [handleSubmit]);
 
   // Handle audio violation
   const handleAudioViolation = useCallback((type: string) => {
@@ -931,6 +923,25 @@ export default function ExamInterface() {
     };
   }, [questions, answers]);
 
+  // If blocked, poll for admin unblock/resume so the student can continue without refresh.
+  useEffect(() => {
+    if (!session || !isBlocked) return;
+    const interval = setInterval(async () => {
+      try {
+        const data = await sendProctoringEvent<any>(session.session_id, 'status');
+
+        if (data && data.is_blocked === false && data.exam_status === 'resumed') {
+          setIsBlocked(false);
+          // Re-enter fullscreen and continue
+          enterFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [session, isBlocked, enterFullscreen]);
+
   // Show blocked overlay if blocked
   if (isBlocked) {
     const last = violations.length > 0 ? violations[violations.length - 1] : null;
@@ -944,28 +955,6 @@ export default function ExamInterface() {
     );
   }
 
-  // If blocked, poll for admin unblock/resume so the student can continue without refresh.
-  useEffect(() => {
-    if (!session || !isBlocked) return;
-    const interval = setInterval(async () => {
-      try {
-        const { data } = await supabase
-          .from('exam_sessions')
-          .select('is_blocked, exam_status')
-          .eq('id', session.session_id)
-          .maybeSingle();
-
-        if (data && data.is_blocked === false && data.exam_status === 'resumed') {
-          setIsBlocked(false);
-          // Re-enter fullscreen and continue
-          enterFullscreen();
-        }
-      } catch {
-        // ignore
-      }
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [session, isBlocked, enterFullscreen]);
 
   if (isLoading || !session || !endTime) {
     return (
@@ -1027,8 +1016,10 @@ export default function ExamInterface() {
         {proctoringEnabled && (
           <CameraMonitor
             onViolation={handleCameraViolation}
+            onAutoSubmit={handleCameraAutoSubmit}
             isEnabled={proctoringEnabled}
             sessionId={session.session_id}
+            sensitivity={session.exam?.liberty_level}
           />
         )}
         
@@ -1046,6 +1037,8 @@ export default function ExamInterface() {
           <ScreenCapture
             isEnabled={screenRecordingEnabled}
             sessionId={session.session_id}
+            onViolation={handleViolation}
+            onPickerOpenChange={(open) => { screenPickerOpenRef.current = open; }}
           />
         )}
         
@@ -1077,13 +1070,18 @@ export default function ExamInterface() {
                 <div className="bg-card rounded-lg border p-6 shadow-sm">
                   <QuestionPanel
                     question={currentQuestion}
-                    selectedOption={answers.get(currentQuestion.id)?.selected_option || null}
+                    selectedOption={currentQuestion.question_type === 'MULTI'
+                      ? optionLetters(answers.get(currentQuestion.id)?.text_answer) || null
+                      : answers.get(currentQuestion.id)?.selected_option || null}
                     textAnswer={tempNumericalAnswer}
                     isMarkedForReview={
                       answers.get(currentQuestion.id)?.is_marked_for_review || false
                     }
                     onSelectOption={handleSelectOption}
                     onChangeTextAnswer={(value) => setTempNumericalAnswer(value)}
+                    optionOrder={currentOptionOrder}
+                    showAlt={showAltLanguage}
+                    displayNumber={currentDisplayNumber}
                   />
                 </div>
               )}
@@ -1091,6 +1089,18 @@ export default function ExamInterface() {
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center justify-between gap-4 bg-card rounded-lg border p-4">
                 <div className="flex items-center gap-2">
+                  {session?.exam?.calculator_enabled && (
+                    <Button variant="outline" onClick={() => setShowCalculator((v) => !v)} aria-pressed={showCalculator} className="gap-2">
+                      <Calculator className="h-4 w-4" />
+                      Calculator
+                    </Button>
+                  )}
+                  {hasAltText && (
+                    <Button variant="outline" onClick={() => setShowAltLanguage((v) => !v)} aria-pressed={showAltLanguage} className="gap-2">
+                      <Languages className="h-4 w-4" />
+                      {showAltLanguage ? 'English' : secondaryLanguage}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     onClick={handleMarkForReview}
@@ -1264,31 +1274,7 @@ export default function ExamInterface() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Camera Proctoring Warning Dialog */}
-      <AlertDialog open={showCameraWarning} onOpenChange={setShowCameraWarning}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertTriangle className="h-5 w-5" />
-              See Forward!
-            </AlertDialogTitle>
-            <AlertDialogDescription className="space-y-4">
-              <p className="text-lg font-medium">
-                Don't rotate your head. Focus on the exam.
-              </p>
-              <p className="text-sm text-muted-foreground">
-                Our proctoring system has detected that you are looking away from the screen.
-                Please keep your face directed towards the camera at all times.
-              </p>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={() => setShowCameraWarning(false)}>
-              I Understand
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {showCalculator && <ScientificCalculator onClose={() => setShowCalculator(false)} />}
 
       {/* Admin Message Dialog */}
       <AlertDialog open={showAdminMessageDialog} onOpenChange={setShowAdminMessageDialog}>

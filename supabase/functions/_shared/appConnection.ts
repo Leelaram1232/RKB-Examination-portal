@@ -1,0 +1,353 @@
+// deno-lint-ignore-file no-explicit-any
+/* eslint-disable @typescript-eslint/no-explicit-any -- untyped Supabase client */
+/**
+ * Everything the portal does for exams that come from the RKB app:
+ *   upsertExam / cancelExam / createLaunch : called by the app (app-bridge)
+ *   redeemLaunch                           : a student arriving from Start Exam (exam-login)
+ *   pushResults                            : sends published results to the app
+ *
+ * App students are matched by profiles.app_student_id (students.id in the app), never by email, name or phone,
+ * so brothers and sisters on one login stay separate. Their profiles have no email.
+ */
+import { callBridge } from './bridge.ts';
+import { rankExam } from './ranking.ts';
+
+export interface AppStudent { id: string; full_name: string; batch?: string | null }
+export interface AppTest {
+  id: string;
+  name: string;
+  date: string;              // YYYY-MM-DD
+  time: string;              // HH:MM[:SS], India time
+  duration_minutes: number;
+  total_marks: number;
+  description?: string | null;
+}
+type Reply = { ok: boolean; error?: string; [k: string]: any };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LAUNCH_SECONDS = 120;
+
+function must<T>(res: { data: T; error: any }, what: string): T {
+  if (res.error) throw new Error(`${what}: ${res.error.message}`);
+  return res.data;
+}
+
+/** Runs a query for ids in groups, so long lists stay within URL and row limits. */
+async function byIds(ids: string[], run: (part: string[]) => any, what: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 100) out.push(...((must(await run(ids.slice(i, i + 100)), what) as any[]) || []));
+  return out;
+}
+
+async function examRegistrations(db: any, examId: string): Promise<any[]> {
+  const out: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const rows = must(
+      await db.from('registrations').select('id, student_id, approval_status').eq('exam_id', examId).order('id').range(from, from + 999),
+      'read registrations',
+    ) as any[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+
+const sessionsOf = (db: any, registrationIds: string[]) =>
+  byIds(registrationIds, (part) => db.from('exam_sessions').select('id, registration_id, is_completed, exam_status').in('registration_id', part), 'read sessions');
+
+export function examWindow(exam: { exam_date: string; exam_time: string; duration_minutes: number }) {
+  const [y, m, d] = String(exam.exam_date).slice(0, 10).split('-').map(Number);
+  const [hh, mm] = String(exam.exam_time).split(':').map(Number);
+  const start = Date.UTC(y, m - 1, d, hh - 5, mm - 30); // India time is UTC+5:30
+  return { start, end: start + exam.duration_minutes * 60_000 };
+}
+
+function checkTest(t: any): string | null {
+  if (!t || !UUID.test(String(t.id))) return 'Invalid test';
+  if (!String(t.name || '').trim()) return 'The test needs a name';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(t.date))) return 'The test needs a date';
+  if (!/^\d{2}:\d{2}(:\d{2})?$/.test(String(t.time))) return 'An online exam needs a start time';
+  if (!(Number(t.duration_minutes) > 0)) return 'The test needs a duration';
+  return null;
+}
+
+/** Makes sure each app student has a profile and an approved registration. Returns registration ids by app student id. */
+export async function ensureStudents(db: any, exam: { id: string }, students: AppStudent[]): Promise<Map<string, string>> {
+  const wanted = [...new Map(students.filter((s) => UUID.test(String(s?.id))).map((s) => [s.id, s])).values()];
+  const readProfiles = () =>
+    byIds(wanted.map((s) => s.id), (part) => db.from('profiles').select('id, app_student_id, full_name').in('app_student_id', part), 'read students');
+
+  let profiles = await readProfiles();
+  const known = new Map(profiles.map((p) => [p.app_student_id, p]));
+  const missing = wanted.filter((s) => !known.has(s.id));
+  if (missing.length) {
+    must(
+      await db.from('profiles').upsert(
+        missing.map((s) => ({ id: crypto.randomUUID(), app_student_id: s.id, full_name: s.full_name || 'Student', email: null, class: s.batch || null })),
+        { onConflict: 'app_student_id', ignoreDuplicates: true },
+      ),
+      'add students',
+    );
+    profiles = await readProfiles(); // read back: another call may have added the same student first
+  }
+  for (const s of wanted) {
+    const p = known.get(s.id);
+    if (p && s.full_name && p.full_name !== s.full_name) must(await db.from('profiles').update({ full_name: s.full_name }).eq('id', p.id), 'rename student');
+  }
+
+  const profileIds = profiles.map((p) => p.id);
+  const readRegistrations = () =>
+    byIds(profileIds, (part) => db.from('registrations').select('id, student_id').eq('exam_id', exam.id).in('student_id', part), 'read registrations');
+  let registrations = await readRegistrations();
+  const registered = new Set(registrations.map((r) => r.student_id));
+  const toRegister = profileIds.filter((id) => !registered.has(id));
+  if (toRegister.length) {
+    const rows: any[] = [];
+    for (let i = 0; i < toRegister.length; i += 10) {
+      rows.push(...await Promise.all(toRegister.slice(i, i + 10).map(async (student_id) => ({
+        exam_id: exam.id,
+        student_id,
+        registration_number: must(await db.rpc('next_registration_number', { p_exam_id: exam.id }), 'registration number'),
+        approval_status: 'approved',
+        payment_status: 'not_required',
+        exam_login_enabled: true,
+      }))));
+    }
+    // One insert for all rows: the older numbering trigger only counts correctly that way.
+    must(await db.from('registrations').upsert(rows, { onConflict: 'exam_id,student_id', ignoreDuplicates: true }), 'register students');
+    registrations = await readRegistrations();
+  }
+  const appIdByProfile = new Map(profiles.map((p) => [p.id, p.app_student_id]));
+  return new Map(registrations.map((r) => [appIdByProfile.get(r.student_id), r.id]));
+}
+
+/** Creates the draft exam for an app test, or updates it. The app owns name, schedule and students; the portal owns the rest. */
+export async function upsertExam(db: any, test: AppTest, students: AppStudent[]): Promise<Reply> {
+  const bad = checkTest(test);
+  if (bad) return { ok: false, error: bad };
+
+  const findExam = async () => must(await db.from('exams').select('*').eq('app_test_id', test.id).maybeSingle(), 'find exam') as any;
+  const { end } = examWindow({ exam_date: test.date, exam_time: test.time, duration_minutes: test.duration_minutes });
+  const schedule = {
+    exam_date: test.date,
+    exam_time: test.time,
+    duration_minutes: Math.round(test.duration_minutes),
+    registration_end: new Date(end).toISOString(),
+  };
+  const total = Math.round(Number(test.total_marks)) || 100;
+
+  let exam = await findExam();
+  let created = false;
+  let scheduleLocked = false;
+  if (!exam) {
+    const { error } = await db.from('exams').insert({
+      ...schedule,
+      app_test_id: test.id,
+      exam_name: test.name.trim(),
+      exam_code: `RKB-${test.id.replace(/-/g, '').slice(0, 10).toUpperCase()}`,
+      description: test.description || null,
+      total_marks: total,
+      passing_marks: Math.round(total * 0.35),
+      status: 'draft',
+      is_active: true,
+      registration_start: new Date().toISOString(),
+      registration_type: 'free',
+      registration_amount: 0,
+      photo_required: false,
+      signature_required: false,
+      approval_required: false,
+      notify_on_approval: false,
+      reminders_enabled: false,
+    });
+    if (error && error.code !== '23505') throw new Error(`create exam: ${error.message}`);
+    created = !error;
+    exam = await findExam(); // also covers two clicks at once
+    if (!exam) return { ok: false, error: 'The exam could not be created in the portal.' };
+  }
+
+  const registrations = await examRegistrations(db, exam.id);
+  const sessions = await sessionsOf(db, registrations.map((r) => r.id));
+  if (!created) {
+    const sameSchedule = String(exam.exam_date).slice(0, 10) === test.date &&
+      String(exam.exam_time).slice(0, 5) === test.time.slice(0, 5) && exam.duration_minutes === schedule.duration_minutes;
+    // Once a student has started, moving the exam would change their running time.
+    scheduleLocked = sessions.length > 0 && !sameSchedule;
+    must(
+      await db.from('exams').update({
+        exam_name: test.name.trim(),
+        is_active: true,
+        ...(sessions.length ? {} : schedule),
+        ...(exam.status === 'draft' && !exam.exam_format ? { total_marks: total, passing_marks: Math.min(exam.passing_marks ?? 0, total) } : {}),
+      }).eq('id', exam.id),
+      'update exam',
+    );
+  }
+
+  // After the exam has been held the list is final: someone who joins the batch later must not show up as absent.
+  if (sessions.length && Date.now() > examWindow(exam).end) {
+    return { ok: true, exam_id: exam.id, exam_code: exam.exam_code, status: exam.status, created, students: registrations.length, removed: 0, schedule_locked: scheduleLocked };
+  }
+  const byStudent = await ensureStudents(db, exam, students);
+
+  // Students taken off the test: remove them unless they already started.
+  const keep = new Set(byStudent.values());
+  const started = new Set(sessions.map((s) => s.registration_id));
+  const gone = registrations.filter((r) => !keep.has(r.id) && !started.has(r.id)).map((r) => r.id);
+  await byIds(gone, (part) => db.from('registrations').delete().in('id', part), 'remove students');
+  const removed = gone.length;
+  return { ok: true, exam_id: exam.id, exam_code: exam.exam_code, status: exam.status, created, students: byStudent.size, removed, schedule_locked: scheduleLocked };
+}
+
+/** Closes the exam. Nothing is deleted: questions and any answers stay in the portal. */
+export async function cancelExam(db: any, testId: string): Promise<Reply> {
+  const exam = must(await db.from('exams').select('id, results_published').eq('app_test_id', testId).maybeSingle(), 'find exam') as any;
+  if (!exam) return { ok: true, found: false };
+  if (exam.results_published) return { ok: false, error: 'Results of this exam are published. Unpublish them in the exam portal first.' };
+  must(await db.from('exams').update({ is_active: false }).eq('id', exam.id), 'close exam');
+  return { ok: true, found: true };
+}
+
+async function sha256(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** A one-time link for a student the app has already checked. */
+export async function createLaunch(db: any, testId: string, student: AppStudent, now = Date.now()): Promise<Reply> {
+  const exam = must(await db.from('exams').select('*').eq('app_test_id', testId).maybeSingle(), 'find exam') as any;
+  if (!exam || !exam.is_active) return { ok: false, error: 'This exam is not in the exam portal. Please tell your teacher.' };
+  if (exam.results_published || exam.status === 'results_published') return { ok: false, error: 'This exam is over. See your marks in Results.' };
+  const { start, end } = examWindow(exam);
+  if (now < start) return { ok: false, error: 'This exam has not started yet. Please come back at the start time.' };
+  if (now > end) return { ok: false, error: 'The time for this exam is over.' };
+  if (exam.status === 'draft') return { ok: false, error: 'Your teacher has not opened this exam yet. Please try again in a few minutes.' };
+
+  const registrationId = (await ensureStudents(db, exam, [student])).get(student.id);
+  if (!registrationId) return { ok: false, error: 'You could not be added to this exam. Please tell your teacher.' };
+  const [session] = await sessionsOf(db, [registrationId]);
+  if (session && (session.exam_status === 'finally_submitted' || (session.is_completed && session.exam_status !== 'resumed'))) {
+    return { ok: false, error: 'You have already submitted this exam.' };
+  }
+
+  const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  must(
+    await db.from('exam_launch_tokens').insert({
+      token_hash: await sha256(token), exam_id: exam.id, registration_id: registrationId,
+      expires_at: new Date(now + LAUNCH_SECONDS * 1000).toISOString(),
+    }),
+    'create link',
+  );
+  await db.from('exam_launch_tokens').delete().lt('expires_at', new Date(now - 86_400_000).toISOString());
+  return { ok: true, exam_id: exam.id, token };
+}
+
+/** Uses up a Start Exam link. Null when it is wrong, for another exam, already used, or too old. */
+export async function redeemLaunch(db: any, examId: string, token: string, now = Date.now()) {
+  if (!/^[0-9a-f]{64}$/.test(String(token))) return null;
+  const at = new Date(now).toISOString();
+  const used = must(
+    await db.from('exam_launch_tokens').update({ used_at: at })
+      .eq('token_hash', await sha256(token)).eq('exam_id', examId).is('used_at', null).gt('expires_at', at)
+      .select('registration_id'),
+    'use link',
+  ) as any[];
+  if (!used?.length) return null;
+  const registration = must(
+    await db.from('registrations').select('id, student_id, registration_number, approval_status, exam_login_enabled').eq('id', used[0].registration_id).maybeSingle(),
+    'read registration',
+  ) as any;
+  if (!registration) return null;
+  const profile = must(
+    await db.from('profiles').select('id, full_name, email, date_of_birth').eq('id', registration.student_id).maybeSingle(), 'read student',
+  ) as any;
+  return profile ? { registration, profile } : null;
+}
+
+export interface ResultRow { student_id: string; status: 'scored' | 'absent'; marks: number; rank: number | null }
+
+/** One row per app student. Someone who started but never submitted is not absent: they are only counted. */
+export function buildResultRows(registrations: any[], profiles: any[], sessions: any[], results: any[]) {
+  const appId = new Map(profiles.filter((p) => p.app_student_id).map((p) => [p.id, p.app_student_id as string]));
+  const started = new Set(sessions.map((s) => s.registration_id));
+  const byStudent = new Map(results.map((r) => [r.student_id, r]));
+  const rows: ResultRow[] = [];
+  let unfinished = 0;
+  for (const reg of registrations) {
+    const student_id = appId.get(reg.student_id);
+    if (!student_id) continue;
+    const result = byStudent.get(reg.student_id);
+    if (result) rows.push({ student_id, status: 'scored', marks: Number(result.obtained_marks), rank: result.rank ?? null });
+    else if (started.has(reg.id)) unfinished++;
+    else rows.push({ student_id, status: 'absent', marks: 0, rank: null });
+  }
+  return { rows, unfinished };
+}
+
+/** Sends the exam's current state to the app: all results when published, or "take them back" when not. Never throws. */
+export async function pushResults(
+  db: any, examId: string, env: { url?: string; secret?: string },
+): Promise<{ linked: boolean; ok?: boolean; message?: string; sent?: number; absent?: number; unfinished?: number }> {
+  let linked = false;
+  let ok = false;
+  let message = '';
+  let sent = 0, absent = 0, unfinished = 0;
+  try {
+    // Taken before reading, so the app can ignore an older message that arrives late.
+    const version = Date.now();
+    const exam = must(await db.from('exams').select('*').eq('id', examId).maybeSingle(), 'find exam') as any;
+    if (!exam?.app_test_id) return { linked: false };
+    linked = true;
+
+    let rows: ResultRow[] = [];
+    let total = Number(exam.total_marks);
+    if (exam.results_published) {
+      const registrations = await examRegistrations(db, examId);
+      const profiles = await byIds(registrations.map((r) => r.student_id), (part) => db.from('profiles').select('id, app_student_id').in('id', part), 'read students');
+      const sessions = await sessionsOf(db, registrations.map((r) => r.id));
+      const results = await byIds(
+        registrations.map((r) => r.student_id),
+        (part) => db.from('results').select('student_id, obtained_marks, total_marks, rank').eq('exam_id', examId).in('student_id', part), 'read results',
+      );
+      ({ rows, unfinished } = buildResultRows(registrations, profiles, sessions, results));
+      total = Number(results[0]?.total_marks) || total;
+    }
+    absent = rows.filter((r) => r.status === 'absent').length;
+    sent = rows.length - absent;
+
+    const reply = await callBridge({
+      url: env.url, secret: env.secret, audience: 'app',
+      payload: { action: 'results', test_id: exam.app_test_id, version, published: !!exam.results_published, total_marks: total, rows },
+    });
+    ok = reply.ok;
+    message = reply.ok
+      ? (reply.skipped > 0 ? `${reply.skipped} student(s) are no longer in the app and were skipped.` : '')
+      : reply.error || 'The RKB app refused the results.';
+  } catch (e) {
+    console.error('[pushResults]', e instanceof Error ? e.message : e);
+    message = 'The results could not be prepared for the RKB app.';
+  }
+  if (linked) {
+    const { error } = await db.from('app_exam_sync').upsert(
+      { exam_id: examId, ok, message: message || null, sent, absent, unfinished, attempted_at: new Date().toISOString() },
+      { onConflict: 'exam_id' },
+    );
+    if (error) console.error('[pushResults] status not saved:', error.message);
+  }
+  return { linked, ok, message, sent, absent, unfinished };
+}
+
+/**
+ * Call after marks change. If the exam is already published, everyone's rank may move, so rank again
+ * and send the new marks to the app (for exams from the app). Never throws.
+ */
+export async function refreshPublished(db: any, examId: string): Promise<void> {
+  try {
+    const exam = must(await db.from('exams').select('results_published').eq('id', examId).maybeSingle(), 'find exam') as any;
+    if (!exam?.results_published) return;
+    await rankExam(db, examId);
+    await pushResults(db, examId, appEnv());
+  } catch (e) {
+    console.error('[refreshPublished]', e instanceof Error ? e.message : e);
+  }
+}
+
+export const appEnv = () => ({ url: Deno.env.get('RKB_APP_BRIDGE_URL'), secret: Deno.env.get('EXAM_BRIDGE_SECRET') });

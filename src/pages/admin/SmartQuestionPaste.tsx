@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { useExamMarks } from '@/hooks/useExamMarks';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -51,7 +52,10 @@ export default function SmartQuestionPaste() {
   const [selectedExam, setSelectedExam] = useState<string>('');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [rawText, setRawText] = useState('');
-  const [defaultMarks, setDefaultMarks] = useState(4);
+  const examMarks = useExamMarks(selectedExam);
+  const [defaultMarks, setDefaultMarks] = useState(examMarks);
+  // Start from the chosen exam's own marks; the admin can still change them before parsing.
+  useEffect(() => setDefaultMarks(examMarks), [examMarks]);
   const [defaultNegativeMarks, setDefaultNegativeMarks] = useState(1);
   const [parseResult, setParseResult] = useState<ParseResult | null>(null);
   const [isParsing, setIsParsing] = useState(false);
@@ -182,9 +186,9 @@ export default function SmartQuestionPaste() {
           option_b: isFillBlank ? null : q.optionB,
           option_c: isFillBlank ? null : q.optionC,
           option_d: isFillBlank ? null : q.optionD,
-          correct_option: isFillBlank ? null : q.correctOption,
-          correct_answer: isFillBlank ? (q.correctAnswer || null) : null,
-          question_type: isFillBlank ? 'NUMERICAL' : 'MCQ',
+          correct_option: isFillBlank || type === 'MULTI' ? null : q.correctOption,
+          correct_answer: isFillBlank || type === 'MULTI' ? (q.correctAnswer || null) : null,
+          question_type: type === 'FILL_BLANK' ? 'NUMERICAL' : type,
           marks: q.marks,
           image_url: q.imageUrl || null,
         };
@@ -369,7 +373,7 @@ export default function SmartQuestionPaste() {
                     <Input
                       type="number"
                       value={defaultMarks}
-                      onChange={(e) => setDefaultMarks(parseInt(e.target.value) || 4)}
+                      onChange={(e) => setDefaultMarks(parseInt(e.target.value) || examMarks)}
                       className="mt-1"
                       min={1}
                     />

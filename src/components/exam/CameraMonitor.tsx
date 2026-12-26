@@ -10,24 +10,43 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { supabase } from '@/integrations/supabase/client';
+import { sendProctoringEvent } from '@/lib/proctoring';
+import { createProctorRules, normalizeSensitivity, type Category, type ProctorAction } from '@/lib/proctorRules';
+import type { ProctorDetector } from '@/lib/faceDetector';
 
 interface CameraMonitorProps {
   onViolation: (type: string) => void;
-  onAutoSubmit?: () => void; // New prop for multi-face auto-submit
+  /** Only used on 'strict' exams, after the cloud AI confirms a critical event */
+  onAutoSubmit?: () => void;
   isEnabled: boolean;
   sessionId?: string;
   cameraStream?: MediaStream | null;
+  /** exams.liberty_level: 'strict' | 'moderate' | 'relaxed' */
+  sensitivity?: string | null;
 }
 
-export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId, cameraStream }: CameraMonitorProps) => {
+const DETECT_INTERVAL_MS = 700;
+const SECOND_OPINION_COOLDOWN_MS = 25_000;
+
+export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId, cameraStream, sensitivity }: CameraMonitorProps) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
-  const [isWarning, setIsWarning] = useState(false);
+  const level = normalizeSensitivity(sensitivity);
+  const allowAutoSubmit = level === 'strict' && !!onAutoSubmit;
+  // On-device detection status: loading -> ready | failed (failed = fall back to periodic cloud checks)
+  const [localStatus, setLocalStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [calibrating, setCalibrating] = useState(true);
+  const [nudge, setNudge] = useState<{ category: Category; message: string } | null>(null);
+  const isWarning = !!nudge;
+  const onViolationRef = useRef(onViolation);
+  onViolationRef.current = onViolation;
+  const onAutoSubmitRef = useRef(onAutoSubmit);
+  onAutoSubmitRef.current = onAutoSubmit;
+  const lastSecondOpinionRef = useRef(0);
   const [showWarningDialog, setShowWarningDialog] = useState(false);
   const [showMultiFaceWarning, setShowMultiFaceWarning] = useState(false);
   const [stream, setStream] = useState<MediaStream | null>(cameraStream || null);
   const [isReconnecting, setIsReconnecting] = useState(false);
-  const warningTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const snapshotIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const heartbeatIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const faceCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -101,13 +120,7 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
       }
 
       // Update session with latest snapshot URL
-      await supabase
-        .from('exam_sessions')
-        .update({
-          latest_snapshot_url: filePath,
-          snapshot_updated_at: new Date().toISOString()
-        })
-        .eq('id', sessionId);
+      await sendProctoringEvent(sessionId, 'snapshot', { path: filePath });
 
       console.log('Snapshot captured and uploaded:', filePath);
     } catch (error) {
@@ -122,13 +135,7 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
     const isActive = stream && stream.active && stream.getVideoTracks().some(t => t.readyState === 'live');
     
     try {
-      await supabase
-        .from('exam_sessions')
-        .update({
-          camera_heartbeat_at: new Date().toISOString(),
-          camera_status: isActive ? 'active' : 'disconnected'
-        })
-        .eq('id', sessionId);
+      await sendProctoringEvent(sessionId, 'camera_heartbeat', { camera_status: isActive ? 'active' : 'disconnected' });
     } catch (error) {
       console.error('Heartbeat error:', error);
     }
@@ -198,7 +205,8 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
         if (isMultipleFaces) {
           setShowMultiFaceWarning(true);
           onViolation('Multiple Faces Detected');
-          setTimeout(() => onAutoSubmit?.(), 3000);
+          if (allowAutoSubmit) setTimeout(() => onAutoSubmitRef.current?.(), 3000);
+          else setTimeout(() => setShowMultiFaceWarning(false), 6000);
           return;
         }
 
@@ -206,7 +214,7 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
           setWarningMessage('Phone detected. This is a critical violation.');
           setShowWarningDialog(true);
           onViolation('Phone Detected');
-          setTimeout(() => onAutoSubmit?.(), 3000);
+          if (allowAutoSubmit) setTimeout(() => onAutoSubmitRef.current?.(), 3000);
           return;
         }
 
@@ -217,7 +225,104 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
     } catch (error) {
       console.error('Error in face analysis:', error);
     }
-  }, [sessionId, onViolation, onAutoSubmit]);
+  }, [sessionId, onViolation, allowAutoSubmit]);
+
+  // Cloud AI second opinion for critical on-device events (multiple people / phone).
+  // It never creates violations by itself here; it only confirms for strict-mode auto-submit.
+  const requestSecondOpinion = useCallback(async (category: Category) => {
+    const video = videoRef.current;
+    if (!video || !sessionId || video.readyState < 2) return;
+    const now = Date.now();
+    if (now - lastSecondOpinionRef.current < SECOND_OPINION_COOLDOWN_MS) return;
+    lastSecondOpinionRef.current = now;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 480;
+      canvas.getContext('2d')?.drawImage(video, 0, 0, 640, 480);
+      const { data, error } = await supabase.functions.invoke<{
+        multiple_faces?: boolean;
+        analysis?: { face_count?: number; suspicious_objects?: string[] };
+      }>('analyze-faces', {
+        body: { session_id: sessionId, image_data: canvas.toDataURL('image/jpeg', 0.8) },
+      });
+      if (error || !data) return; // cloud unavailable: on-device result stands, no auto-submit
+      const objs = Array.isArray(data?.analysis?.suspicious_objects) ? data.analysis.suspicious_objects.join(' ').toLowerCase() : '';
+      const confirmed =
+        category === 'multiple_people'
+          ? !!data.multiple_faces || (data.analysis?.face_count ?? 0) > 1
+          : objs.includes('phone') || objs.includes('mobile');
+      sendProctoringEvent(sessionId, 'warning', {
+        type: 'AI Review',
+        details: `${category === 'phone' ? 'Phone' : 'Multiple people'} ${confirmed ? 'confirmed' : 'not confirmed'} by cloud AI`,
+      }).catch(() => {});
+      if (confirmed && allowAutoSubmit) {
+        if (category === 'multiple_people') setShowMultiFaceWarning(true);
+        else {
+          setWarningMessage('A phone was confirmed in the camera view. Your exam will be submitted.');
+          setShowWarningDialog(true);
+        }
+        setTimeout(() => onAutoSubmitRef.current?.(), 3000);
+      }
+    } catch (e) {
+      console.error('[proctor] second opinion failed:', e);
+    }
+  }, [sessionId, allowAutoSubmit]);
+
+  // On-device detection loop: face presence, head direction, extra people, phones.
+  useEffect(() => {
+    if (!isEnabled || !hasPermission || !sessionId) return;
+    let detector: ProctorDetector | null = null;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+    const rules = createProctorRules(level);
+
+    const handle = (a: ProctorAction) => {
+      if (a.kind === 'clear') {
+        setNudge((prev) => (prev?.category === a.category ? null : prev));
+      } else if (a.kind === 'nudge') {
+        setNudge({ category: a.category, message: a.message });
+        sendProctoringEvent(sessionId, 'warning', { type: a.type, details: a.message }).catch(() => {});
+      } else {
+        setNudge(null);
+        onViolationRef.current(a.type);
+        if (a.category === 'multiple_people' || a.category === 'phone') requestSecondOpinion(a.category);
+      }
+    };
+
+    (async () => {
+      try {
+        const { createProctorDetector } = await import('@/lib/faceDetector');
+        detector = await createProctorDetector();
+        if (cancelled) { detector.close(); return; }
+        setLocalStatus('ready');
+        timer = setInterval(() => {
+          const video = videoRef.current;
+          if (!video || !detector) return;
+          try {
+            const obs = detector.detect(video);
+            if (!obs) return;
+            rules.update(obs).forEach(handle);
+            setCalibrating(!rules.isCalibrated());
+          } catch (e) {
+            console.error('[proctor] detect failed:', e);
+          }
+        }, DETECT_INTERVAL_MS);
+      } catch (e) {
+        console.error('[proctor] on-device detection unavailable, falling back to cloud checks:', e);
+        if (!cancelled) {
+          setLocalStatus('failed');
+          sendProctoringEvent(sessionId, 'warning', { type: 'Monitor', details: 'On-device detection unavailable; using cloud checks' }).catch(() => {});
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+      detector?.close();
+    };
+  }, [isEnabled, hasPermission, sessionId, level, requestSecondOpinion]);
 
   // Initialize camera on mount (use provided stream if available)
   useEffect(() => {
@@ -298,9 +403,9 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
     }
   }, [hasPermission, sessionId, captureSnapshot]);
 
-  // Periodic AI-based face analysis (every 30 seconds)
+  // Periodic cloud face analysis — FALLBACK only, when on-device detection could not load
   useEffect(() => {
-    if (hasPermission && sessionId) {
+    if (hasPermission && sessionId && localStatus === 'failed') {
       // Initial check after 5 seconds
       const initialTimeout = setTimeout(captureFrameForAnalysis, 5000);
       
@@ -314,96 +419,8 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
         }
       };
     }
-  }, [hasPermission, sessionId, captureFrameForAnalysis]);
+  }, [hasPermission, sessionId, localStatus, captureFrameForAnalysis]);
 
-  // Simple movement detection using canvas
-  const lastFrameRef = useRef<ImageData | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    if (!isEnabled || !hasPermission || !videoRef.current) return;
-
-    // Create canvas for frame comparison
-    if (!canvasRef.current) {
-      canvasRef.current = document.createElement('canvas');
-      canvasRef.current.width = 64;
-      canvasRef.current.height = 48;
-    }
-
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let animationId: number;
-    let consecutiveHighMovement = 0;
-
-    const checkMovement = () => {
-      if (!videoRef.current || videoRef.current.readyState !== 4) {
-        animationId = requestAnimationFrame(checkMovement);
-        return;
-      }
-
-      // Draw current frame to canvas (scaled down)
-      ctx.drawImage(videoRef.current, 0, 0, 64, 48);
-      const currentFrame = ctx.getImageData(0, 0, 64, 48);
-
-      if (lastFrameRef.current) {
-        // Compare frames
-        let diffSum = 0;
-        const data1 = lastFrameRef.current.data;
-        const data2 = currentFrame.data;
-
-        for (let i = 0; i < data1.length; i += 16) { // Sample every 4th pixel
-          diffSum += Math.abs(data1[i] - data2[i]);
-          diffSum += Math.abs(data1[i + 1] - data2[i + 1]);
-          diffSum += Math.abs(data1[i + 2] - data2[i + 2]);
-        }
-
-        const avgDiff = diffSum / (data1.length / 16);
-
-        // Increased sensitivity for head rotation detection
-        if (avgDiff > 20) {
-          consecutiveHighMovement++;
-          
-          // Trigger warning after sustained movement (faster trigger)
-          if (consecutiveHighMovement > 8 && !isWarning) {
-            setIsWarning(true);
-            setShowWarningDialog(true);
-            onViolation('Head Movement Detected');
-            
-            // Clear warning after 3 seconds
-            if (warningTimeoutRef.current) {
-              clearTimeout(warningTimeoutRef.current);
-            }
-            warningTimeoutRef.current = setTimeout(() => {
-              setIsWarning(false);
-              consecutiveHighMovement = 0;
-            }, 3000);
-          }
-        } else {
-          consecutiveHighMovement = Math.max(0, consecutiveHighMovement - 1);
-        }
-      }
-
-      lastFrameRef.current = currentFrame;
-      animationId = requestAnimationFrame(checkMovement);
-    };
-
-    // Start checking after a short delay
-    const startTimeout = setTimeout(() => {
-      animationId = requestAnimationFrame(checkMovement);
-    }, 2000);
-
-    return () => {
-      clearTimeout(startTimeout);
-      if (animationId) {
-        cancelAnimationFrame(animationId);
-      }
-      if (warningTimeoutRef.current) {
-        clearTimeout(warningTimeoutRef.current);
-      }
-    };
-  }, [isEnabled, hasPermission, isWarning, onViolation]);
 
   if (!isEnabled) {
     return null;
@@ -456,8 +473,28 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
             <div className={`w-1.5 h-1.5 rounded-full ${hasPermission ? 'bg-green-500' : 'bg-red-500'}`} />
             LIVE
           </div>
+          {localStatus === 'ready' && calibrating && (
+            <div className="absolute bottom-0 inset-x-0 bg-black/60 text-[10px] text-white text-center py-0.5">
+              Calibrating – look at the screen
+            </div>
+          )}
         </div>
       </div>
+
+      {/* Automatic on-screen warning (not counted). Escalates to a counted violation if ignored. */}
+      {nudge && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] rounded-lg border-2 border-amber-500 bg-amber-50 text-amber-900 shadow-lg px-4 py-3 flex items-start gap-3"
+        >
+          <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0 text-amber-600" />
+          <div className="text-sm">
+            <p className="font-semibold">{nudge.message}</p>
+            <p className="text-xs mt-0.5">If this continues it will be recorded as a violation.</p>
+          </div>
+        </div>
+      )}
 
       {/* Warning Dialog - White with red border */}
       <AlertDialog open={showWarningDialog} onOpenChange={setShowWarningDialog}>
@@ -491,7 +528,9 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
               Multiple faces detected in the camera frame.
               <br />
               <span className="text-base font-normal mt-2 block">
-                Your exam will be auto-submitted due to this violation.
+                {allowAutoSubmit
+                  ? 'Your exam will be auto-submitted due to this violation.'
+                  : 'This has been recorded as a violation. Only you may be in the camera view.'}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>

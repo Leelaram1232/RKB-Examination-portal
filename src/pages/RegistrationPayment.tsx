@@ -3,7 +3,6 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { supabase } from '@/integrations/supabase/client';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import { PublicLayout } from '@/components/layout/PublicLayout';
@@ -129,7 +128,7 @@ const RegistrationPayment = () => {
       
       // Call Lovable Cloud's create-cashfree-order (it accesses external DB via EXTERNAL_* credentials)
       const { data, error } = await supabase.functions.invoke('create-cashfree-order', {
-        body: { registration_id: registration.id }
+        body: { registration_id: registration.id, return_origin: window.location.origin }
       });
 
       console.log('[RegistrationPayment] Response:', { data, error });

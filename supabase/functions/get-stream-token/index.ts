@@ -1,12 +1,13 @@
 // Edge function: get-stream-token
+/* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON from Supabase / AI providers */
 // Issues short-lived LiveKit access tokens for students and admins.
 
 // deno-lint-ignore-file no-explicit-any
 
 import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
-// @ts-ignore - Supabase Deno client
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { AccessToken } from "https://esm.sh/livekit-server-sdk@2";
+import { isPrivilegedCaller } from "../_shared/auth.ts";
 
 const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
@@ -42,14 +43,29 @@ serve(async (req: Request): Promise<Response> => {
 
     const supabase = createClient(supabaseUrl, serviceKey);
 
-    // Verify that the session belongs to the exam.
-    const { data: session, error: sessionError } = await supabase
-      .from("exam_sessions")
-      .select("id, exam_id")
-      .eq("id", session_id)
-      .single();
+    // Viewer (admin) tokens can watch every student's stream: admins only.
+    if (role !== "student" && !(await isPrivilegedCaller(req))) {
+      return new Response(JSON.stringify({ error: "Unauthorized: admin access required" }), {
+        status: 401,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
 
-    if (sessionError || !session || session.exam_id !== exam_id) {
+    // Verify that the session belongs to the exam (exam_sessions has no exam_id;
+    // it is reached through the registration) and is still active.
+    // Admin viewers pass a synthetic id (e.g. "admin-<ts>"), so only students are looked up.
+    let sessionValid = true;
+    if (role === "student") {
+      const { data: session, error: sessionError } = await supabase
+        .from("exam_sessions")
+        .select("id, is_completed, registrations(exam_id)")
+        .eq("id", session_id)
+        .maybeSingle();
+      const sessionExamId = (session as any)?.registrations?.exam_id;
+      sessionValid = !sessionError && !!session && sessionExamId === exam_id && !session.is_completed;
+    }
+
+    if (!sessionValid) {
       return new Response(JSON.stringify({ error: "Invalid session or exam" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -81,7 +97,8 @@ serve(async (req: Request): Promise<Response> => {
       canSubscribe: true,
     });
 
-    const token = at.toJwt();
+    // livekit-server-sdk v2: toJwt() returns a Promise
+    const token = await at.toJwt();
 
     return new Response(
       JSON.stringify({

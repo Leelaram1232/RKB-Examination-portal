@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { saveQuestions } from '@/lib/saveQuestions';
+import { useExamMarks } from '@/hooks/useExamMarks';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -77,6 +79,8 @@ export default function AIQuestionAssistant() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [selectedExam, setSelectedExam] = useState<string>('');
+  const examMarks = useExamMarks(selectedExam);
+  const lastExamMarks = useRef(examMarks);
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   
   const [messages, setMessages] = useState<Message[]>([
@@ -228,7 +232,7 @@ export default function AIQuestionAssistant() {
         correctOption: isMcqKey ? rawAnswer!.trim().toUpperCase().replace(/[^A-D1-4]/g, '') : '',
         questionType: !isMcqKey && rawAnswer ? 'FILL_BLANK' : 'MCQ',
         correctAnswer: !isMcqKey ? rawAnswer : null,
-        marks: 4,
+        marks: examMarks,
         negativeMarks: 1,
         isValid: Boolean(cleanedQuestion) && (rawAnswer ? true : false),
         errors: [],
@@ -408,6 +412,15 @@ export default function AIQuestionAssistant() {
     };
     fetchData();
   }, []);
+
+  // Another exam was picked: questions still on the old default take the new exam's marks (edited ones keep theirs).
+  useEffect(() => {
+    const before = lastExamMarks.current;
+    lastExamMarks.current = examMarks;
+    if (before !== examMarks) {
+      setGeneratedQuestions(prev => prev.map(q => (q.marks === before ? { ...q, marks: examMarks } : q)));
+    }
+  }, [examMarks]);
 
   useEffect(() => {
     // Scroll inside the chat panel (not the whole page)
@@ -594,16 +607,19 @@ export default function AIQuestionAssistant() {
             const hasCorrectAnswer = q.correct_answer !== null && q.correct_answer !== undefined && String(q.correct_answer).trim() !== '';
 
             // Fallback detection: if model didn't label it, but it has correct_answer and no options -> it's fill-in-the-blank.
+            if (rawType === 'MULTI' && hasAnyOption) return 'MULTI';
+            if (rawType === 'MATCH_COLUMN' && hasAnyOption) return 'MATCH_COLUMN';
             if (typeIndicatesFill || (hasCorrectAnswer && !hasAnyOption)) return 'FILL_BLANK';
             return 'MCQ';
-          })() as 'MCQ' | 'FILL_BLANK',
+          })() as ParsedQuestion['questionType'],
           optionA: q.option_a,
           optionB: q.option_b,
           optionC: q.option_c,
           optionD: q.option_d,
           correctOption: q.correct_option,
           correctAnswer: q.correct_answer,
-          marks: q.marks || 4,
+          // The exam decides the marks, not the AI.
+          marks: examMarks,
           // Preserve diagram/figure image URL from AI extraction
           imageUrl: q.image_url || null,
         }));
@@ -641,7 +657,7 @@ export default function AIQuestionAssistant() {
         try {
           // This is often not possible directly as context.response is a Response object
           console.log('Error Context Response:', error.context.response);
-        } catch (e) {}
+        } catch { /* ignore malformed entry */ }
       }
       
       setMessages(prev => [...prev, { role: 'assistant', content: `Sorry, ${errorMessage}` }]);
@@ -768,129 +784,12 @@ export default function AIQuestionAssistant() {
 
     setIsSaving(true);
     try {
-      // Get next question number
-      const { data: existing } = await supabase
-        .from('questions')
-        .select('question_number')
-        .eq('exam_id', selectedExam)
-        .order('question_number', { ascending: false })
-        .limit(1);
-      
-      let nextNum = (existing?.[0]?.question_number || 0) + 1;
-
-      const questionsToInsert = validQuestions.map((q, idx) => {
-        const optionVals = [q.optionA, q.optionB, q.optionC, q.optionD];
-        const hasAnyOption = optionVals.some((v: any) => v !== null && v !== undefined && String(v).trim() !== '');
-        const hasCorrectAnswer = q.correctAnswer !== null && q.correctAnswer !== undefined && String(q.correctAnswer).trim() !== '';
-        const isFillBlank =
-          q.questionType === 'FILL_BLANK' ||
-          (hasCorrectAnswer && !hasAnyOption);
-
-        return {
-          exam_id: selectedExam,
-          subject_id: selectedSubject || null,
-          question_number: nextNum + idx,
-          section_name: q.sectionName || 'General',
-          question_text: q.questionText,
-          option_a: isFillBlank ? null : q.optionA,
-          option_b: isFillBlank ? null : q.optionB,
-          option_c: isFillBlank ? null : q.optionC,
-          option_d: isFillBlank ? null : q.optionD,
-          correct_option: isFillBlank ? null : q.correctOption,
-          correct_answer: isFillBlank ? (q.correctAnswer || null) : null,
-          question_type: isFillBlank ? 'NUMERICAL' : 'MCQ',
-          marks: q.marks || 4,
-          image_url: q.imageUrl || null, // question-level diagram
-        };
-      });
-
-      const {
-        data: insertedQuestions,
-        error: insertErr,
-      } = await supabase
-        .from('questions')
-        .insert(questionsToInsert)
-        .select('id, question_number');
-
-      if (insertErr) throw insertErr;
-
-      const insertedSorted = (insertedQuestions || []).sort(
-        (a, b) => (a.question_number || 0) - (b.question_number || 0)
-      );
-
-      // Persist option/question images into `question_images` table.
-      const imageInserts: Array<{
-        question_id: string;
-        image_url: string;
-        image_type: string;
-        option_key?: string | null;
-        display_order: number;
-      }> = [];
-
-      validQuestions.forEach((q, idx) => {
-        const questionId = insertedSorted[idx]?.id;
-        if (!questionId) return;
-
-        if (q.imageUrl) {
-          imageInserts.push({
-            question_id: questionId,
-            image_url: q.imageUrl,
-            image_type: 'question',
-            option_key: null,
-            display_order: 1,
-          });
-        }
-
-        if (q.optionAImage) {
-          imageInserts.push({
-            question_id: questionId,
-            image_url: q.optionAImage,
-            image_type: 'option',
-            option_key: 'A',
-            display_order: 1,
-          });
-        }
-        if (q.optionBImage) {
-          imageInserts.push({
-            question_id: questionId,
-            image_url: q.optionBImage,
-            image_type: 'option',
-            option_key: 'B',
-            display_order: 1,
-          });
-        }
-        if (q.optionCImage) {
-          imageInserts.push({
-            question_id: questionId,
-            image_url: q.optionCImage,
-            image_type: 'option',
-            option_key: 'C',
-            display_order: 1,
-          });
-        }
-        if (q.optionDImage) {
-          imageInserts.push({
-            question_id: questionId,
-            image_url: q.optionDImage,
-            image_type: 'option',
-            option_key: 'D',
-            display_order: 1,
-          });
-        }
-      });
-
-      if (imageInserts.length > 0) {
-        const { error: imageErr } = await supabase
-          .from('question_images')
-          .insert(imageInserts);
-        if (imageErr) throw imageErr;
-      }
-
-      toast.success(`Successfully saved ${questionsToInsert.length} questions!`);
+      const saved = await saveQuestions(selectedExam, selectedSubject || null, validQuestions.map((q) => ({ ...q, marks: q.marks || examMarks })));
+      toast.success(`Successfully saved ${saved} questions!`);
       setGeneratedQuestions([]);
     } catch (error) {
       console.error('Save error:', error);
-      toast.error('Failed to save questions');
+      toast.error(error instanceof Error ? error.message : 'Failed to save questions');
     } finally {
       setIsSaving(false);
     }

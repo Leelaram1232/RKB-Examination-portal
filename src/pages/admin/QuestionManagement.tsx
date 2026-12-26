@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
+import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { Plus, Edit, Trash2, ArrowLeft, Save, Loader2, Upload, CheckSquare, Settings2, BrainCircuit, Image, ListOrdered, GripVertical } from 'lucide-react';
+import { Sparkles, Plus, Edit, Trash2, ArrowLeft, Save, Loader2, Upload, CheckSquare, Settings2, BrainCircuit, Image, ListOrdered, GripVertical } from 'lucide-react';
 import { Reorder, useDragControls } from 'framer-motion';
 
 import { Button } from '@/components/ui/button';
@@ -8,7 +9,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { useExamMarks } from '@/hooks/useExamMarks';
 import { supabase } from '@/integrations/supabase/client';
+import { QuestionToolsPanel } from '@/components/admin/QuestionToolsPanel';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import {
@@ -57,6 +60,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { MathRenderer, containsLatex } from '@/components/exam/MathRenderer';
+import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
+import { TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
 
 interface Question {
   id: string;
@@ -67,7 +72,7 @@ interface Question {
   option_c: string;
   option_d: string;
   correct_option: 'A' | 'B' | 'C' | 'D';
-  question_type?: 'MCQ' | 'NUMERICAL' | 'MATCH_COLUMN' | null;
+  question_type?: QuestionType | null;
   correct_answer?: string | null;
   section_name: string;
   marks: number;
@@ -124,10 +129,12 @@ const QuestionManagement = () => {
   const [currentQuestion, setCurrentQuestion] = useState<Partial<Question>>(defaultQuestion);
   const [exams, setExams] = useState<Exam[]>([]);
   const [selectedExamId, setSelectedExamId] = useState<string>(examId || '');
+  const examMarks = useExamMarks(selectedExamId);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [examSubjects, setExamSubjects] = useState<Subject[]>([]);
 
   const isFillBlankDialog = (currentQuestion.question_type || 'MCQ') === 'NUMERICAL';
+  const isMultiDialog = currentQuestion.question_type === 'MULTI';
   
   // Bulk selection state
   const [selectedQuestionIds, setSelectedQuestionIds] = useState<Set<string>>(new Set());
@@ -270,6 +277,8 @@ const QuestionManagement = () => {
 
     const questionType = currentQuestion.question_type || 'MCQ';
     const isFillBlank = questionType === 'NUMERICAL';
+    const isMulti = questionType === 'MULTI';
+    const multiKey = optionLetters(currentQuestion.correct_answer);
 
     if (!currentQuestion.question_text) {
       toast.error('Please enter question text');
@@ -287,6 +296,10 @@ const QuestionManagement = () => {
         toast.error('Please fill in all required fields');
         return;
       }
+      if (isMulti && !multiKey) {
+        toast.error('Tick every correct option');
+        return;
+      }
     }
 
     setIsSaving(true);
@@ -299,12 +312,12 @@ const QuestionManagement = () => {
       question_number: currentQuestion.question_number || questions.length + 1,
       question_text: currentQuestion.question_text,
       section_name: currentQuestion.section_name || 'General',
-      marks: currentQuestion.marks || 4,
+      marks: currentQuestion.marks || examMarks,
       subject_id: currentQuestion.subject_id || null,
       image_url: currentQuestion.image_url || null,
       question_type: isFillBlank ? 'NUMERICAL' : (questionType || 'MCQ'),
-      correct_answer: isFillBlank ? (currentQuestion.correct_answer || null) : null,
-      correct_option: isFillBlank ? null : (currentQuestion.correct_option || 'A'),
+      correct_answer: isFillBlank ? (currentQuestion.correct_answer || null) : isMulti ? multiKey.split('').join(',') : null,
+      correct_option: isFillBlank || isMulti ? null : (currentQuestion.correct_option || 'A'),
       option_a: isFillBlank ? null : currentQuestion.option_a,
       option_b: isFillBlank ? null : currentQuestion.option_b,
       option_c: isFillBlank ? null : currentQuestion.option_c,
@@ -573,6 +586,11 @@ const QuestionManagement = () => {
     if (!reviewResults || reviewResults.length === 0) return;
     
     setIsApplyingFixes(true);
+    // Keep each question's type: letters go to correct_answer when several options are correct.
+    const answerPatch = (q: { id?: string; correct_option?: string | null; correct_answer?: string | null }) =>
+      questions.find((x) => x.id === q.id)?.question_type === 'MULTI'
+        ? { correct_option: null, correct_answer: optionLetters(q.correct_answer || q.correct_option).split('').join(',') }
+        : { correct_option: q.correct_option as 'A' | 'B' | 'C' | 'D' | null, correct_answer: q.correct_answer };
     try {
       const updates = reviewResults.map(q => ({
         id: q.id,
@@ -581,8 +599,7 @@ const QuestionManagement = () => {
         option_b: q.option_b,
         option_c: q.option_c,
         option_d: q.option_d,
-        correct_option: q.correct_option,
-        correct_answer: q.correct_answer,
+        ...answerPatch(q),
       }));
 
       // Perform updates individually to avoid potential constraints / required fields issues
@@ -637,6 +654,7 @@ const QuestionManagement = () => {
   const openAddDialog = () => {
     setCurrentQuestion({
       ...defaultQuestion,
+      marks: examMarks,
       question_number: questions.length + 1,
     });
     setIsEditing(false);
@@ -782,7 +800,7 @@ const QuestionManagement = () => {
       } else if (bulkEditField === 'subject') {
         updateData.subject_id = bulkEditValue === 'none' ? null : bulkEditValue;
       } else if (bulkEditField === 'marks') {
-        updateData.marks = parseInt(bulkEditValue) || 4;
+        updateData.marks = parseInt(bulkEditValue) || examMarks;
       }
 
       const { error } = await supabase
@@ -886,6 +904,12 @@ const QuestionManagement = () => {
                 </TabsTrigger>
               </TabsList>
               <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                <Button asChild className="flex-1 lg:flex-none">
+                  <Link to={`/admin/questions/generate?exam=${selectedExamId}`}>
+                    <Sparkles className="w-4 h-4 mr-2" />
+                    Generate Questions
+                  </Link>
+                </Button>
                 <Button variant="outline" asChild className="flex-1 lg:flex-none">
                   <Link to="/admin/questions/ai-assistant">
                     <BrainCircuit className="w-4 h-4 mr-2 text-primary" />
@@ -986,6 +1010,13 @@ const QuestionManagement = () => {
                         {isReordering ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
                         Save Order
                       </Button>
+                    )}
+                    {selectedExamId && (
+                      <QuestionToolsPanel
+                        examId={selectedExamId}
+                        exams={exams}
+                        onChanged={() => fetchExamAndQuestions(selectedExamId)}
+                      />
                     )}
                     <Button onClick={openAddDialog} className="flex-1 xl:flex-none">
                       <Plus className="w-4 h-4 mr-2" />
@@ -1113,7 +1144,7 @@ const QuestionManagement = () => {
                     value={currentQuestion.marks || ''}
                     onChange={(e) => setCurrentQuestion({
                       ...currentQuestion,
-                      marks: parseInt(e.target.value) || 4
+                      marks: parseInt(e.target.value) || examMarks
                     })}
                   />
                 </div>
@@ -1202,7 +1233,7 @@ const QuestionManagement = () => {
 
                 {currentQuestion.image_url && (
                   <div className="space-y-2">
-                    <img
+                    <StorageImage
                       src={currentQuestion.image_url}
                       alt="Question diagram"
                       className="max-h-40 w-full object-contain rounded border bg-white"
@@ -1259,7 +1290,7 @@ const QuestionManagement = () => {
                   />
                   {currentQuestion.option_a_image && (
                     <div className="space-y-2">
-                      <img
+                      <StorageImage
                         src={currentQuestion.option_a_image}
                         alt="Option A diagram"
                         className="max-h-32 w-full object-contain rounded border bg-white"
@@ -1315,7 +1346,7 @@ const QuestionManagement = () => {
                   />
                   {currentQuestion.option_b_image && (
                     <div className="space-y-2">
-                      <img
+                      <StorageImage
                         src={currentQuestion.option_b_image}
                         alt="Option B diagram"
                         className="max-h-32 w-full object-contain rounded border bg-white"
@@ -1371,7 +1402,7 @@ const QuestionManagement = () => {
                   />
                   {currentQuestion.option_c_image && (
                     <div className="space-y-2">
-                      <img
+                      <StorageImage
                         src={currentQuestion.option_c_image}
                         alt="Option C diagram"
                         className="max-h-32 w-full object-contain rounded border bg-white"
@@ -1427,7 +1458,7 @@ const QuestionManagement = () => {
                   />
                   {currentQuestion.option_d_image && (
                     <div className="space-y-2">
-                      <img
+                      <StorageImage
                         src={currentQuestion.option_d_image}
                         alt="Option D diagram"
                         className="max-h-32 w-full object-contain rounded border bg-white"
@@ -1454,14 +1485,14 @@ const QuestionManagement = () => {
                 <div className="mt-2">
                   <Label className="text-xs text-muted-foreground">Question Type</Label>
                   <Select
-                    value={isFillBlankDialog ? 'NUMERICAL' : 'MCQ'}
+                    value={currentQuestion.question_type || 'MCQ'}
                     onValueChange={(value) => {
-                      const nextType = value as 'MCQ' | 'NUMERICAL';
+                      const nextType = value as QuestionType;
                       setCurrentQuestion((curr) => ({
                         ...curr,
                         question_type: nextType,
                         correct_option: nextType === 'NUMERICAL' ? curr.correct_option : (curr.correct_option || 'A'),
-                        correct_answer: nextType === 'NUMERICAL' ? (curr.correct_answer || '') : null,
+                        correct_answer: nextType === 'NUMERICAL' ? '' : nextType === 'MULTI' ? (curr.correct_option || '') : null,
                       }));
                     }}
                   >
@@ -1469,8 +1500,9 @@ const QuestionManagement = () => {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="MCQ">MCQ</SelectItem>
-                      <SelectItem value="NUMERICAL">Fill in the blank</SelectItem>
+                      {(Object.keys(TYPE_NAMES) as QuestionType[]).map((t) => (
+                        <SelectItem key={t} value={t}>{TYPE_NAMES[t]}{t === 'NUMERICAL' ? ' / fill in the blank' : ''}</SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -1483,6 +1515,24 @@ const QuestionManagement = () => {
                     })}
                     placeholder="Enter the correct fill-in answer"
                   />
+                ) : isMultiDialog ? (
+                  <div className="mt-2 flex flex-wrap gap-4" role="group" aria-label="Correct options">
+                    {['A', 'B', 'C', 'D'].map((k) => {
+                      const key = optionLetters(currentQuestion.correct_answer);
+                      return (
+                        <label key={k} className="flex items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={key.includes(k)}
+                            onCheckedChange={(on) => setCurrentQuestion({
+                              ...currentQuestion,
+                              correct_answer: on ? optionLetters(key + k) : key.replace(k, ''),
+                            })}
+                          />
+                          Option {k}
+                        </label>
+                      );
+                    })}
+                  </div>
                 ) : (
                   <Select
                     value={currentQuestion.correct_option || 'A'}
@@ -1637,16 +1687,16 @@ const QuestionManagement = () => {
 
                       {q.question_type !== 'NUMERICAL' ? (
                         <div className="grid grid-cols-2 gap-2 text-sm mt-2">
-                          <div className={cn("p-2 border rounded-md", q.correct_option === 'A' && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('A') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
                             <span className="font-semibold mr-2">A.</span> <MathRenderer content={q.option_a} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", q.correct_option === 'B' && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('B') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
                             <span className="font-semibold mr-2">B.</span> <MathRenderer content={q.option_b} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", q.correct_option === 'C' && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('C') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
                             <span className="font-semibold mr-2">C.</span> <MathRenderer content={q.option_c} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", q.correct_option === 'D' && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('D') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
                             <span className="font-semibold mr-2">D.</span> <MathRenderer content={q.option_d} />
                           </div>
                         </div>
@@ -1794,7 +1844,7 @@ const QuestionRow = ({
         <span className="font-mono bg-primary/10 text-primary px-2 py-1 rounded">
           {question.question_type === 'NUMERICAL'
             ? <MathRenderer content={question.correct_answer ?? '-'} />
-            : question.correct_option}
+            : answerKey(question)}
         </span>
       </TableCell>
       <TableCell>{question.marks}</TableCell>

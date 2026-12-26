@@ -2,10 +2,12 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { CheckCircle, Home } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { isFromApp } from '@/lib/examSession';
 
 export default function ExamSubmitted() {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
+  const fromApp = isFromApp();
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
@@ -37,20 +39,24 @@ export default function ExamSubmitted() {
           {/* Important Notice */}
           <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4 text-sm">
             <p className="text-amber-800 dark:text-amber-200">
-              <strong>Important:</strong> You can view your results once they are published by the administrator. 
-              Please check the Results section on the main website.
+              <strong>Important:</strong>{' '}
+              {fromApp
+                ? 'Your marks and rank will appear in Results in the RKB app once they are published. You can close this page and go back to the app.'
+                : 'You can view your results once they are published by the administrator. Please check the Results section on the main website.'}
             </p>
           </div>
 
           {/* Action Button */}
-          <Button
-            onClick={() => navigate('/')}
-            size="lg"
-            className="gap-2"
-          >
-            <Home className="w-5 h-5" />
-            Back to Home
-          </Button>
+          {!fromApp && (
+            <Button
+              onClick={() => navigate('/')}
+              size="lg"
+              className="gap-2"
+            >
+              <Home className="w-5 h-5" />
+              Back to Home
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

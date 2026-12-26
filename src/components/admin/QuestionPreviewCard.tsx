@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react';
+import { StorageImage } from '@/lib/storageUrl';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -15,6 +16,7 @@ import {
 import { AlertCircle, CheckCircle2, Edit2, Save, X, Image, Upload, Trash2 } from 'lucide-react';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import type { ParsedQuestion } from '@/lib/questionParser';
+import { optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 
@@ -41,12 +43,15 @@ export const QuestionPreviewCard = ({
 
     const type = editData.questionType || 'MCQ';
 
-    if (type === 'MCQ') {
+    if (type !== 'FILL_BLANK') {
       if (!editData.optionA) errors.push('Missing option A');
       if (!editData.optionB) errors.push('Missing option B');
       if (!editData.optionC) errors.push('Missing option C');
       if (!editData.optionD) errors.push('Missing option D');
-      if (!editData.correctOption || !['A', 'B', 'C', 'D'].includes(editData.correctOption)) {
+      if (type === 'MULTI') {
+        editData.correctAnswer = optionLetters(editData.correctAnswer).split('').join(',');
+        if (!editData.correctAnswer) errors.push('Missing correct options');
+      } else if (!editData.correctOption || !['A', 'B', 'C', 'D'].includes(editData.correctOption)) {
         errors.push('Invalid correct answer');
       }
     } else {
@@ -117,7 +122,7 @@ export const QuestionPreviewCard = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Badge variant="outline">{sectionName}</Badge>
-              <span className="font-semibold">Q{question.questionNumber}</span>
+              {question.questionNumber > 0 && <span className="font-semibold">Q{question.questionNumber}</span>}
               {editData.subject && (
                 <Badge variant="secondary">{editData.subject}</Badge>
               )}
@@ -155,7 +160,7 @@ export const QuestionPreviewCard = ({
               {editData.imageUrl ? (
                 <div className="space-y-2">
                   <div className="relative inline-block">
-                    <img 
+                    <StorageImage 
                       src={editData.imageUrl} 
                       alt="Question diagram" 
                       className="max-h-40 rounded border object-contain"
@@ -261,7 +266,7 @@ export const QuestionPreviewCard = ({
                 onValueChange={(value) =>
                   setEditData({
                     ...editData,
-                    questionType: value as 'MCQ' | 'FILL_BLANK',
+                    questionType: value as ParsedQuestion['questionType'],
                   })
                 }
               >
@@ -270,13 +275,15 @@ export const QuestionPreviewCard = ({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="MCQ">MCQ (Options A–D)</SelectItem>
-                  <SelectItem value="FILL_BLANK">Fill in the blank</SelectItem>
+                  <SelectItem value="MULTI">One or more correct</SelectItem>
+                  <SelectItem value="MATCH_COLUMN">Matching list</SelectItem>
+                  <SelectItem value="FILL_BLANK">Numerical / fill in the blank</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div>
               <Label>Correct Answer</Label>
-              { (editData.questionType || 'MCQ') === 'MCQ' ? (
+              {editData.questionType !== 'FILL_BLANK' && editData.questionType !== 'MULTI' ? (
                 <Select
                   value={editData.correctOption}
                   onValueChange={(value) => setEditData({ ...editData, correctOption: value, correctAnswer: null })}
@@ -294,7 +301,7 @@ export const QuestionPreviewCard = ({
               ) : (
                 <Input
                   className="mt-1"
-                  placeholder="Correct answer text / value"
+                  placeholder={editData.questionType === 'MULTI' ? 'Correct letters, e.g. A,C' : 'Correct answer text / value'}
                   value={editData.correctAnswer || ''}
                   onChange={(e) =>
                     setEditData({
@@ -330,15 +337,17 @@ export const QuestionPreviewCard = ({
     );
   }
 
+  const isKey = (k: string) => (question.questionType === 'MULTI' ? !!question.correctAnswer?.includes(k) : question.correctOption === k);
+
   return (
     <Card className={!question.isValid ? 'border-destructive/50 bg-destructive/5' : ''}>
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Badge variant="outline">{sectionName}</Badge>
-            <span className="font-semibold">Q{question.questionNumber}</span>
+            {question.questionNumber > 0 && <span className="font-semibold">Q{question.questionNumber}</span>}
             <Badge variant="outline" className="text-[10px]">
-              {(question.questionType || 'MCQ') === 'MCQ' ? 'MCQ' : 'Fill in the blank'}
+              {{ MCQ: 'MCQ', MULTI: 'One or more correct', MATCH_COLUMN: 'Matching list', FILL_BLANK: 'Fill in the blank' }[question.questionType || 'MCQ']}
             </Badge>
             {question.subject && (
               <Badge variant="secondary" className="text-xs">{question.subject}</Badge>
@@ -393,7 +402,7 @@ export const QuestionPreviewCard = ({
         {/* Display question image if present */}
         {question.imageUrl && (
           <div className="my-3">
-            <img 
+            <StorageImage 
               src={question.imageUrl} 
               alt="Question diagram" 
               className="max-h-48 rounded border object-contain mx-auto"
@@ -401,34 +410,34 @@ export const QuestionPreviewCard = ({
           </div>
         )}
         
-        {(question.questionType || 'MCQ') === 'MCQ' ? (
+        {question.questionType !== 'FILL_BLANK' ? (
           <div className="grid grid-cols-2 gap-2 text-sm">
-            <div className={`p-2 rounded ${question.correctOption === 'A' ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('A') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
               <span className="font-medium">A)</span>{' '}
               <MathRenderer content={question.optionA || '(Empty)'} />
               {question.optionAImage && (
-                <img src={question.optionAImage} alt="Option A" className="max-h-16 mt-1 rounded" />
+                <StorageImage src={question.optionAImage} alt="Option A" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${question.correctOption === 'B' ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('B') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
               <span className="font-medium">B)</span>{' '}
               <MathRenderer content={question.optionB || '(Empty)'} />
               {question.optionBImage && (
-                <img src={question.optionBImage} alt="Option B" className="max-h-16 mt-1 rounded" />
+                <StorageImage src={question.optionBImage} alt="Option B" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${question.correctOption === 'C' ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('C') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
               <span className="font-medium">C)</span>{' '}
               <MathRenderer content={question.optionC || '(Empty)'} />
               {question.optionCImage && (
-                <img src={question.optionCImage} alt="Option C" className="max-h-16 mt-1 rounded" />
+                <StorageImage src={question.optionCImage} alt="Option C" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${question.correctOption === 'D' ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('D') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
               <span className="font-medium">D)</span>{' '}
               <MathRenderer content={question.optionD || '(Empty)'} />
               {question.optionDImage && (
-                <img src={question.optionDImage} alt="Option D" className="max-h-16 mt-1 rounded" />
+                <StorageImage src={question.optionDImage} alt="Option D" className="max-h-16 mt-1 rounded" />
               )}
             </div>
           </div>
@@ -443,7 +452,7 @@ export const QuestionPreviewCard = ({
         
         <div className="text-sm text-muted-foreground">
           Correct Answer: <span className="font-semibold text-foreground">
-            {question.questionType === 'FILL_BLANK' ? question.correctAnswer : question.correctOption || 'Not set'}
+            {(question.questionType === 'FILL_BLANK' || question.questionType === 'MULTI' ? question.correctAnswer : question.correctOption) || 'Not set'}
           </span>
         </div>
       </CardContent>
@@ -513,7 +522,7 @@ const OptionImageInput = ({ label, imageUrl, onImageChange }: OptionImageInputPr
   if (imageUrl) {
     return (
       <div className="flex items-center gap-2">
-        <img src={imageUrl} alt={label} className="max-h-12 rounded border" />
+        <StorageImage src={imageUrl} alt={label} className="max-h-12 rounded border" />
         <Button
           size="icon"
           variant="ghost"

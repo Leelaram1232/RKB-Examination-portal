@@ -3,7 +3,6 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { supabase } from '@/integrations/supabase/client';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { Loader2, CheckCircle2, XCircle, AlertCircle, Home, RefreshCw, Receipt, Calendar, Mail, Phone, User } from 'lucide-react';
 import { format } from 'date-fns';

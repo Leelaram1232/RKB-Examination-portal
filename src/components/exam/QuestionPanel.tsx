@@ -1,5 +1,6 @@
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
 import { MathRenderer, containsLatex } from './MathRenderer';
 import { QuestionImage } from './QuestionImage';
@@ -14,22 +15,36 @@ interface Question {
   option_d: string;
   section_name: string;
   marks: number;
-   // Optional type from DB: MCQ, NUMERICAL, MATCH_COLUMN
-  question_type?: 'MCQ' | 'NUMERICAL' | 'MATCH_COLUMN' | null;
+  negative_marks?: number | null;
+  question_type?: 'MCQ' | 'MULTI' | 'NUMERICAL' | 'MATCH_COLUMN' | null;
   image_url?: string | null;
   option_a_image?: string | null;
   option_b_image?: string | null;
   option_c_image?: string | null;
   option_d_image?: string | null;
+  question_text_alt?: string | null;
+  option_a_alt?: string | null;
+  option_b_alt?: string | null;
+  option_c_alt?: string | null;
+  option_d_alt?: string | null;
 }
+
+type OptionKey = 'A' | 'B' | 'C' | 'D';
 
 interface QuestionPanelProps {
   question: Question;
+  /** the chosen letter, or all chosen letters ("AC") when more than one option can be correct */
   selectedOption: string | null;
   textAnswer?: string | null;
   isMarkedForReview: boolean;
   onSelectOption: (option: string) => void;
   onChangeTextAnswer?: (value: string) => void;
+  /** displayed letter -> original letter (option shuffling). Answers are always the ORIGINAL letter. */
+  optionOrder?: Record<OptionKey, OptionKey> | null;
+  /** show the second-language text where available */
+  showAlt?: boolean;
+  /** number shown in the badge (position when questions are shuffled) */
+  displayNumber?: number;
 }
 
 export function QuestionPanel({
@@ -39,19 +54,35 @@ export function QuestionPanel({
   isMarkedForReview,
   onSelectOption,
   onChangeTextAnswer,
+  optionOrder,
+  showAlt = false,
+  displayNumber,
 }: QuestionPanelProps) {
-  const options = [
-    { key: 'A', value: question.option_a, imageUrl: question.option_a_image },
-    { key: 'B', value: question.option_b, imageUrl: question.option_b_image },
-    { key: 'C', value: question.option_c, imageUrl: question.option_c_image },
-    { key: 'D', value: question.option_d, imageUrl: question.option_d_image },
-  ];
+  const original: Record<OptionKey, { value: string; alt?: string | null; imageUrl?: string | null }> = {
+    A: { value: question.option_a, alt: question.option_a_alt, imageUrl: question.option_a_image },
+    B: { value: question.option_b, alt: question.option_b_alt, imageUrl: question.option_b_image },
+    C: { value: question.option_c, alt: question.option_c_alt, imageUrl: question.option_c_image },
+    D: { value: question.option_d, alt: question.option_d_alt, imageUrl: question.option_d_image },
+  };
+  const options = (['A', 'B', 'C', 'D'] as OptionKey[]).map((displayKey) => {
+    const src = optionOrder?.[displayKey] ?? displayKey;
+    const o = original[src];
+    return {
+      key: displayKey, // letter the student sees
+      answerKey: src, // letter that is saved and scored
+      value: (showAlt && o.alt) || o.value,
+      imageUrl: o.imageUrl,
+    };
+  });
+  const questionText = (showAlt && question.question_text_alt) || question.question_text;
 
   // Determine question type (default MCQ)
   const questionType = question.question_type || 'MCQ';
+  const isMulti = questionType === 'MULTI';
+  const isChosen = (answerKey: string) => (isMulti ? !!selectedOption?.includes(answerKey) : selectedOption === answerKey);
 
   // Check if question text contains LaTeX
-  const questionHasLatex = containsLatex(question.question_text);
+  const questionHasLatex = containsLatex(questionText);
 
   return (
     <div className="space-y-6">
@@ -59,11 +90,14 @@ export function QuestionPanel({
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-3">
           <span className="flex items-center justify-center w-10 h-10 rounded-full bg-primary text-primary-foreground font-bold">
-            {question.question_number}
+            {displayNumber ?? question.question_number}
           </span>
           <div>
             <span className="text-sm text-muted-foreground">{question.section_name}</span>
-            <span className="ml-2 text-sm font-medium text-primary">({question.marks} marks)</span>
+            <span className="ml-2 text-sm font-medium text-primary">
+              (+{question.marks}{question.negative_marks != null ? `, ${question.negative_marks > 0 ? `-${question.negative_marks}` : 'no negative'}` : ' marks'})
+            </span>
+            {isMulti && <span className="block text-sm font-medium">One or more options may be correct. Choose all of them.</span>}
           </div>
         </div>
         {isMarkedForReview && (
@@ -76,9 +110,9 @@ export function QuestionPanel({
       {/* Question Text */}
       <div className="text-lg leading-relaxed p-4 bg-secondary/50 rounded-lg border">
         {questionHasLatex ? (
-          <MathRenderer content={question.question_text} />
+          <MathRenderer content={questionText} />
         ) : (
-          question.question_text
+          questionText
         )}
       </div>
 
@@ -108,8 +142,10 @@ export function QuestionPanel({
         </div>
       ) : (
         <RadioGroup
-          value={selectedOption || ''}
-          onValueChange={onSelectOption}
+          aria-label={isMulti ? 'Choose all correct options' : 'Choose one option'}
+          role={isMulti ? 'group' : 'radiogroup'}
+          value={options.find((o) => o.answerKey === selectedOption)?.key || ''}
+          onValueChange={(displayKey) => onSelectOption(options.find((o) => o.key === displayKey)?.answerKey || displayKey)}
           className="space-y-3"
         >
           {options.map((option) => {
@@ -120,19 +156,29 @@ export function QuestionPanel({
                 key={option.key}
                 className={cn(
                   'flex items-start gap-3 p-4 rounded-lg border-2 cursor-pointer transition-all',
-                  selectedOption === option.key
+                  isChosen(option.answerKey)
                     ? 'border-primary bg-primary/5'
                     : 'border-border hover:border-muted-foreground/50 hover:bg-muted/50'
                 )}
-                onClick={() => onSelectOption(option.key)}
+                onClick={() => onSelectOption(option.answerKey)}
               >
-                <RadioGroupItem
-                  value={option.key}
-                  id={`option-${option.key}`}
-                  className="mt-0.5"
-                />
+                {isMulti ? (
+                  // The whole row handles the click.
+                  <Checkbox
+                    checked={isChosen(option.answerKey)}
+                    aria-label={`Option ${option.key}`}
+                    className="mt-1"
+                    onClick={(e) => { e.stopPropagation(); onSelectOption(option.answerKey); }}
+                  />
+                ) : (
+                  <RadioGroupItem
+                    value={option.key}
+                    id={`option-${option.key}`}
+                    className="mt-0.5"
+                  />
+                )}
                 <Label
-                  htmlFor={`option-${option.key}`}
+                  htmlFor={isMulti ? undefined : `option-${option.key}`}
                   className="flex-1 cursor-pointer text-base leading-relaxed"
                 >
                   <span className="font-semibold mr-2">({option.key})</span>

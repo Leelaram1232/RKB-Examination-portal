@@ -51,7 +51,7 @@ Deno.serve(async (req) => {
     console.log('[save-answer] Step 1: Verifying session:', body.session_id);
     const { data: session, error: sessionError } = await primaryClient
       .from('exam_sessions')
-      .select('id, is_completed, is_blocked')
+      .select('id, is_completed, is_blocked, exam_status, start_time, registrations(exams(duration_minutes))')
       .eq('id', body.session_id)
       .maybeSingle();
 
@@ -87,6 +87,28 @@ Deno.serve(async (req) => {
         JSON.stringify({ success: false, error: 'Session is blocked' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
+    }
+
+    if (session.exam_status === 'finally_submitted' || session.exam_status === 'terminated_by_admin') {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Exam already submitted' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Server-side deadline: start_time + duration + small grace for network delay.
+    // (exam-login resets start_time when an admin resumes a session.)
+    const durationMin = Number((session as any).registrations?.exams?.duration_minutes || 0);
+    if (session.start_time && durationMin > 0) {
+      const GRACE_MS = 2 * 60_000;
+      const deadline = new Date(session.start_time).getTime() + durationMin * 60_000 + GRACE_MS;
+      if (Date.now() > deadline) {
+        console.warn('[save-answer] Rejected: deadline passed for session', body.session_id);
+        return new Response(
+          JSON.stringify({ success: false, error: 'Exam time is over. Answers can no longer be changed.', error_code: 'TIME_OVER' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     // Step 2: Check if answer already exists

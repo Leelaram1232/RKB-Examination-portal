@@ -1,4 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
+import { useExamMarks } from '@/hooks/useExamMarks';
+import { extractQuestionsAccurate } from '@/lib/pdfOcr';
 import { Upload, FileImage, FileText, Loader2, Check, X, Save, Edit, Trash2, AlertTriangle, CheckCircle, HelpCircle, RefreshCw, StopCircle, Image } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -57,6 +59,10 @@ interface ExtractedQuestion {
   confidence_score?: number;
   has_image?: boolean;
   image_description?: string | null;
+  /** Real cropped diagram (accurate mode) */
+  image_url?: string | null;
+  /** Real cropped option images (accurate mode) */
+  option_images?: Partial<Record<'A' | 'B' | 'C' | 'D', string>>;
   selected?: boolean;
 }
 
@@ -102,6 +108,9 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
   const [isUploading, setIsUploading] = useState(false);
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractedQuestions, setExtractedQuestions] = useState<ExtractedQuestion[]>([]);
+  const examMarks = useExamMarks(examId);
+  const examMarksRef = useRef(examMarks); // read by the extraction callbacks, which outlive a render
+  examMarksRef.current = examMarks;
   const [showPreview, setShowPreview] = useState(false);
   const [progress, setProgress] = useState(0);
   const [editingQuestion, setEditingQuestion] = useState<ExtractedQuestion | null>(null);
@@ -121,6 +130,51 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
   const [isCancelled, setIsCancelled] = useState(false);
   const pollIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  // Accurate mode: page-by-page extraction in the browser with real diagram cropping
+  const [accurateMode, setAccurateMode] = useState(true);
+  const [ocrMessage, setOcrMessage] = useState<string | null>(null);
+
+  const runAccurateExtraction = useCallback(async (file: File) => {
+    abortControllerRef.current = new AbortController();
+    setIsCancelled(false);
+    setIsExtracting(true);
+    setProgress(5);
+    setOcrMessage('Preparing pages...');
+    try {
+      const { questions, failedPages, models } = await extractQuestionsAccurate(file, {
+        examId,
+        signal: abortControllerRef.current.signal,
+        onProgress: (p) => {
+          setProgress(Math.max(5, Math.round((p.done / p.total) * 100)));
+          setOcrMessage(p.message + (p.failed.length ? ` (failed: ${p.failed.join(', ')})` : ''));
+        },
+      });
+
+      const mapped: ExtractedQuestion[] = questions.map((q) => ({ ...q }));
+      setExtractionStats({
+        total: mapped.length,
+        withAnswers: mapped.filter((q) => (q.question_type === 'MCQ' ? q.correct_option : q.correct_answer)).length,
+        flagged: mapped.filter((q) => (q.confidence_score || 0) > 0 && (q.confidence_score || 0) < 0.7).length,
+        withImages: mapped.filter((q) => q.has_image).length,
+      });
+      setExtractedQuestions(mapped.map((q) => ({ ...q, suggested_marks: examMarksRef.current })));
+      setShowPreview(mapped.length > 0);
+      setProgress(100);
+
+      if (mapped.length === 0) toast.error('No questions were found in this file.');
+      else toast.success(`Extracted ${mapped.length} questions (${mapped.filter((q) => q.has_image).length} with captured images) using ${models.join(', ')}`);
+      if (failedPages.length) {
+        toast.warning(`Pages ${failedPages.join(', ')} could not be read. Upload the same file again to retry only those pages.`);
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') toast.info('Extraction cancelled');
+      else toast.error(e?.message || 'Extraction failed');
+      setProgress(0);
+    } finally {
+      setIsExtracting(false);
+      setOcrMessage(null);
+    }
+  }, [examId]);
 
   // Poll for extraction progress
   useEffect(() => {
@@ -182,7 +236,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
             withImages: questions.filter((q) => q.has_image).length,
           });
 
-          setExtractedQuestions(questions);
+          setExtractedQuestions(questions.map((q) => ({ ...q, suggested_marks: examMarksRef.current })));
           setShowPreview(true);
           setIsExtracting(false);
           setProgress(100);
@@ -219,6 +273,12 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
     const allowedTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
     if (!allowedTypes.includes(file.type)) {
       toast.error('Please upload a PDF or image file (JPEG, PNG, WebP)');
+      return;
+    }
+
+    if (accurateMode) {
+      event.target.value = '';
+      await runAccurateExtraction(file);
       return;
     }
 
@@ -467,14 +527,31 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
         correct_answer: q.correct_answer,
         solution_text: q.solution_text,
         section_name: q.section_name || 'General',
-        marks: q.suggested_marks || 4,
-        image_url: q.has_image ? 'placeholder' : null, // placeholder for now
+        marks: q.suggested_marks || examMarks,
+        // Real cropped image (accurate mode). The legacy path only detected diagrams and
+        // used to store the string 'placeholder', which rendered as a broken image.
+        image_url: q.image_url || null,
       }));
 
-      const { error } = await supabase.from('questions').insert(questionsToInsert);
+      const { data: inserted, error } = await supabase.from('questions').insert(questionsToInsert).select('id, question_number');
 
       if (error) {
         throw new Error('Failed to import questions');
+      }
+
+      // Option images -> question_images (exam-login reads these per option)
+      const idByNumber = new Map((inserted || []).map((r: { id: string; question_number: number }) => [r.question_number, r.id]));
+      const optionRows = selectedQuestions.flatMap((q, index) =>
+        Object.entries(q.option_images || {}).map(([key, url]) => ({
+          question_id: idByNumber.get(startNumber + index) as string,
+          image_url: url as string,
+          image_type: 'option_image',
+          option_key: key,
+        })),
+      ).filter((r) => r.question_id && r.image_url);
+      if (optionRows.length) {
+        const { error: imgErr } = await supabase.from('question_images').insert(optionRows);
+        if (imgErr) toast.warning('Questions imported, but some option images could not be linked: ' + imgErr.message);
       }
 
       toast.success(`Successfully imported ${selectedQuestions.length} questions`);
@@ -651,7 +728,11 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
                                 </Badge>
                               </TooltipTrigger>
                               <TooltipContent className="max-w-xs">
-                                {question.image_description || 'Has diagram/figure'}
+                                {question.image_url ? (
+                                  <img src={question.image_url} alt="Captured diagram" className="max-w-[260px] max-h-[200px] bg-white" />
+                                ) : (
+                                  question.image_description || 'Has diagram/figure'
+                                )}
                               </TooltipContent>
                             </Tooltip>
                           ) : (
@@ -745,7 +826,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
                       value={editingQuestion.suggested_marks}
                       onChange={(e) => setEditingQuestion({
                         ...editingQuestion,
-                        suggested_marks: parseInt(e.target.value) || 4
+                        suggested_marks: parseInt(e.target.value) || examMarks
                       })}
                     />
                   </div>
@@ -927,10 +1008,22 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
             
             {isExtracting && !liveProgress && (
               <p className="text-xs text-muted-foreground">
-                AI is analyzing the document to extract questions, detect answers from answer key, and identify diagrams...
+                {ocrMessage || 'AI is analyzing the document to extract questions, detect answers from answer key, and identify diagrams...'}
               </p>
             )}
           </div>
+        )}
+
+        {!isUploading && !isExtracting && (
+          <label className="flex items-start gap-2 text-sm cursor-pointer">
+            <Checkbox checked={accurateMode} onCheckedChange={(v) => setAccurateMode(v === true)} className="mt-0.5" />
+            <span>
+              <span className="font-medium">Accurate mode (recommended)</span>
+              <span className="block text-xs text-muted-foreground">
+                Reads the paper page by page, uses the PDF's exact text when available, and crops diagrams and option images automatically. Turn off to use the previous server OCR.
+              </span>
+            </span>
+          </label>
         )}
 
         {!isUploading && !isExtracting && (

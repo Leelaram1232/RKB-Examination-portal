@@ -47,3 +47,24 @@ verify_jwt = false
 
 [functions.admin-fix-missing-profiles]
 verify_jwt = false
+
+[functions.proctoring-event]
+verify_jwt = false
+
+[functions.hall-ticket]
+verify_jwt = false
+
+[functions.ai-answer-tools]
+verify_jwt = false
+
+[functions.send-reminders]
+verify_jwt = false
+
+[functions.publish-results]
+verify_jwt = false
+
+[functions.app-bridge]
+verify_jwt = false
+
+[functions.generate-questions]
+verify_jwt = false

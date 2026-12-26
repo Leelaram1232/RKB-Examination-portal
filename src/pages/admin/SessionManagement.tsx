@@ -9,6 +9,7 @@ import {
   StopCircle, 
   Eye,
   RefreshCw,
+  Download,
   User,
   Clock,
   Shield,
@@ -49,10 +50,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { AdminLayout } from '@/components/admin/AdminLayout';
-import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { Json } from '@/integrations/supabase/types';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
+import { downloadCsv } from '@/lib/csv';
 
 interface ExamSession {
   id: string;
@@ -333,6 +334,13 @@ const SessionManagement = () => {
         supabase.from('results').delete().eq('session_id', selectedSession.id),
         supabase.from('results').delete().eq('session_id', selectedSession.id),
       ]);
+
+      // The old result is gone: if results are already published, the RKB app must drop it too.
+      const { data: current } = await supabase.from('exams').select('*').eq('id', examId as string).maybeSingle();
+      if (current?.app_test_id && current.results_published) {
+        const { data: resent } = await invokeExternalFunction<any>('publish-results', { exam_id: examId, action: 'resend' });
+        if (!resent?.success) toast.error('The RKB app still shows the old result. Use Send to app again on the Results page.');
+      }
 
       toast.success('Student can now continue the exam. They will resume from where they left off.');
       fetchData();
@@ -743,6 +751,33 @@ const SessionManagement = () => {
                 <MessageSquare className="w-4 h-4" />
                 Send Msg ({selectedSessions.length})
               </Button>
+              <Button
+                variant="outline"
+                className="flex-1 sm:flex-none"
+                disabled={!sessions.length}
+                onClick={() => downloadCsv('exam-sessions', sessions, [
+                  { header: 'Registration No', value: (s) => s.registration?.registration_number },
+                  { header: 'Name', value: (s) => s.registration?.student?.full_name },
+                  { header: 'Email', value: (s) => s.registration?.student?.email },
+                  { header: 'Status', value: (s) => s.exam_status },
+                  { header: 'Started', value: (s) => s.start_time },
+                  { header: 'Submitted', value: (s) => s.submitted_at },
+                  { header: 'Auto-submitted', value: (s) => (s.is_auto_submitted ? 'yes' : 'no') },
+                  { header: 'Violations (counted)', value: (s) => s.violation_count },
+                  {
+                    header: 'Violation log',
+                    value: (s) => (Array.isArray(s.proctoring_violations) ? s.proctoring_violations : [])
+                      .map((v) => {
+                        const r = v as { type?: string; timestamp?: string; counted?: boolean };
+                        return `${r.timestamp ?? ''} ${r.type ?? ''}${r.counted === false ? ' (warning)' : ''}`;
+                      })
+                      .join(' | '),
+                  },
+                ])}
+              >
+                <Download className="w-4 h-4 mr-2" />
+                Export CSV
+              </Button>
               <Button variant="outline" onClick={fetchData} className="flex-1 sm:flex-none">
                 <RefreshCw className="w-4 h-4 mr-2" />
                 Refresh
@@ -936,11 +971,19 @@ const SessionManagement = () => {
                   {(selectedSession.proctoring_violations as any[]).map((violation, index) => (
                     <div key={index} className="p-3 border rounded-lg text-sm">
                       <div className="flex justify-between">
-                        <span className="font-medium">{violation.type || 'Violation'}</span>
+                        <span className="font-medium">
+                          {violation.type || 'Violation'}
+                          {violation.counted === false && (
+                            <span className="ml-2 text-xs font-normal text-amber-600">auto-warning · not counted</span>
+                          )}
+                        </span>
                         <span className="text-muted-foreground">
                           {violation.timestamp ? format(new Date(violation.timestamp), 'PPp') : 'N/A'}
                         </span>
                       </div>
+                      {violation.details && (
+                        <p className="text-xs text-muted-foreground mt-1">{violation.details}</p>
+                      )}
                     </div>
                   ))}
                 </div>

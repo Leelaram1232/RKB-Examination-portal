@@ -1,4 +1,7 @@
+import { refreshPublished } from '../_shared/appConnection.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { requireAdmin, auditLog } from '../_shared/auth.ts';
+import { scoreExam } from '../_shared/scoring.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,6 +20,9 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
   }
+
+  const denied = await requireAdmin(req, corsHeaders);
+  if (denied) return denied;
 
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
@@ -113,21 +119,10 @@ Deno.serve(async (req) => {
       passingMarks: exam.passing_marks
     });
 
-    // Delete existing result for this session
-    const { error: deleteError } = await primaryClient
-      .from('results')
-      .delete()
-      .eq('session_id', data.session_id);
-
-    if (deleteError) {
-      console.error('Error deleting existing result:', deleteError);
-      // Continue anyway - result might not exist
-    }
-
     // Get all questions for this exam - use external client if questions were uploaded there
     const { data: questions, error: questionsError } = await primaryClient
       .from('questions')
-      .select('id, correct_option, correct_answer, question_type, marks, section_name')
+      .select('*') // includes negative_marks once the exam formats migration is applied
       .eq('exam_id', exam.id);
 
     if (questionsError) {
@@ -156,154 +151,31 @@ Deno.serve(async (req) => {
 
     console.log('Total answers found:', answers?.length || 0);
 
-    // Create answer map
-    const answerMap = new Map((answers || []).map(a => [a.question_id, a]));
-
-    const normalizeText = (value: string | null | undefined): string => {
-      if (!value) return '';
-      return value.trim().toLowerCase().replace(/\s+/g, ' ');
-    };
-
-    // Calculate results with section-wise breakdown
-    let correctCount = 0;
-    let wrongCount = 0;
-    let unansweredCount = 0;
-    let obtainedMarks = 0;
-
-    const sectionScores: Record<string, { 
-      correct: number; 
-      wrong: number; 
-      unanswered: number; 
-      marks: number; 
-      total_marks: number;
-      total_questions: number;
-    }> = {};
-
-    for (const question of questions || []) {
-      const section = question.section_name || 'General';
-      const studentAns = answerMap.get(question.id) as { selected_option: string | null; text_answer?: string | null } | undefined;
-      const questionMarks = question.marks || defaultMarksPerQuestion;
-      
-      // Initialize section if not exists
-      if (!sectionScores[section]) {
-        sectionScores[section] = { 
-          correct: 0, 
-          wrong: 0, 
-          unanswered: 0, 
-          marks: 0, 
-          total_marks: 0,
-          total_questions: 0
-        };
-      }
-      
-      sectionScores[section].total_marks += questionMarks;
-      sectionScores[section].total_questions += 1;
-      
-      const questionType = (question as any).question_type || 'MCQ';
-      const correctAnswerText = ((question as any).correct_answer || (question as any).correct_option) as string | null;
-      const selectedOption = studentAns?.selected_option;
-      const textAnswer = studentAns?.text_answer || null;
-
-      console.log('Evaluating question:', {
-        questionId: question.id,
-        section,
-        questionType,
-        correctOption: question.correct_option,
-        correctAnswerText,
-        selectedOption,
-        textAnswer,
-        questionMarks: questionMarks
-      });
-
-      const hasMcqAnswer = !!selectedOption;
-      const hasTextAnswer = !!normalizeText(textAnswer);
-
-      if (questionType === 'NUMERICAL') {
-        if (!hasTextAnswer) {
-          unansweredCount++;
-          sectionScores[section].unanswered += 1;
-        } else {
-          const studentNorm = normalizeText(textAnswer);
-          const correctNorm = normalizeText(correctAnswerText);
-
-          if (studentNorm === correctNorm) {
-            correctCount++;
-            obtainedMarks += questionMarks;
-            sectionScores[section].correct += 1;
-            sectionScores[section].marks += questionMarks;
-            console.log(`CORRECT (NUMERICAL): +${questionMarks} marks`);
-          } else {
-            wrongCount++;
-            sectionScores[section].wrong += 1;
-            if (exam.negative_marking) {
-              const deduction = negativeMarksValue;
-              obtainedMarks -= deduction;
-              sectionScores[section].marks -= deduction;
-              console.log(`WRONG (NUMERICAL): -${deduction} marks (negative marking)`);
-            } else {
-              console.log('WRONG (NUMERICAL): 0 marks (no negative marking)');
-            }
-          }
-        }
-      } else {
-        if (!hasMcqAnswer) {
-          unansweredCount++;
-          sectionScores[section].unanswered += 1;
-        } else if (selectedOption === question.correct_option) {
-          correctCount++;
-          obtainedMarks += questionMarks;
-          sectionScores[section].correct += 1;
-          sectionScores[section].marks += questionMarks;
-          console.log(`CORRECT: +${questionMarks} marks`);
-        } else {
-          wrongCount++;
-          sectionScores[section].wrong += 1;
-          if (exam.negative_marking) {
-            const deduction = negativeMarksValue;
-            obtainedMarks -= deduction;
-            sectionScores[section].marks -= deduction;
-            console.log(`WRONG: -${deduction} marks (negative marking)`);
-          } else {
-            console.log('WRONG: 0 marks (no negative marking)');
-          }
-        }
-      }
-    }
-
-    // Ensure marks are not negative
-    for (const section in sectionScores) {
-      sectionScores[section].marks = Math.max(0, sectionScores[section].marks);
-    }
-
-    // Ensure obtained marks is not negative
-    obtainedMarks = Math.max(0, obtainedMarks);
-
-    const isPass = obtainedMarks >= (exam.passing_marks || 0);
-
-    console.log('Final calculation:', {
-      correctCount,
-      wrongCount,
-      unansweredCount,
-      obtainedMarks,
-      isPass,
-      sectionScores
-    });
+    // Shared scoring (same logic as recalculate-result)
+    const score = scoreExam(exam, questions || [], answers || []);
+    const correctCount = score.correct_count;
+    const wrongCount = score.wrong_count;
+    const unansweredCount = score.unanswered_count;
+    const obtainedMarks = score.obtained_marks;
+    const isPass = score.is_pass;
+    const sectionScores = score.section_wise_scores;
 
     // Create result record
     const { data: result, error: resultError } = await primaryClient
       .from('results')
-      .insert({
+      .upsert({
         exam_id: exam.id,
         student_id: registration.student_id,
         session_id: data.session_id,
-        total_marks: exam.total_marks,
+        total_marks: score.total_marks,
         obtained_marks: obtainedMarks,
         correct_count: correctCount,
         wrong_count: wrongCount,
         unanswered_count: unansweredCount,
         is_pass: isPass,
         section_wise_scores: sectionScores,
-      })
+        calculated_at: new Date().toISOString(),
+      }, { onConflict: 'session_id' })
       .select('id')
       .single();
 
@@ -317,6 +189,10 @@ Deno.serve(async (req) => {
 
     console.log('Result recalculated successfully. Result ID:', result.id);
 
+    // Marks changed after publishing: everyone's rank may move, so rank again straight away.
+    await refreshPublished(primaryClient, exam.id);
+
+    await auditLog(req, 'result_recalculated', 'exam_session', data.session_id, exam.id, { obtained_marks: obtainedMarks });
     return new Response(
       JSON.stringify({
         success: true,

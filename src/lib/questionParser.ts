@@ -11,7 +11,8 @@ export interface ParsedQuestion {
   optionD: string;
   correctOption: string;
   // For fill-in-the-blank / numerical questions
-  questionType?: 'MCQ' | 'FILL_BLANK';
+  // MULTI: one or more options correct; correctAnswer holds the letters ("A,C")
+  questionType?: 'MCQ' | 'MULTI' | 'FILL_BLANK' | 'MATCH_COLUMN';
   correctAnswer?: string | null;
   marks: number;
   negativeMarks: number;
@@ -319,17 +320,21 @@ const parseQuestionBlock = (
   if (!questionText) errors.push('Missing question text');
 
   // Decide question type: default MCQ, but if we have a textual/numerical answer and no MCQ key, treat as fill-in-the-blank
-  let questionType: 'MCQ' | 'FILL_BLANK' = 'MCQ';
+  let questionType: 'MCQ' | 'MULTI' | 'FILL_BLANK' = 'MCQ';
   if (!correctOption && correctAnswer) {
-    questionType = 'FILL_BLANK';
+    // "Answer: A, C" or "(A) and (C)" with options present = more than one correct option
+    const multi = optionA && /^[\s(]*[A-D][\s)]*(?:(?:,|&|and)[\s(]*[A-D][\s)]*)+$/i.test(correctAnswer);
+    questionType = multi ? 'MULTI' : 'FILL_BLANK';
+    if (multi) correctAnswer = [...new Set(correctAnswer.replace(/and/gi, ',').toUpperCase().match(/[A-D]/g))].sort().join(',');
   }
 
-  if (questionType === 'MCQ') {
+  if (questionType !== 'FILL_BLANK') {
     if (!optionA) errors.push('Missing option A');
     if (!optionB) errors.push('Missing option B');
     if (!optionC) errors.push('Missing option C');
     if (!optionD) errors.push('Missing option D');
-    if (!correctOption) errors.push('Missing correct answer');
+    if (questionType === 'MULTI') { /* checked above */ }
+    else if (!correctOption) errors.push('Missing correct answer');
     else if (!['A', 'B', 'C', 'D'].includes(correctOption)) {
       errors.push('Invalid correct answer (must be A, B, C, or D)');
     }
@@ -384,7 +389,7 @@ export const parseQuestionText = (
   const sectionPattern = /SECTION[:\s]+([^\n]+)/gi;
   const sectionMatches = [...text.matchAll(sectionPattern)];
   
-  let sectionParts: { name: string; content: string }[] = [];
+  const sectionParts: { name: string; content: string }[] = [];
   
   if (sectionMatches.length > 0) {
     // Multiple sections found

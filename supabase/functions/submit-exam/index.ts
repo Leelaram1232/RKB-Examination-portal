@@ -1,4 +1,7 @@
+import { refreshPublished } from '../_shared/appConnection.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { isPrivilegedCaller } from '../_shared/auth.ts';
+import { scoreExam } from '../_shared/scoring.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -30,6 +33,12 @@ Deno.serve(async (req) => {
     console.log('[submit-exam] Using Portal Database');
 
     const data: SubmitExamData = await req.json();
+
+    // Only an admin may mark a submission as 'terminated by admin'; a student's
+    // browser must not be able to set this flag itself.
+    if (data?.is_terminated_by_admin && !(await isPrivilegedCaller(req))) {
+      data.is_terminated_by_admin = false;
+    }
     console.log('[submit-exam] Parsed Data:', { 
       session_id: data?.session_id, 
       is_auto: data?.is_auto_submit 
@@ -83,7 +92,17 @@ Deno.serve(async (req) => {
     const currentStatus = session.exam_status || 'in_progress';
     console.log('[submit-exam] Current session status:', currentStatus);
     
-    // If already finally_submitted, reject
+    // If already finally_submitted: idempotent success when the result exists
+    // (a retry after a lost response must not tell the student it failed).
+    if (currentStatus === 'finally_submitted' || currentStatus === 'terminated_by_admin') {
+      const { data: done } = await supabase.from('results').select('id').eq('session_id', data.session_id).maybeSingle();
+      if (done) {
+        return new Response(
+          JSON.stringify({ success: true, already_submitted: true, result_id: done.id }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
     if (currentStatus === 'finally_submitted') {
       return new Response(
         JSON.stringify({ success: false, error: 'You have already submitted this exam. No further changes are allowed.' }),
@@ -148,7 +167,7 @@ Deno.serve(async (req) => {
     const questionsClient = supabase;
     const { data: questions, error: questionsError } = await questionsClient
       .from('questions')
-      .select('id, correct_option, correct_answer, marks, section_name, question_type')
+      .select('*') // includes negative_marks once the exam formats migration is applied
       .eq('exam_id', exam.id);
 
     if (questionsError) {
@@ -177,98 +196,14 @@ Deno.serve(async (req) => {
 
     console.log('Total student answers:', answers?.length || 0);
 
-    // Create answer map - stores both option and text answer
-    const answerMap = new Map();
-    answers?.forEach(a => {
-      answerMap.set(a.question_id, {
-        option: a.selected_option,
-        text: a.text_answer
-      });
-    });
-
-    // Calculate results with section-wise breakdown
-    let correctCount = 0;
-    let wrongCount = 0;
-    let unansweredCount = 0;
-    let obtainedMarks = 0;
-
-    const sectionScores: Record<string, { 
-      correct: number; 
-      wrong: number; 
-      unanswered: number; 
-      marks: number; 
-      total_marks: number;
-      total_questions: number;
-    }> = {};
-
-    for (const question of questions || []) {
-      const section = question.section_name || 'General';
-      const studentAnsData = answerMap.get(question.id);
-      const questionMarks = question.marks || defaultMarksPerQuestion;
-      const type = question.question_type || 'MCQ';
-      
-      // Initialize section if not exists
-      if (!sectionScores[section]) {
-        sectionScores[section] = { 
-          correct: 0, 
-          wrong: 0, 
-          unanswered: 0, 
-          marks: 0, 
-          total_marks: 0,
-          total_questions: 0
-        };
-      }
-      
-      sectionScores[section].total_marks += questionMarks;
-      sectionScores[section].total_questions += 1;
-
-      // Logic for determining correctness
-      let isCorrect = false;
-      let hasResponded = false;
-
-      if (type === 'NUMERICAL') {
-        const studentText = studentAnsData?.text?.toString().trim().toLowerCase();
-        // Use correct_answer if available, otherwise fallback to correct_option
-        const correctText = (question.correct_answer || question.correct_option)?.toString().trim().toLowerCase();
-        hasResponded = !!studentText;
-        isCorrect = hasResponded && studentText === correctText;
-      } else {
-        // MCQ / Standard
-        hasResponded = !!studentAnsData?.option;
-        isCorrect = hasResponded && studentAnsData?.option === question.correct_option;
-      }
-
-      // Log individual question evaluation
-      console.log(`Q[${question.id.substring(0, 8)}] type=${type} correct=${question.correct_option} student=${type === 'NUMERICAL' ? studentAnsData?.text : studentAnsData?.option} isCorrect=${isCorrect}`);
-      
-      if (!hasResponded) {
-        unansweredCount++;
-        sectionScores[section].unanswered += 1;
-      } else if (isCorrect) {
-        correctCount++;
-        obtainedMarks += questionMarks;
-        sectionScores[section].correct += 1;
-        sectionScores[section].marks += questionMarks;
-      } else {
-        wrongCount++;
-        sectionScores[section].wrong += 1;
-        if (exam.negative_marking) {
-          const deduction = negativeMarksValue;
-          obtainedMarks -= deduction;
-          sectionScores[section].marks -= deduction;
-        }
-      }
-    }
-
-    // Ensure marks are not negative
-    for (const section in sectionScores) {
-      sectionScores[section].marks = Math.max(0, sectionScores[section].marks);
-    }
-
-    // Ensure obtained marks is not negative
-    obtainedMarks = Math.max(0, obtainedMarks);
-
-    const isPass = obtainedMarks >= (exam.passing_marks || 0);
+    // Shared scoring (same logic as recalculate-result)
+    const score = scoreExam(exam, questions || [], answers || []);
+    const correctCount = score.correct_count;
+    const wrongCount = score.wrong_count;
+    const unansweredCount = score.unanswered_count;
+    const obtainedMarks = score.obtained_marks;
+    const isPass = score.is_pass;
+    const sectionScores = score.section_wise_scores;
 
     console.log('Final evaluation:', {
       correctCount,
@@ -314,18 +249,19 @@ Deno.serve(async (req) => {
     // Create result record
     const { data: result, error: resultError } = await supabase
       .from('results')
-      .insert({
+      .upsert({
         exam_id: exam.id,
         student_id: registration.student_id,
         session_id: data.session_id,
-        total_marks: exam.total_marks,
+        total_marks: score.total_marks,
         obtained_marks: obtainedMarks,
         correct_count: correctCount,
         wrong_count: wrongCount,
         unanswered_count: unansweredCount,
         is_pass: isPass,
         section_wise_scores: sectionScores,
-      })
+        calculated_at: new Date().toISOString(),
+      }, { onConflict: 'session_id' })
       .select('id')
       .single();
 
@@ -338,18 +274,13 @@ Deno.serve(async (req) => {
     }
 
     console.log('Exam submitted successfully. Result ID:', result.id);
+    await refreshPublished(supabase, exam.id); // only does something for a submission after publishing
 
     return new Response(
       JSON.stringify({
         success: true,
+        // No marks here: this reply goes to the student's browser before results are published.
         result_id: result.id,
-        total_marks: exam.total_marks,
-        obtained_marks: obtainedMarks,
-        correct_count: correctCount,
-        wrong_count: wrongCount,
-        unanswered_count: unansweredCount,
-        passing_marks: exam.passing_marks,
-        is_pass: isPass,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

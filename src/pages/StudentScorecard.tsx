@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
+import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Download, Printer } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import logo from '@/assets/logo.jpg';
+import { AnswerReview, type ReviewItem } from '@/components/results/AnswerReview';
 
 interface SectionScore {
   correct: number;
@@ -40,7 +42,9 @@ interface StudentResultData {
     rank?: number;
     section_wise_scores: Record<string, SectionScore> | null;
     calculated_at: string;
+    percentile?: number | null;
   };
+  review?: ReviewItem[] | null;
 }
 
 export default function StudentScorecard() {
@@ -122,7 +126,7 @@ export default function StudentScorecard() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-5">
                 <div className="w-20 h-20 rounded-lg bg-white p-1 shadow-lg">
-                  <img src={logo} alt="RKB Logo" className="w-full h-full object-contain rounded" />
+                  <StorageImage src={logo} alt="RKB Logo" className="w-full h-full object-contain rounded" />
                 </div>
                 <div>
                   <h1 className="text-2xl font-bold tracking-wide">RKB EXAMINATION PORTAL</h1>
@@ -133,7 +137,7 @@ export default function StudentScorecard() {
                 {/* Student Photo */}
                 {student.photo_url && (
                   <div className="w-24 h-28 rounded-lg bg-white p-1 shadow-lg overflow-hidden">
-                    <img 
+                    <StorageImage 
                       src={student.photo_url} 
                       alt="Student Photo" 
                       className="w-full h-full object-cover rounded"
@@ -195,7 +199,7 @@ export default function StudentScorecard() {
                 {student.signature_url && (
                   <div className="w-40 border-l border-border bg-white flex flex-col items-center justify-center p-2">
                     <p className="text-xs text-muted-foreground uppercase mb-1">Signature</p>
-                    <img 
+                    <StorageImage 
                       src={student.signature_url} 
                       alt="Student Signature" 
                       className="max-w-full max-h-16 object-contain"
@@ -331,6 +335,12 @@ export default function StudentScorecard() {
           <div className="h-2 bg-gradient-to-r from-primary via-accent to-primary" />
         </div>
       </div>
+
+      {resultData?.review && resultData.review.length > 0 && (
+        <div className="px-4 pb-10">
+          <AnswerReview items={resultData.review} />
+        </div>
+      )}
 
       {/* Print Styles */}
       <style>{`

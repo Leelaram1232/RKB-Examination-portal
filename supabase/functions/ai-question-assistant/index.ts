@@ -1,6 +1,8 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore - Deno edge runtime import via URL
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { requireAdmin } from '../_shared/auth.ts';
+import { groqChat, groqKeys, GroqError, type GroqChatOptions } from '../_shared/groq.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const Deno: any;
@@ -324,86 +326,33 @@ function parsePageSpec(spec: string): PageRange[] {
 }
 
 // --- Gemini (optional): set GEMINI_API_KEY secret on the Edge Function; never commit keys. ---
+// Models, retries and backups live in _shared/groq.ts.
+async function chatText(opts: Omit<GroqChatOptions, 'models'>): Promise<string> {
+  try {
+    const { content } = await groqChat({ models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'], ...opts });
+    return content;
+  } catch (e) {
+    // The handler shows a friendly "quota" message when it sees 429 in the text.
+    if (e instanceof GroqError && e.status === 429) throw new Error(`429: ${e.message}`);
+    throw e;
+  }
+}
+
 async function callGeminiRaw(
-  apiKey: string,
+  _apiKey: string,
   systemInstruction: string,
   userText: string,
   preferJson: boolean,
   maxOutputTokens?: number
 ): Promise<string> {
-  const model = (Deno.env.get('GEMINI_MODEL') || 'gemini-2.0-flash').trim();
-  
-  const tryModel = async (modelName: string, isJson: boolean, apiVersion = 'v1beta') => {
-    const currentUrl = `https://generativelanguage.googleapis.com/${apiVersion}/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.15,
-      maxOutputTokens: maxOutputTokens ?? 8192,
-    };
-    if (isJson) generationConfig.responseMimeType = 'application/json';
-    
-    const body: Record<string, unknown> = {
-      contents: [{ role: 'user', parts: [{ text: apiVersion === 'v1' ? `SYSTEM INSTRUCTION: ${systemInstruction}\n\nUSER REQUEST: ${userText}` : userText }] }],
-      generationConfig,
-    };
-
-    if (apiVersion !== 'v1') {
-      body.systemInstruction = { parts: [{ text: systemInstruction }] };
-    }
-
-    console.log(`[Gemini] Attempting ${modelName} via ${apiVersion}...`);
-    return await fetch(currentUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  };
-
-  const modelsToTry = [
-    { name: 'gemini-1.5-flash', ver: 'v1beta' },
-    { name: 'gemini-2.0-flash', ver: 'v1beta' },
-    { name: 'gemini-1.5-pro', ver: 'v1beta' },
-    { name: 'gemini-1.5-flash', ver: 'v1' },
-    { name: 'gemini-1.0-pro', ver: 'v1' }
-  ];
-
-  let lastResp: Response | null = null;
-  let lastTxt = '';
-
-  for (const m of modelsToTry) {
-    try {
-      let resp = await tryModel(m.name, preferJson, m.ver);
-      let txt = await resp.text();
-
-      if (!resp.ok && preferJson) {
-        resp = await tryModel(m.name, false, m.ver);
-        txt = await resp.text();
-      }
-
-      if (resp.ok) {
-        const j = JSON.parse(txt) as Record<string, unknown>;
-        const text = (j.candidates as any)?.[0]?.content?.parts?.[0]?.text;
-        if (typeof text === 'string' && text.trim()) {
-          return text.trim();
-        }
-      }
-
-      lastResp = resp;
-      lastTxt = txt;
-      
-      // If it's a 429 or quota error, continue to next model
-      const isQuota = resp.status === 429 || (resp.status === 400 && txt.includes('quota'));
-      const isNotFound = resp.status === 404;
-      
-      if (!isQuota && !isNotFound) break; 
-      
-      console.warn(`[Gemini] ${m.name} (${m.ver}) failed (status ${resp.status}). Trying next...`);
-    } catch (e) {
-      console.error(`[Gemini] Failed to call ${m.name}:`, e);
-    }
-  }
-
-  const status = lastResp?.status ?? 500;
-  throw new Error(`Gemini API failed (All models). Last status ${status}: ${lastTxt.slice(0, 500)}`);
+  return await chatText({
+    only: 'gemini',
+    geminiEnvKey: 'GEMINI_MODEL',
+    temperature: 0.15,
+    maxTokens: maxOutputTokens ?? 8192,
+    json: preferJson,
+    messages: [{ role: 'system', content: systemInstruction }, { role: 'user', content: userText }],
+  });
 }
 
 async function callGeminiJson(
@@ -422,70 +371,20 @@ async function callGeminiJson(
   }
 }
 
+/** Groq first (both keys), then Gemini when Groq cannot answer and a Gemini key is set. */
 async function callGroqApi(
-  groqKey: string,
+  _groqKey: string,
   messages: { role: string; content: string }[],
   temperature = 0.2,
   max_tokens = 8000
 ): Promise<GroqChatCompletion> {
-  const maxRetries = 3;
-  let lastError: unknown = undefined;
-
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${groqKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages,
-        temperature,
-        max_tokens,
-      }),
-    });
-
-    const text = await resp.text();
-    if (!resp.ok) {
-      let errJson: unknown = undefined;
-      try {
-        errJson = JSON.parse(text) as unknown;
-      } catch (_e) {
-        void _e;
-      }
-      const errMsg = (() => {
-        if (typeof errJson !== 'object' || !errJson) return text;
-        const maybeError = (errJson as Record<string, unknown>).error;
-        if (typeof maybeError !== 'object' || !maybeError) return text;
-        const maybeMsg = (maybeError as Record<string, unknown>).message;
-        return typeof maybeMsg === 'string' && maybeMsg.trim() ? maybeMsg : text;
-      })();
-
-      const isRateLimit = /Rate limit reached/i.test(errMsg) || resp.status === 429;
-      if (isRateLimit && attempt < maxRetries) {
-        const waitMatch = errMsg.match(/try again in\s*([0-9.]+)s/i);
-        const waitSeconds = waitMatch ? Number.parseFloat(waitMatch[1]) : 2.5;
-        const waitMs = Math.max(0, Math.ceil(waitSeconds * 1000)) + 500;
-        console.warn('[callGroqApi] Groq rate limit. Retrying in', waitMs, 'ms...');
-        await new Promise((r) => setTimeout(r, waitMs));
-        lastError = errMsg;
-        continue;
-      }
-
-      throw new Error(`Groq API Error: ${errMsg}`);
-    }
-
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error('Invalid JSON response from Groq API');
-    }
-    return json as GroqChatCompletion;
-  }
-
-  throw new Error(`Groq call failed after retries: ${String(lastError)}`);
+  const content = await chatText({
+    messages: messages as GroqChatOptions['messages'],
+    temperature,
+    maxTokens: max_tokens,
+    effort: 'medium',
+  });
+  return { choices: [{ message: { content } }] };
 }
 
 function extractLeadingJsonObject(text: string): string | null {
@@ -665,8 +564,11 @@ function heuristicExamIssues(q: ExamQuestionRow): string[] {
     }
   }
 
+  const isMulti = qt === 'MULTI';
   const co = normalizeMcqLetter(q.correct_option);
-  if (!co) {
+  if (isMulti) {
+    if (!/[A-D]/i.test(q.correct_answer || '')) issues.push('No correct options are marked.');
+  } else if (!co) {
     issues.push('MCQ correct_option is missing or not A/B/C/D.');
   } else {
     const idx = co.charCodeAt(0) - 65;
@@ -764,7 +666,7 @@ async function geminiAuditSlice(
   const system = `You are a strict exam-paper reviewer.
 You MUST return JSON: {"items":[{"id":"<EXACT_UUID>","findings":["..."]}]}
 with EXACTLY one object per id in REQUIRED_IDS, same order, same ids.
-For each MCQ: verify correct_option (A-D) matches the only correct answer for the stem; flag wrong key, missing answer among options, or ambiguous stem/options.
+For question_type MULTI, correct_answer lists every correct letter ("A,C") and correct_option is null on purpose. For each MCQ: verify correct_option (A-D) matches the only correct answer for the stem; flag wrong key, missing answer among options, or ambiguous stem/options.
 For NUMERICAL/FILL: verify correct_answer is present and plausible.
 findings: max 6 short bullets; use [] if nothing beyond heuristic_issues.`;
 
@@ -812,7 +714,7 @@ findings: max 6 short bullets; use [] if nothing beyond heuristic_issues.`;
 async function groqAuditSingle(groqKey: string, q: ExamQuestionRow): Promise<string[]> {
   const one = buildAuditPayloadRow(q);
   const system = `Return ONLY JSON: {"items":[{"id":"${q.id}","findings":["short note"]}]}
-findings max 5; [] if no issues. MCQ: verify correct_option; numerical: verify correct_answer.`;
+findings max 5; [] if no issues. MCQ: verify correct_option; MULTI: correct_answer lists all correct letters; numerical: verify correct_answer.`;
   const data = await callGroqApi(
     groqKey,
     [
@@ -835,7 +737,7 @@ async function groqAuditSlice(groqKey: string, slice: ExamQuestionRow[]): Promis
   const byId = new Map<string, string[]>();
   const payload = slice.map((q) => buildAuditPayloadRow(q));
   const system = `Return ONLY JSON: {"items":[{"id":"uuid","findings":["note"]}]}
-One entry per input question (same ids). MCQ: check correct_option vs stem; numerical: check correct_answer. Max 5 findings each. No markdown, no prose outside JSON.`;
+One entry per input question (same ids). MCQ: check correct_option vs stem; MULTI: correct_answer lists all correct letters; numerical: check correct_answer. Max 5 findings each. No markdown, no prose outside JSON.`;
 
   const data = await callGroqApi(
     groqKey,
@@ -1010,8 +912,11 @@ async function runExamQualityAudit(
   };
 }
 
-Deno.serve(async (req) => {
+Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
+
+  const denied = await requireAdmin(req, corsHeaders);
+  if (denied) return denied;
 
   const extractQuestionsFromText = (text: string) => {
     const cleaned = (text || '').replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
@@ -1057,7 +962,7 @@ Deno.serve(async (req) => {
     const body = await req.json();
     const { messages, file_url, exam_id, subject_id, action, llm_mode: llmModeBody } = body as AssistantRequest;
     const geminiKey = (Deno.env.get('GEMINI_API_KEY') || '').trim();
-    const groqKey = (Deno.env.get('GROQ_API_KEY') || '').trim();
+    const groqKey = groqKeys()[0] || '';
     const llm_mode: 'groq' | 'gemini' | 'both' =
       llmModeBody === 'gemini' || llmModeBody === 'both' ? llmModeBody : 'groq';
 
@@ -1306,8 +1211,7 @@ ${userIntent.extractAll ? '- EXTRACT ALL questions found in the provided context
     "option_a": "...", "option_b": "...", "option_c": "...", "option_d": "...",
     "correct_option": "A|B|C|D",
     "correct_answer": "...",
-    "section_name": "...",
-    "marks": 4
+    "section_name": "..."
   }
 ]
 
@@ -1321,7 +1225,7 @@ Your task is to SOLVE each question and verify if the options and 'correct_optio
 
 ### REVIEW CRITERIA
 1. SOLVE the question yourself to find the true answer.
-2. Check if your solved answer matches the designated 'correct_option'.
+2. Check if your solved answer matches the designated 'correct_option'. For question_type MULTI one or more options are correct: 'correct_option' stays null and 'correct_answer' holds every correct letter, such as "A,C".
 3. If the 'correct_option' points to the wrong option, but another option has the right answer, update the 'correct_option' to the correct letter (A, B, C, or D).
 4. If the correct answer is NOT present in any of the options, update the text of one option (preferably the one marked as 'correct_option') to include the right answer.
 

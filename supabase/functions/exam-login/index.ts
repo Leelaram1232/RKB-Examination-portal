@@ -1,4 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { redeemLaunch } from '../_shared/appConnection.ts';
+import { findCandidates, pickStudent, AMBIGUOUS_MESSAGE } from '../_shared/studentAuth.ts';
+import { clientIp, isRateLimited, recordAttempt, RATE_LIMIT_MESSAGE } from '../_shared/rateLimit.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -9,96 +12,7 @@ interface ExamLoginData {
   exam_id: string;
   email: string;
   password: string; // DOB-based password (DDMMYY)
-}
-
-interface RegistrationData {
-  id: string;
-  registration_number: string | null;
-  approval_status: string;
-  exam_login_enabled: boolean;
-  student_name: string;
-  date_of_birth: string;
-}
-
-// Generate DOB-based password (DDMMYY format)
-function generateDobPassword(dob: string): string {
-  const raw = String(dob || '').trim();
-  if (/^\d{6}$/.test(raw)) {
-    // Already in DDMMYY
-    return raw;
-  }
-
-  // Common DB formats:
-  // - YYYY-MM-DD
-  // - YYYY/MM/DD
-  const mIso = raw.match(/^(\d{4})[-/](\d{2})[-/](\d{2})$/);
-  if (mIso) {
-    const year4 = mIso[1];
-    const month2 = mIso[2];
-    const day2 = mIso[3];
-    return `${day2}${month2}${year4.slice(-2)}`;
-  }
-
-  // - DD-MM-YYYY or DD/MM/YYYY
-  const mDmy = raw.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
-  if (mDmy) {
-    const day2 = mDmy[1];
-    const month2 = mDmy[2];
-    const year4 = mDmy[3];
-    return `${day2}${month2}${year4.slice(-2)}`;
-  }
-
-  // Fallback: parse as date but use UTC getters to avoid timezone day shifts.
-  const date = new Date(raw);
-  const day = String(date.getUTCDate()).padStart(2, '0');
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const year = String(date.getUTCFullYear()).slice(-2);
-  return `${day}${month}${year}`;
-}
-
-// Find registration using profiles + registrations tables
-async function findRegistration(
-  supabase: any,
-  examId: string,
-  email: string
-): Promise<RegistrationData | null> {
-  // Find profile by email
-  console.log('[exam-login] Looking up profile by email:', email);
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('id, full_name, date_of_birth')
-    .eq('email', email.toLowerCase())
-    .maybeSingle();
-
-  if (profileError || !profile) {
-    console.log('[exam-login] Profile not found or error:', profileError?.message || 'Not found');
-    return null;
-  }
-
-  console.log('[exam-login] Profile found ID:', profile.id);
-
-  // Find registration for this profile + exam
-  const { data: registration, error: regError } = await supabase
-    .from('registrations')
-    .select('id, registration_number, approval_status, exam_login_enabled')
-    .eq('student_id', profile.id)
-    .eq('exam_id', examId)
-    .maybeSingle();
-
-  if (regError || !registration) {
-    console.log('[exam-login] Registration not found or error:', regError?.message || 'Not found');
-    return null;
-  }
-
-  console.log('[exam-login] Registration found:', registration.id, 'Status:', registration.approval_status);
-  return {
-    id: registration.id,
-    registration_number: registration.registration_number,
-    approval_status: registration.approval_status,
-    exam_login_enabled: registration.exam_login_enabled ?? false,
-    student_name: profile.full_name,
-    date_of_birth: profile.date_of_birth,
-  };
+  launch_token?: string; // one-time link from Start Exam in the RKB app, used instead of email + password
 }
 
 Deno.serve(async (req) => {
@@ -120,53 +34,86 @@ Deno.serve(async (req) => {
     if (!rawBody) throw new Error('Empty request body');
     const data: ExamLoginData = JSON.parse(rawBody);
     
-    console.log('[exam-login] Login attempt:', { 
-      exam_id: data.exam_id, 
-      email: data.email,
-      has_password: !!data.password 
-    });
+    console.log('[exam-login] Login attempt for exam:', data.exam_id);
 
-    if (!data.exam_id || !data.email || !data.password) {
+    if (!data.exam_id || (!data.launch_token && (!data.email || !data.password))) {
       return new Response(
         JSON.stringify({ success: false, error: 'Please fill in all required fields.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    // Find registration in primary database
-    const registration = await findRegistration(primaryClient, data.exam_id, data.email);
+    const ip = clientIp(req);
+    let registration: {
+      id: string; registration_number: string | null; approval_status: string;
+      exam_login_enabled: boolean; student_name: string; date_of_birth: string | null;
+    };
 
-    if (!registration) {
-      console.log('[exam-login] FAIL: Registration not found for', data.email);
+    if (data.launch_token) {
+      const launch = await redeemLaunch(primaryClient, data.exam_id, data.launch_token);
+      if (!launch) {
+        return new Response(
+          JSON.stringify({ success: false, error: 'This link has expired or was already used. Go back to the RKB app and tap Start Exam again.' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+      registration = {
+        id: launch.registration.id,
+        registration_number: launch.registration.registration_number,
+        approval_status: launch.registration.approval_status,
+        exam_login_enabled: launch.registration.exam_login_enabled ?? false,
+        student_name: launch.profile.full_name,
+        date_of_birth: launch.profile.date_of_birth,
+      };
+    } else {
+    // Brute-force protection (DOB passwords have very few possible values)
+    const accountKey = `${data.exam_id}:${String(data.email).toLowerCase().trim()}`;
+    if (await isRateLimited(primaryClient, 'exam-login', accountKey, ip)) {
+      return new Response(
+        JSON.stringify({ success: false, error: RATE_LIMIT_MESSAGE }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Find registration in primary database
+    const candidates = await findCandidates(
+      primaryClient, data.exam_id, data.email,
+      'id, registration_number, approval_status, exam_login_enabled, exam_password',
+    );
+
+    if (candidates.length === 0) {
+      console.log('[exam-login] FAIL: Registration not found');
+      await recordAttempt(primaryClient, 'exam-login', accountKey, ip, false);
       return new Response(
         JSON.stringify({ success: false, error: 'Invalid email or registration. Please check your credentials.' }),
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    // Verify DOB-based password
-    if (!registration.date_of_birth) {
+    // Password = date of birth (DDMMYY, separators ignored) or one the admin set on the registration
+    const picked = pickStudent(candidates, data.password);
+    if (picked.kind !== 'match') {
+      const noDob = candidates.every((c) => !c.profile.date_of_birth);
+      const error = picked.kind === 'ambiguous'
+        ? AMBIGUOUS_MESSAGE
+        : noDob
+          ? 'Your date of birth is not set in the system. Please contact administration.'
+          : 'Invalid email or password. Please use your DOB (DDMMYY).';
+      console.log('[exam-login] Password check failed:', picked.kind);
+      if (picked.kind === 'none') await recordAttempt(primaryClient, 'exam-login', accountKey, ip, false);
       return new Response(
-        JSON.stringify({ success: false, error: 'Your date of birth is not set in the system. Please contact administration.' }),
+        JSON.stringify({ success: false, error }),
         { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    const expectedPassword = generateDobPassword(registration.date_of_birth);
-    // Strict DDMMYY check – but ignore non-digit characters to avoid user typos like "25-08-05"
-    const enteredRaw = data.password || '';
-    const enteredDigits = enteredRaw.replace(/\D/g, '');
-
-    if (enteredDigits !== expectedPassword) {
-      console.log('[exam-login] Password mismatch', {
-        entered: enteredRaw,
-        normalized: enteredDigits,
-        expected: expectedPassword,
-      });
-      return new Response(
-        JSON.stringify({ success: false, error: 'Invalid email or password. Please use your DOB (DDMMYY).' }),
-        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
+    registration = {
+      id: picked.student.registration.id as string,
+      registration_number: picked.student.registration.registration_number as string | null,
+      approval_status: picked.student.registration.approval_status as string,
+      exam_login_enabled: picked.student.registration.exam_login_enabled ?? false,
+      student_name: picked.student.profile.full_name,
+      date_of_birth: picked.student.profile.date_of_birth ?? null,
+    };
     }
 
     // Check approval status
@@ -189,24 +136,7 @@ Deno.serve(async (req) => {
     const examClient = primaryClient;
     const { data: exam, error: examError } = await examClient
       .from('exams')
-      .select(`
-        id,
-        exam_name,
-        exam_date,
-        exam_time,
-        duration_minutes,
-        status,
-        instructions,
-        total_marks,
-        negative_marking,
-        negative_mark_value,
-        proctoring_enabled,
-        max_violations,
-        auto_submit_on_violations,
-        voice_monitoring_enabled,
-        screen_recording_enabled,
-        liberty_level
-      `)
+      .select('*') // includes Phase 5 settings when the migration is applied
       .eq('id', data.exam_id)
       .single();
 
@@ -257,7 +187,7 @@ Deno.serve(async (req) => {
     const questionsClient = primaryClient;
     const { data: questions, error: questionsError } = await questionsClient
       .from('questions')
-      .select('id, question_number, question_text, option_a, option_b, option_c, option_d, section_name, marks, image_url, subject_id, question_type, correct_answer, subjects(id, name, code)')
+      .select('*, subjects(id, name, code)')
       .eq('exam_id', data.exam_id)
       .order('subject_id', { nullsFirst: false })
       .order('question_number');
@@ -311,12 +241,19 @@ Deno.serve(async (req) => {
         subject_name: q.subjects?.name || null,
         subject_id: q.subject_id,
         marks: q.marks,
+        negative_marks: q.negative_marks == null ? null : exam.negative_marking ? Number(q.negative_marks) : 0,
         question_type: q.question_type || 'MCQ',
         image_url: q.image_url || null,
         option_a_image: optionImgs['A'] || null,
         option_b_image: optionImgs['B'] || null,
         option_c_image: optionImgs['C'] || null,
         option_d_image: optionImgs['D'] || null,
+        // Optional second-language text (Phase 5)
+        question_text_alt: q.question_text_alt ?? null,
+        option_a_alt: q.option_a_alt ?? null,
+        option_b_alt: q.option_b_alt ?? null,
+        option_c_alt: q.option_c_alt ?? null,
+        option_d_alt: q.option_d_alt ?? null,
       };
     });
 
@@ -412,7 +349,16 @@ Deno.serve(async (req) => {
       
       let remainingMinutes = Math.max(0, Math.floor((originalEndTime.getTime() - now.getTime()) / 60000));
       
-      if (remainingMinutes <= 0 || existingSession.exam_status === 'resumed') {
+      // Time is over and the admin has not resumed this session: the server no longer
+      // accepts answers (see save-answer), so do not hand out a fresh timer.
+      if (remainingMinutes <= 0 && existingSession.exam_status !== 'resumed') {
+        return new Response(
+          JSON.stringify({ success: false, error: 'Your exam time is over. Please contact administration if you need to resume.' }),
+          { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (existingSession.exam_status === 'resumed') {
         remainingMinutes = exam.duration_minutes;
         console.log('[exam-login] Granting full duration for resumed session:', remainingMinutes, 'minutes');
       }
@@ -460,6 +406,10 @@ Deno.serve(async (req) => {
             voice_monitoring_enabled: exam.voice_monitoring_enabled,
             screen_recording_enabled: exam.screen_recording_enabled,
             liberty_level: exam.liberty_level,
+            calculator_enabled: exam.calculator_enabled ?? false,
+            shuffle_questions: exam.shuffle_questions ?? false,
+            shuffle_options: exam.shuffle_options ?? false,
+            secondary_language: exam.secondary_language ?? null,
           },
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -468,7 +418,7 @@ Deno.serve(async (req) => {
 
     // Get client info
     const userAgent = req.headers.get('user-agent') || '';
-    const ip = req.headers.get('x-forwarded-for') || req.headers.get('cf-connecting-ip') || '';
+    // ip (client address) was computed above for rate limiting
 
     // Create new session (Primary DB)
     const { data: newSession, error: sessionError } = await primaryClient
@@ -518,6 +468,10 @@ Deno.serve(async (req) => {
           voice_monitoring_enabled: exam.voice_monitoring_enabled,
           screen_recording_enabled: exam.screen_recording_enabled,
           liberty_level: exam.liberty_level,
+            calculator_enabled: exam.calculator_enabled ?? false,
+            shuffle_questions: exam.shuffle_questions ?? false,
+            shuffle_options: exam.shuffle_options ?? false,
+            secondary_language: exam.secondary_language ?? null,
         },
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

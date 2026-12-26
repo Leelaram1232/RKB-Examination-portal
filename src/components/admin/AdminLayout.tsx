@@ -2,7 +2,8 @@ import { ReactNode, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { 
   LayoutDashboard, BookOpen, Users, FileText, 
-  BarChart3, Shield, LogOut, ChevronLeft, BrainCircuit, Menu
+  BarChart3, ScrollText, Shield, LogOut, ChevronLeft, BrainCircuit,
+  Sparkles, Menu
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
@@ -22,9 +23,11 @@ const navItems = [
   { title: 'Exams', url: '/admin/exams', icon: BookOpen },
   { title: 'Registrations', url: '/admin/registrations', icon: Users },
   { title: 'Questions', url: '/admin/questions', icon: FileText },
+  { title: 'Question Generator', url: '/admin/questions/generate', icon: Sparkles },
   { title: 'AI Assistant', url: '/admin/questions/ai-assistant', icon: BrainCircuit },
   { title: 'Smart Paste', url: '/admin/questions/smart-paste', icon: FileText },
   { title: 'Results', url: '/admin/results', icon: BarChart3 },
+  { title: 'Audit Log', url: '/admin/audit', icon: ScrollText },
 ];
 
 export const AdminLayout = ({ children, title, description, mainClassName }: AdminLayoutProps) => {

@@ -1,4 +1,5 @@
 import { UseFormReturn } from 'react-hook-form';
+import { StorageImage } from '@/lib/storageUrl';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ArrowLeft, Check, Loader2, User, MapPin, GraduationCap, Image, IndianRupee } from 'lucide-react';
@@ -191,7 +192,7 @@ export const Step4Confirmation = ({
             {values.photo_url && (
               <div>
                 <p className="text-sm text-muted-foreground mb-2">Photo</p>
-                <img 
+                <StorageImage 
                   src={values.photo_url} 
                   alt="Student" 
                   className="h-24 w-20 object-cover rounded-lg"
@@ -201,7 +202,7 @@ export const Step4Confirmation = ({
             {values.signature_url && (
               <div>
                 <p className="text-sm text-muted-foreground mb-2">Signature</p>
-                <img 
+                <StorageImage 
                   src={values.signature_url} 
                   alt="Signature" 
                   className="h-16 w-32 object-contain rounded-lg bg-white p-1"

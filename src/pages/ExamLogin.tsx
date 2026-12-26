@@ -14,10 +14,12 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { invokeExternalFunction } from '@/lib/supabase';
+import { markFromApp, storeExamSession } from '@/lib/examSession';
 
 const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
-  password: z.string().length(6, 'Password must be 6 digits (DDMMYY format)'),
+  // DOB as DDMMYY, or a custom password set by the admin (sent in the approval email)
+  password: z.string().trim().min(4, 'Enter your password (DOB as DDMMYY)').max(64),
 });
 
 type LoginFormData = z.infer<typeof loginSchema>;
@@ -116,7 +118,7 @@ export default function ExamLogin() {
     setError(null);
 
     try {
-      console.log(`[ExamLogin] Attempting login for exam: ${examId} with email: ${data.email}`);
+      console.log(`[ExamLogin] Attempting login for exam: ${examId}`);
       const { data: result, error: invocationError } = await invokeExternalFunction<any>('exam-login', {
         exam_id: examId,
         email: data.email.toLowerCase(),
@@ -134,17 +136,8 @@ export default function ExamLogin() {
       }
 
       // Store session info in sessionStorage
-      sessionStorage.setItem('examSession', JSON.stringify({
-        session_id: result.session_id,
-        registration_id: result.registration_id,
-        registration_number: result.registration_number,
-        student_name: result.student_name,
-        start_time: result.start_time,
-        is_resume: result.is_resume,
-        exam: result.exam,
-        questions: result.questions,
-        existing_answers: result.existing_answers,
-      }));
+      storeExamSession(result);
+      markFromApp(false);
 
       toast({
         title: result.is_resume ? 'Session Resumed' : 'Login Successful',
@@ -240,7 +233,7 @@ export default function ExamLogin() {
                   name="password"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Password (DOB)</FormLabel>
+                      <FormLabel>Password (DOB as DDMMYY, or as given in your email)</FormLabel>
                       <FormControl>
                         <div className="relative">
                           <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -248,7 +241,7 @@ export default function ExamLogin() {
                             type="password" 
                             placeholder="DDMMYY (e.g., 250805)" 
                             className="pl-10"
-                            maxLength={6}
+                            maxLength={64}
                             {...field} 
                           />
                         </div>

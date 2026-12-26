@@ -56,7 +56,7 @@ Deno.serve(async (req) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const data: RegistrationData = await req.json();
-    console.log('Registration data received:', { ...data, email: '***' });
+    console.log('[register-for-exam] Registration received for exam:', data.exam_id);
 
     // Validate required fields
     const requiredFields = ['exam_id', 'full_name', 'email', 'mobile', 'gender', 'date_of_birth', 'class', 'school_name', 'board', 'city', 'state'];
@@ -82,7 +82,7 @@ Deno.serve(async (req) => {
     // Check if exam exists and get registration settings
     const { data: exam, error: examError } = await supabase
       .from('exams')
-      .select('id, exam_name, exam_code, status, registration_start, registration_end, registration_type, registration_amount, approval_required')
+      .select('*') // app_test_id only exists after the app connection migration
       .eq('id', data.exam_id)
       .single();
 
@@ -91,6 +91,12 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({ error: 'Exam not found' }),
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+    if (exam.app_test_id) {
+      return new Response(
+        JSON.stringify({ error: 'This exam is only for students of the RKB app. Open it from Tests in the app.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
@@ -105,11 +111,15 @@ Deno.serve(async (req) => {
 
     // 1) Find or create profile by email (external DB uses public.profiles, not auth)
     const normalizedEmail = data.email.toLowerCase();
-    const { data: existingProfile, error: profileLookupError } = await supabase
+    const { data: emailProfiles, error: profileLookupError } = await supabase
       .from('profiles')
-      .select('id, email')
-      .ilike('email', normalizedEmail)
-      .maybeSingle();
+      .select('id, email, date_of_birth')
+      .eq('email', normalizedEmail);
+
+    // Same email + another date of birth = a brother or sister, who gets their own profile.
+    const existingProfile =
+      emailProfiles?.find((p) => p.date_of_birth && String(p.date_of_birth).slice(0, 10) === String(data.date_of_birth).slice(0, 10)) ??
+      emailProfiles?.find((p) => !p.date_of_birth);
 
     if (profileLookupError) {
       console.error('Error looking up profile:', profileLookupError);
@@ -188,27 +198,19 @@ Deno.serve(async (req) => {
       );
     }
 
-    // 3) Generate a registration number based on registrations table
-    const { count: regCount, error: regCountError } = await supabase
-      .from('registrations')
-      .select('*', { count: 'exact', head: true })
-      .eq('exam_id', data.exam_id);
+    // 3) Registration number from an atomic per-exam DB counter (no duplicates under
+    //    concurrent registrations, never reused after deletions). See migration 20261118000001.
+    const { data: registrationNumber, error: regNoError } = await supabase.rpc('next_registration_number', {
+      p_exam_id: data.exam_id,
+    });
 
-    if (regCountError) {
-      console.error('Error counting registrations:', regCountError);
+    if (regNoError || !registrationNumber) {
+      console.error('Error generating registration number:', regNoError?.message);
       return new Response(
-        JSON.stringify({
-          error: 'Failed to generate registration number',
-          details: regCountError.message,
-          code: regCountError.code,
-          hint: regCountError.hint,
-        }),
+        JSON.stringify({ error: 'Failed to generate registration number. Please try again.' }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    const sequenceNumber = (regCount || 0) + 1;
-    const registrationNumber = `${examRow.exam_code}-${String(sequenceNumber).padStart(4, '0')}`;
     console.log('Generated registration number:', registrationNumber);
 
     // 4) Determine payment status based on exam type
