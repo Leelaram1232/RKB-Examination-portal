@@ -25,7 +25,7 @@ export interface AppTest {
 type Reply = { ok: boolean; error?: string; [k: string]: any };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LAUNCH_SECONDS = 120;
+const LAUNCH_SECONDS = 600; // long enough to install the desktop app the first time
 
 function must<T>(res: { data: T; error: any }, what: string): T {
   if (res.error) throw new Error(`${what}: ${res.error.message}`);

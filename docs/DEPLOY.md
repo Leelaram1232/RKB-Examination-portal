@@ -30,7 +30,10 @@ Open the **portal** project in Supabase → SQL Editor. For each file: open it i
 
 ## 2. App database
 
-Open the **app** project in Supabase → SQL Editor and run `supabase/migrations/20261226200000_exam_portal_link.sql` from the app folder.
+Open the **app** project in Supabase → SQL Editor and run these files from the app folder, one after the other:
+
+1. `supabase/migrations/20261226200000_exam_portal_link.sql`
+2. `supabase/migrations/20261226210000_exam_invites.sql`
 
 ## 3. Secrets
 
@@ -57,7 +60,9 @@ Add these in Supabase → Edge Functions → Secrets.
 |---|---|
 | `EXAM_BRIDGE_SECRET` | the same shared secret |
 | `EXAM_PORTAL_BRIDGE_URL` | `https://hwhhgprivdgdbnlqruln.supabase.co/functions/v1/app-bridge` |
-| `EXAM_PORTAL_SITE_URL` | the portal's website address, starting with `https://` |
+| `EXAM_PORTAL_SITE_URL` | `https://www.rkbems.site` |
+
+Invitation emails use the app's existing `SMTP_*` secrets.
 
 ## 4. Edge functions
 
@@ -73,10 +78,10 @@ In the portal folder (this replaces every live portal function):
 npx supabase functions deploy --use-api --project-ref hwhhgprivdgdbnlqruln
 ```
 
-In the app folder (only the two new ones):
+In the app folder (only these three):
 
 ```sh
-npx supabase functions deploy exam-portal exam-results-in --use-api --project-ref cyvfzrtdxalliytanmur
+npx supabase functions deploy exam-portal exam-results-in send-exam-invitations --use-api --project-ref cyvfzrtdxalliytanmur
 ```
 
 If you use two Supabase logins, run `npx supabase login` again with the other account before the second command.
@@ -121,7 +126,9 @@ Use a batch with two test students.
 - [ ] Portal → the exam → Edit Exam: choose **Exam Format**, for example JEE Main. Save.
 - [ ] Portal → Question Generator: choose the exam, write 3 questions, read them, save. Do this for Single correct and Numerical.
 - [ ] The exam page shows each question type with its marks. Press **Set total to …**, because this is a short test. Then press **Open exam to students**.
-- [ ] Phone: Start Exam in the app opens the exam under the right name. Answer, close the browser, start again: the answers are still there. Submit. Leave the second student out.
+- [ ] Both test students got the invitation email. Its link opens the install page.
+- [ ] Phone: Start Exam says to use a laptop or desktop.
+- [ ] Laptop: Start Exam asks to install RKB Exam, then opens the exam in its own window under the right name. Answer, close the window, press Start Exam again and choose to open RKB Exam: the answers are still there. Submit. Leave the second student out.
 - [ ] Portal → Results → **Publish Results**. The app shows marks and rank for the first student and Absent for the second.
 - [ ] **Unpublish**. The results disappear from the app.
 - [ ] Delete the test in the app. The portal exam is closed.

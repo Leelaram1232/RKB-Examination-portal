@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
+import { DesktopAppGate } from '@/components/exam/DesktopAppGate';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { markFromApp, storeExamSession } from '@/lib/examSession';
@@ -42,6 +43,11 @@ const parseExamDateTime = (examDate: string, examTime: string): Date => {
 };
 
 export default function ExamLogin() {
+  const { examId } = useParams<{ examId: string }>();
+  return <DesktopAppGate exam={examId ? { id: examId } : undefined}><LoginForm /></DesktopAppGate>;
+}
+
+function LoginForm() {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();

@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { redeemLaunch } from '../_shared/appConnection.ts';
+import { DESKTOP_ONLY, isPhoneOrTablet } from '../_shared/device.ts';
 import { findCandidates, pickStudent, AMBIGUOUS_MESSAGE } from '../_shared/studentAuth.ts';
 import { clientIp, isRateLimited, recordAttempt, RATE_LIMIT_MESSAGE } from '../_shared/rateLimit.ts';
 
@@ -40,6 +41,14 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({ success: false, error: 'Please fill in all required fields.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Before a one-time link is used up, so the student can still use it on a computer.
+    if (isPhoneOrTablet(req.headers.get('user-agent') || '')) {
+      return new Response(
+        JSON.stringify({ success: false, error: DESKTOP_ONLY }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 

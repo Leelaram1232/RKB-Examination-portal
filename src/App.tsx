@@ -23,6 +23,7 @@ const LiveMonitoring = lazy(() => import("./pages/admin/LiveMonitoring"));
 const ExamRegistrationWizard = lazy(() => import("./pages/ExamRegistrationWizard"));
 const ExamLogin = lazy(() => import("./pages/ExamLogin"));
 const ExamLaunch = lazy(() => import("./pages/ExamLaunch"));
+const OpenDesktopApp = lazy(() => import("./pages/OpenDesktopApp"));
 const ExamInstructions = lazy(() => import("./pages/ExamInstructions"));
 const ExamInterface = lazy(() => import("./pages/ExamInterface"));
 const ExamResult = lazy(() => import("./pages/ExamResult"));
@@ -66,6 +67,7 @@ const App = () => (
             <Route path="/exam/:examId/register" element={<ExamRegistrationWizard />} />
             <Route path="/exam/:examId/login" element={<ExamLogin />} />
             <Route path="/exam/:examId/launch" element={<ExamLaunch />} />
+            <Route path="/open" element={<OpenDesktopApp />} />
             <Route path="/exam/:examId/instructions" element={<ExamInstructions />} />
             <Route path="/exam/:examId/take" element={<ExamInterface />} />
             <Route path="/exam/:examId/result" element={<ExamResult />} />

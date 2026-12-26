@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertCircle, Loader2 } from 'lucide-react';
+import { DesktopAppGate } from '@/components/exam/DesktopAppGate';
 import { Card, CardContent } from '@/components/ui/card';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { markFromApp, storeExamSession } from '@/lib/examSession';
@@ -8,6 +9,17 @@ import { markFromApp, storeExamSession } from '@/lib/examSession';
 /** Students land here from Start Exam in the RKB app: /exam/:examId/launch#t=<one-time code>. No email or password. */
 export default function ExamLaunch() {
   const { examId } = useParams<{ examId: string }>();
+  // Kept, because the code leaves the address bar as soon as it is used.
+  const [token] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('t'));
+  if (!examId || !token) return <OpenExam examId={examId} token={token} />;
+  return (
+    <DesktopAppGate exam={{ id: examId, token }}>
+      <OpenExam examId={examId} token={token} />
+    </DesktopAppGate>
+  );
+}
+
+function OpenExam({ examId, token }: { examId?: string; token: string | null }) {
   const navigate = useNavigate();
   const started = useRef(false); // the code works once, so never send it twice
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +27,6 @@ export default function ExamLaunch() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    const token = new URLSearchParams(window.location.hash.slice(1)).get('t');
     window.history.replaceState(window.history.state, '', window.location.pathname);
 
     const start = async () => {
@@ -36,7 +47,7 @@ export default function ExamLaunch() {
       navigate(`/exam/${examId}/instructions`, { replace: true });
     };
     void start();
-  }, [examId, navigate]);
+  }, [examId, token, navigate]);
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">

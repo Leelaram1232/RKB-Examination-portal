@@ -41,7 +41,7 @@ export default function ExamSubmitted() {
             <p className="text-amber-800 dark:text-amber-200">
               <strong>Important:</strong>{' '}
               {fromApp
-                ? 'Your marks and rank will appear in Results in the RKB app once they are published. You can close this page and go back to the app.'
+                ? 'Your marks and rank will appear in Results in the RKB app once they are published. You can close this window now.'
                 : 'You can view your results once they are published by the administrator. Please check the Results section on the main website.'}
             </p>
           </div>
