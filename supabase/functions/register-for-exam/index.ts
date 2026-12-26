@@ -1,6 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appEnv, appFee } from '../_shared/appConnection.ts';
 import { callBridge } from '../_shared/bridge.ts';
+import { inBackground } from '../_shared/mailer.ts';
+import { sendRegistrationMail } from '../_shared/registrationMail.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -249,7 +251,8 @@ Deno.serve(async (req) => {
     const fee = !isPaid ? 0 : appStudentId ? appFee(exam) : fullFee;
     const paymentStatus = isPaid && (fee > 0 || !appStudentId) ? 'pending' : 'not_required';
     // Paying approves a registration unless the admin wants to check it. A free RKB student gets the same.
-    const approved = isPaid && paymentStatus === 'not_required' && examRow.approval_required !== true;
+    // A free exam is approved at once only when the admin turned "Approval required" off.
+    const approved = paymentStatus === 'not_required' && (isPaid ? examRow.approval_required !== true : examRow.approval_required === false);
 
     // 5) Create registration row
     const registrationId = crypto.randomUUID();
@@ -261,6 +264,7 @@ Deno.serve(async (req) => {
         student_id: profileId,
         registration_date: new Date().toISOString(),
         approval_status: approved ? 'approved' : 'pending',
+        ...(approved ? { approved_at: new Date().toISOString() } : {}),
         ...(appStudentId ? { app_student_id: appStudentId } : {}),
         registration_number: registrationNumber,
         payment_status: paymentStatus,
@@ -287,6 +291,7 @@ Deno.serve(async (req) => {
     }
 
     console.log('Registration created successfully:', registration.registration_number, 'for exam:', data.exam_id);
+    inBackground(sendRegistrationMail(supabase, registration.id, approved ? 'registration_approved' : 'registration_received'));
 
     return new Response(
       JSON.stringify({

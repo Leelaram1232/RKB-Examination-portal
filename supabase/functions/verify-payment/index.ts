@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { inBackground } from "../_shared/mailer.ts";
+import { sendRegistrationMail } from "../_shared/registrationMail.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -304,18 +306,8 @@ Deno.serve(async (req) => {
         console.error("DB update error:", updateErr);
       }
 
-      // Trigger email on success - NON-BLOCKING
-      if (paymentStatus === "completed") {
-        console.log("Triggering confirmation email (async)...");
-        // We don't await this to ensure the user gets a response quickly
-        supabase.functions.invoke("finalize-registration", {
-          body: { type: "payment_success", registration_id: regId },
-        }).then(({ data, error }) => {
-           console.log("Async email trigger result:", { success: !error, error });
-        }).catch(e => {
-           console.error("Async email trigger exception:", e);
-        });
-      }
+      // The page gets its answer now, the email goes out behind it.
+      if (paymentStatus === "completed" && !updateErr) inBackground(sendRegistrationMail(supabase, regId, "payment_success"));
     }
 
     // Fetch full registration details for receipt

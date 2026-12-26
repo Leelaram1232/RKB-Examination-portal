@@ -160,10 +160,10 @@ export const AudioMonitor = ({
   if (hasPermission === false) {
     return (
       <div className="fixed bottom-4 left-4 z-50">
-        <div className="bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded-lg p-3 text-sm">
+        <div className="rounded-md border border-warning bg-card p-3 text-sm">
           <div className="flex items-center gap-2">
-            <MicOff className="w-4 h-4 text-amber-600" />
-            <span className="text-amber-800 dark:text-amber-200">Audio access denied</span>
+            <MicOff className="w-4 h-4 text-warning" />
+            <span className="font-medium">The microphone is off</span>
           </div>
         </div>
       </div>
@@ -174,11 +174,11 @@ export const AudioMonitor = ({
     <>
       {/* Audio Monitor Indicator */}
       <div className={`fixed bottom-4 left-4 z-50 rounded-lg shadow-lg transition-all ${
-        isDetectingVoice ? 'ring-4 ring-red-500 animate-pulse' : 'ring-2 ring-border'
+        isDetectingVoice ? 'ring-4 ring-destructive animate-pulse' : 'ring-2 ring-border'
       }`}>
         <div className="bg-card p-3 rounded-lg">
           <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-full ${isDetectingVoice ? 'bg-red-500' : 'bg-green-500'}`}>
+            <div className={`p-2 rounded-full ${isDetectingVoice ? 'bg-destructive' : 'bg-success'}`}>
               {isDetectingVoice ? (
                 <AlertTriangle className="w-4 h-4 text-white" />
               ) : (
@@ -193,7 +193,7 @@ export const AudioMonitor = ({
               <div className="w-20 h-1.5 bg-muted rounded-full overflow-hidden">
                 <div 
                   className={`h-full transition-all duration-100 ${
-                    audioLevel > threshold.level ? 'bg-red-500' : 'bg-green-500'
+                    audioLevel > threshold.level ? 'bg-destructive' : 'bg-success'
                   }`}
                   style={{ width: `${Math.min(100, (audioLevel / 100) * 100)}%` }}
                 />
@@ -205,13 +205,13 @@ export const AudioMonitor = ({
 
       {/* Warning Dialog - White with red border */}
       <AlertDialog open={showWarningDialog} onOpenChange={setShowWarningDialog}>
-        <AlertDialogContent className="border-2 border-red-500 bg-white">
+        <AlertDialogContent className="border-destructive">
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-red-600">
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="w-6 h-6" />
               Silence Required!
             </AlertDialogTitle>
-            <AlertDialogDescription className="text-lg font-medium text-black">
+            <AlertDialogDescription className="text-base text-foreground">
               Silence required during exam.
             </AlertDialogDescription>
           </AlertDialogHeader>

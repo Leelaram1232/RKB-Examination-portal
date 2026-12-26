@@ -1,28 +1,17 @@
-import { useEffect, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { format } from 'date-fns';
-import { 
-  ArrowLeft, 
-  Edit, 
-  Calendar, 
-  Clock, 
-  Users, 
-  FileText, 
-  CheckCircle,
-  AlertCircle,
-  BookOpen,
-  MonitorPlay,
-  Shield,
-  Video
-} from 'lucide-react';
+import { AlertCircle, Edit } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import { FormatCheckCard } from '@/components/admin/FormatCheckCard';
+import { ExamStatus } from '@/components/admin/ExamStatus';
+import { Figures } from '@/components/admin/Figures';
+import { Loading } from '@/components/Loading';
+import { clock, dateTime, duration, longDate } from '@/lib/dates';
 
 interface Exam {
   id: string;
@@ -60,14 +49,6 @@ interface Stats {
   approvedRegistrations: number;
   pendingRegistrations: number;
 }
-
-const statusColors: Record<string, string> = {
-  draft: 'bg-muted text-muted-foreground',
-  registration_open: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200',
-  registration_closed: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200',
-  conducted: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200',
-  results_published: 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200',
-};
 
 const ExamDetail = () => {
   const { id } = useParams<{ id: string }>();
@@ -107,21 +88,13 @@ const ExamDetail = () => {
         .select('*', { count: 'exact', head: true })
         .eq('exam_id', id);
 
-      // Fetch registrations stats
-      const { data: registrations } = await supabase
-        .from('registrations')
-        .select('approval_status')
-        .eq('exam_id', id);
-
-      const approved = registrations?.filter(r => r.approval_status === 'approved').length || 0;
-      const pending = registrations?.filter(r => r.approval_status === 'pending').length || 0;
-
-      setStats({
-        totalQuestions: questionsCount || 0,
-        totalRegistrations: registrations?.length || 0,
-        approvedRegistrations: approved,
-        pendingRegistrations: pending,
-      });
+      const count = async (status?: 'approved' | 'pending') => {
+        let q = supabase.from('registrations').select('id', { count: 'exact', head: true }).eq('exam_id', id);
+        if (status) q = q.eq('approval_status', status);
+        return (await q).count ?? 0;
+      };
+      const [total, approved, pending] = await Promise.all([count(), count('approved'), count('pending')]);
+      setStats({ totalQuestions: questionsCount || 0, totalRegistrations: total, approvedRegistrations: approved, pendingRegistrations: pending });
 
       setIsLoading(false);
     };
@@ -129,17 +102,9 @@ const ExamDetail = () => {
     fetchExamDetails();
   }, [id, navigate, reload]);
 
-  const formatStatus = (status: string) => {
-    return status.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-  };
-
   if (isLoading) {
     return (
-      <AdminLayout title="Exam Details" description="Loading...">
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
-      </AdminLayout>
+      <AdminLayout title="Exam"><Loading /></AdminLayout>
     );
   }
 
@@ -159,270 +124,59 @@ const ExamDetail = () => {
     );
   }
 
+  const eligible = [exam.eligibility_class, exam.eligibility_year, exam.eligibility_category].filter(Boolean).join(', ');
+  const details: [string, ReactNode][] = [
+    ['Date', longDate(exam.exam_date)],
+    ['Time', `${clock(exam.exam_time)}, ${duration(exam.duration_minutes)}`],
+    ['Registration', `${dateTime(exam.registration_start)} to ${dateTime(exam.registration_end)}`],
+    ['Marks', `${exam.total_marks} total${exam.passing_marks ? `, ${exam.passing_marks} to pass` : ''}`],
+    ['Negative marking', exam.negative_marking ? (exam.negative_mark_value ? `${exam.negative_mark_value} for each wrong answer` : 'Yes') : 'No'],
+    ['Eligible', eligible || 'Everyone'],
+    ['Camera check', exam.proctoring_enabled ? `On. After ${exam.max_violations || 3} violations the exam is ${exam.auto_submit_on_violations !== false ? 'submitted automatically' : 'blocked until you allow it'}` : 'Off'],
+    ...(exam.description ? [['Description', exam.description] as [string, ReactNode]] : []),
+    ...(exam.instructions ? [['Instructions', exam.instructions] as [string, ReactNode]] : []),
+  ];
+  const links: [string, string][] = [
+    ['Questions', `/admin/questions?exam=${id}`],
+    ['Registrations', `/admin/registrations?exam=${id}`],
+    ['Students writing', `/admin/exams/${id}/sessions`],
+    ['Live cameras', `/admin/exams/${id}/monitoring`],
+    ['Results', `/admin/results/${id}`],
+  ];
+
   return (
-    <AdminLayout 
-      title={exam.exam_name} 
-      description={`Code: ${exam.exam_code}`}
-    >
-      <div className="space-y-6">
-        {/* Actions Bar */}
-        <div className="flex justify-between items-center">
-          <Button variant="ghost" onClick={() => navigate('/admin/exams')}>
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back to Exams
-          </Button>
-          <div className="flex gap-2">
-            <Button asChild variant="outline">
-              <Link to={`/admin/exams/${id}/edit`}>
-                <Edit className="w-4 h-4 mr-2" />
-                Edit Exam
-              </Link>
-            </Button>
-          </div>
+    <AdminLayout title={exam.exam_name} description={`Code: ${exam.exam_code}`}>
+      <div className="mx-auto max-w-5xl space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <nav className="flex flex-wrap gap-2" aria-label="This exam">
+            {links.map(([label, to]) => <Button key={label} asChild variant="outline" size="sm"><Link to={to}>{label}</Link></Button>)}
+          </nav>
+          <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
         </div>
 
         <AppConnectionCard exam={exam} onOpened={(changes) => setExam((prev) => (prev ? { ...prev, ...changes } : prev))} />
 
-        {/* Status & Quick Stats */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Status</p>
-                  <Badge className={`mt-1 ${statusColors[exam.status] || 'bg-muted'}`}>
-                    {formatStatus(exam.status)}
-                  </Badge>
-                </div>
-                {exam.is_active ? (
-                  <CheckCircle className="w-8 h-8 text-green-500" />
-                ) : (
-                  <AlertCircle className="w-8 h-8 text-muted-foreground" />
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Questions</p>
-                  <p className="text-2xl font-bold">{stats.totalQuestions}</p>
-                </div>
-                <BookOpen className="w-8 h-8 text-primary" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Registrations</p>
-                  <p className="text-2xl font-bold">{stats.totalRegistrations}</p>
-                </div>
-                <Users className="w-8 h-8 text-blue-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Approved</p>
-                  <p className="text-2xl font-bold text-green-600">{stats.approvedRegistrations}</p>
-                </div>
-                <CheckCircle className="w-8 h-8 text-green-500" />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <Figures items={[
+          ['Status', <ExamStatus key="s" status={exam.status} />],
+          ['Questions', stats.totalQuestions],
+          ['Registrations', stats.totalRegistrations],
+          ['Approved', stats.approvedRegistrations],
+          ['Waiting', stats.pendingRegistrations],
+        ]} />
 
         <FormatCheckCard examId={exam.id} formatId={exam.exam_format} total={exam.total_marks} passing={exam.passing_marks} fromApp={!!exam.app_test_id} onChanged={() => setReload((n) => n + 1)} />
 
-        {/* Exam Details */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Calendar className="w-5 h-5" />
-                Schedule & Duration
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-sm text-muted-foreground">Exam Date</p>
-                  <p className="font-medium">{format(new Date(exam.exam_date), 'PPP')}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Exam Time</p>
-                  <p className="font-medium">{exam.exam_time}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Duration</p>
-                  <p className="font-medium">{exam.duration_minutes} minutes</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Marks</p>
-                  <p className="font-medium">{exam.total_marks}</p>
-                </div>
-              </div>
-              <div className="border-t pt-4">
-                <p className="text-sm text-muted-foreground mb-2">Registration Period</p>
-                <p className="text-sm">
-                  {format(new Date(exam.registration_start), 'PPP')} — {format(new Date(exam.registration_end), 'PPP')}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <FileText className="w-5 h-5" />
-                Marking Scheme
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Marks</p>
-                  <p className="font-medium">{exam.total_marks}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Passing Marks</p>
-                  <p className="font-medium">{exam.passing_marks || 'Not set'}</p>
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Negative Marking</p>
-                  <p className="font-medium">{exam.negative_marking ? 'Yes' : 'No'}</p>
-                </div>
-                {exam.negative_marking && (
-                  <div>
-                    <p className="text-sm text-muted-foreground">Deduction per Wrong</p>
-                    <p className="font-medium">{exam.negative_mark_value}</p>
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-
-          {exam.eligibility_class || exam.eligibility_year || exam.eligibility_category ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Users className="w-5 h-5" />
-                  Eligibility Criteria
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="grid grid-cols-3 gap-4">
-                  {exam.eligibility_class && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Class</p>
-                      <p className="font-medium">{exam.eligibility_class}</p>
-                    </div>
-                  )}
-                  {exam.eligibility_year && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Year</p>
-                      <p className="font-medium">{exam.eligibility_year}</p>
-                    </div>
-                  )}
-                  {exam.eligibility_category && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Category</p>
-                      <p className="font-medium">{exam.eligibility_category}</p>
-                    </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {exam.description && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Description</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <p className="text-muted-foreground">{exam.description}</p>
-              </CardContent>
-            </Card>
-          )}
-        </div>
-
-        {exam.instructions && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Instructions</CardTitle>
-              <CardDescription>Instructions shown to students before the exam</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <p className="text-muted-foreground whitespace-pre-wrap">{exam.instructions}</p>
-            </CardContent>
-          </Card>
-        )}
-
-        {/* Proctoring Settings */}
         <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="w-5 h-5" />
-              Proctoring & Violations
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-              <div>
-                <p className="text-sm text-muted-foreground">Camera Proctoring</p>
-                <p className="font-medium">{exam.proctoring_enabled ? 'Enabled' : 'Disabled'}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Max Violations</p>
-                <p className="font-medium">{exam.max_violations || 3}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Auto-Submit on Violations</p>
-                <p className="font-medium">{exam.auto_submit_on_violations !== false ? 'Yes' : 'No'}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Quick Links */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Quick Actions</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-wrap gap-4">
-            <Button asChild variant="outline">
-              <Link to="/admin/questions">
-                <BookOpen className="w-4 h-4 mr-2" />
-                Manage Questions
-              </Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link to="/admin/registrations">
-                <Users className="w-4 h-4 mr-2" />
-                View Registrations
-              </Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link to={`/admin/exams/${id}/sessions`}>
-                <MonitorPlay className="w-4 h-4 mr-2" />
-                Manage Sessions
-              </Link>
-            </Button>
-            <Button asChild>
-              <Link to={`/admin/exams/${id}/monitoring`}>
-                <Video className="w-4 h-4 mr-2" />
-                Live Monitoring
-              </Link>
-            </Button>
+          <CardHeader><CardTitle>Details</CardTitle></CardHeader>
+          <CardContent>
+            <dl className="divide-y border-t text-sm">
+              {details.map(([label, value]) => (
+                <div key={label} className="grid gap-1 py-3 sm:grid-cols-[11rem_1fr]">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd className="whitespace-pre-wrap">{value}</dd>
+                </div>
+              ))}
+            </dl>
           </CardContent>
         </Card>
       </div>

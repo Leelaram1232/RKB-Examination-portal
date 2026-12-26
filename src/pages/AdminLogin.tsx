@@ -3,13 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Shield, Mail, Lock, Eye, EyeOff, AlertTriangle } from 'lucide-react';
+import { Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
+import { Logo } from '@/components/Logo';
 import { useAuth } from '@/contexts/AuthContext';
 
 const loginSchema = z.object({
@@ -74,34 +74,13 @@ const AdminLogin = () => {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-primary/5 via-background to-accent/5 p-4">
-      <Card className="w-full max-w-md shadow-xl border-2 border-primary/20">
-        <CardHeader className="text-center space-y-4">
-          <div className="flex justify-center">
-            <div className="flex items-center justify-center w-16 h-16 bg-primary rounded-xl shadow-lg">
-              <Shield className="w-8 h-8 text-primary-foreground" />
-            </div>
-          </div>
-          <div>
-            <CardTitle className="text-2xl font-bold text-primary">
-              Admin Portal
-            </CardTitle>
-            <CardDescription className="mt-2">
-              RKB Examination Management System
-            </CardDescription>
-          </div>
-        </CardHeader>
-
-        <CardContent>
+    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+      <main className="w-full max-w-sm rounded-md border bg-card p-6 sm:p-8">
+        <Logo className="mb-5 h-12 w-12" />
+        <h1 className="mb-6 text-2xl font-semibold">Staff login</h1>
           {accessDenied && (
             <Alert variant="destructive" className="mb-6">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertDescription>
-                Access Denied. This portal is for administrators only.
-                <a href="/" className="block mt-2 underline">
-                  Go to Home Page
-                </a>
-              </AlertDescription>
+              <AlertDescription>This account is not a staff account.</AlertDescription>
             </Alert>
           )}
 
@@ -112,13 +91,12 @@ const AdminLogin = () => {
                 name="email"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Admin Email</FormLabel>
+                    <FormLabel>Email</FormLabel>
                     <FormControl>
                       <div className="relative">
-                        <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                         <Input
-                          placeholder="Enter admin email"
-                          className="pl-10"
+                          type="email"
+                          autoComplete="username"
                           {...field}
                         />
                       </div>
@@ -136,15 +114,15 @@ const AdminLogin = () => {
                     <FormLabel>Password</FormLabel>
                     <FormControl>
                       <div className="relative">
-                        <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                         <Input
                           type={showPassword ? 'text' : 'password'}
-                          placeholder="Enter your password"
-                          className="pl-10 pr-10"
+                          autoComplete="current-password"
+                          className="pr-10"
                           {...field}
                         />
                         <button
                           type="button"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
                           onClick={() => setShowPassword(!showPassword)}
                           className="absolute right-3 top-3 text-muted-foreground hover:text-foreground"
                         >
@@ -158,23 +136,13 @@ const AdminLogin = () => {
               />
 
               <Button type="submit" className="w-full" disabled={isSubmitting}>
-                {isSubmitting ? 'Authenticating...' : 'Sign In as Admin'}
+                {isSubmitting ? 'Please wait...' : 'Log in'}
               </Button>
             </form>
           </Form>
 
-          <div className="mt-6 pt-6 border-t border-border">
-            <p className="text-sm text-muted-foreground text-center">
-              This is a secure portal for authorized administrators only.
-            </p>
-            <p className="text-sm text-center mt-4">
-              <a href="/" className="text-primary hover:underline font-medium">
-                ← Back to Home
-              </a>
-            </p>
-          </div>
-        </CardContent>
-      </Card>
+        <a href="/" className="mt-6 inline-block text-sm text-muted-foreground underline underline-offset-4">Back to the website</a>
+      </main>
     </div>
   );
 };

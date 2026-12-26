@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Download, Loader2, AlertTriangle } from 'lucide-react';
+import { Download, Loader2, AlertTriangle } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { analyzeItems, scoreHistogram, type AAnswer, type AQuestion, type ItemStats, type Flag } from '@/lib/questionAnalytics';
 import { judgeAnswer } from '../../../supabase/functions/_shared/scoring';
 import { downloadCsv } from '@/lib/csv';
+import { Figures } from '@/components/admin/Figures';
 
 const PAGE = 1000;
 
@@ -26,10 +27,10 @@ async function fetchAll<T>(build: (from: number, to: number) => PromiseLike<{ da
 }
 
 const FLAG_LABEL: Record<Flag, { text: string; cls: string }> = {
-  key_suspect: { text: 'Check answer key', cls: 'bg-red-100 text-red-800 border-red-300' },
-  too_hard: { text: 'Very hard', cls: 'bg-amber-100 text-amber-800 border-amber-300' },
-  too_easy: { text: 'Very easy', cls: 'bg-sky-100 text-sky-800 border-sky-300' },
-  weak_discrimination: { text: 'Weak discrimination', cls: 'bg-gray-100 text-gray-700 border-gray-300' },
+  key_suspect: { text: 'Check answer key', cls: 'bg-destructive/10 text-destructive border-destructive/40' },
+  too_hard: { text: 'Very hard', cls: 'bg-warning/10 text-warning border-warning/40' },
+  too_easy: { text: 'Very easy', cls: 'bg-muted text-foreground border-border' },
+  weak_discrimination: { text: 'Weak discrimination', cls: 'bg-muted text-muted-foreground border-border' },
 };
 
 const pct = (n: number) => `${Math.round(n * 100)}%`;
@@ -121,17 +122,11 @@ export default function QuestionAnalytics() {
     ]);
 
   return (
-    <AdminLayout title="Question Analysis">
-      <Button variant="ghost" onClick={() => navigate(`/admin/results/${examId}`)} className="mb-4">
-        <ArrowLeft className="w-4 h-4 mr-2" /> Back to results
-      </Button>
+    <AdminLayout title="Question analysis" description={examName}>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Question Analysis</h1>
-          <p className="text-muted-foreground">{examName}</p>
-        </div>
+        <Button variant="outline" onClick={() => navigate(`/admin/results/${examId}`)}>Results</Button>
         <Button variant="outline" onClick={exportCsv} disabled={!items.length}>
-          <Download className="w-4 h-4 mr-2" /> Export CSV
+          <Download className="w-4 h-4 mr-2" /> Download
         </Button>
       </div>
 
@@ -145,40 +140,32 @@ export default function QuestionAnalytics() {
       {summary && (
         <>
           {flagged.some((f) => f.flags.includes('key_suspect')) && (
-            <div className="mb-6 rounded-lg border border-red-300 bg-red-50 p-4 text-red-900 flex gap-3" role="alert">
+            <div className="mb-6 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-destructive flex gap-3" role="alert">
               <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
               <div className="text-sm">
-                <p className="font-semibold">Possible answer-key errors</p>
+                <p className="font-semibold">The answer key may be wrong</p>
                 <p>
-                  Questions {flagged.filter((f) => f.flags.includes('key_suspect')).map((f) => f.question_number).join(', ')}: top scorers mostly chose
-                  a different option than the key. Verify these before publishing; if a key is wrong, fix it and use Recalculate.
+                  Questions {flagged.filter((f) => f.flags.includes('key_suspect')).map((f) => f.question_number).join(', ')}: most top students chose
+                  another option than the key. Check these before publishing. If a key is wrong, correct it and calculate the results again.
                 </p>
               </div>
             </div>
           )}
 
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
-            {[
-              ['Candidates', summary.n],
+          <div className="mb-6">
+            <Figures items={[
+              ['Students', summary.n],
               ['Average', summary.mean.toFixed(1)],
-              ['Median', summary.median],
+              ['Middle mark', summary.median],
               ['Highest', summary.max],
-              ['Std. deviation', summary.sd.toFixed(1)],
-            ].map(([label, value]) => (
-              <Card key={label as string}>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">{label}</p>
-                  <p className="text-2xl font-semibold tabular-nums">{value}</p>
-                </CardContent>
-              </Card>
-            ))}
+            ]} />
           </div>
 
           <div className="grid lg:grid-cols-3 gap-6 mb-6">
             <Card className="lg:col-span-2">
               <CardHeader>
-                <CardTitle className="text-base">Score distribution</CardTitle>
-                <CardDescription>Number of candidates per score range</CardDescription>
+                <CardTitle className="text-base">Marks</CardTitle>
+                <CardDescription>How many students got which marks</CardDescription>
               </CardHeader>
               <CardContent className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
@@ -187,14 +174,14 @@ export default function QuestionAnalytics() {
                     <XAxis dataKey="range" tick={{ fontSize: 11 }} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
                     <Tooltip />
-                    <Bar dataKey="count" name="Candidates" fill="hsl(var(--primary))" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="count" name="Students" fill="hsl(var(--primary))" radius={[2, 2, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </CardContent>
             </Card>
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Section averages</CardTitle>
+                <CardTitle className="text-base">Subject averages</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {sections.map((s) => (
@@ -212,13 +199,13 @@ export default function QuestionAnalytics() {
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-3">
               <div>
-                <CardTitle className="text-base">Per-question statistics</CardTitle>
+                <CardTitle className="text-base">Each question</CardTitle>
                 <CardDescription>
-                  Correct % = share of all candidates who got it right. Discrimination = correct % in the top 27% minus the bottom 27% (good: ≥ 0.3).
+                  Correct: share of all students. Difference: how much better the top students did than the weakest (0.3 or more is good, below 0 often means a wrong key).
                 </CardDescription>
               </div>
               <Button size="sm" variant={onlyFlagged ? 'default' : 'outline'} onClick={() => setOnlyFlagged((v) => !v)} aria-pressed={onlyFlagged}>
-                Flagged only ({flagged.length})
+                Only to check ({flagged.length})
               </Button>
             </CardHeader>
             <CardContent className="overflow-x-auto">
@@ -230,9 +217,9 @@ export default function QuestionAnalytics() {
                     <TableHead>Key</TableHead>
                     <TableHead className="text-right">Attempted</TableHead>
                     <TableHead className="text-right">Correct</TableHead>
-                    <TableHead className="text-right">Discrimination</TableHead>
-                    <TableHead>Choices (all / top group)</TableHead>
-                    <TableHead>Flags</TableHead>
+                    <TableHead className="text-right">Difference</TableHead>
+                    <TableHead>Choices (all / top students)</TableHead>
+                    <TableHead>To check</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -243,11 +230,11 @@ export default function QuestionAnalytics() {
                       <TableCell>{r.key ?? '—'}</TableCell>
                       <TableCell className="text-right tabular-nums">{pct(r.attempt_rate)}</TableCell>
                       <TableCell className="text-right tabular-nums">{pct(r.difficulty)}</TableCell>
-                      <TableCell className={`text-right tabular-nums ${r.discrimination < 0 ? 'text-red-600 font-semibold' : ''}`}>{r.discrimination.toFixed(2)}</TableCell>
+                      <TableCell className={`text-right tabular-nums ${r.discrimination < 0 ? 'text-destructive font-semibold' : ''}`}>{r.discrimination.toFixed(2)}</TableCell>
                       <TableCell className="text-xs tabular-nums">
                         {Object.keys(r.options).length
                           ? Object.entries(r.options).sort().map(([k, v]) => (
-                              <span key={k} className={`mr-2 ${k === r.key ? 'font-semibold text-green-700' : ''}`}>{k}: {v.all}/{v.top}</span>
+                              <span key={k} className={`mr-2 ${k === r.key ? 'font-semibold text-success' : ''}`}>{k}: {v.all}/{v.top}</span>
                             ))
                           : '—'}
                       </TableCell>

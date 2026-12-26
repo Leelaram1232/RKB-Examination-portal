@@ -238,13 +238,13 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
               .map((r) => {
                 const issue = r.agrees === false || r.confidence < 0.6;
                 return (
-                  <div key={r.id} className={`rounded border p-3 text-sm ${r.agrees === false ? 'border-red-300 bg-red-50' : issue ? 'border-amber-300 bg-amber-50' : ''}`}>
+                  <div key={r.id} className={`rounded border p-3 text-sm ${r.agrees === false ? 'border-destructive/40 bg-destructive/10' : issue ? 'border-warning/40 bg-warning/10' : ''}`}>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">Q{r.question_number}</span>
                       <span>Key: <strong>{r.key ?? '—'}</strong></span>
                       <span>AI: <strong>{r.ai_answer ?? '—'}</strong></span>
                       <Badge variant="outline">{Math.round(r.confidence * 100)}% sure</Badge>
-                      {r.agrees === true && <Badge className="bg-green-600">Agrees</Badge>}
+                      {r.agrees === true && <Badge className="bg-success">Agrees</Badge>}
                       {r.agrees === false && <Badge variant="destructive">Disagrees</Badge>}
                       {r.has_diagram && <Badge variant="outline">Has diagram (AI can't see it)</Badge>}
                       {r.agrees === false && r.ai_answer && (

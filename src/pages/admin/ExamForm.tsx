@@ -3,13 +3,12 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ArrowLeft, Save, Loader2, Plus, X } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
-import { Badge } from '@/components/ui/badge';
 import {
   Form,
   FormControl,
@@ -387,9 +386,6 @@ const ExamForm = () => {
       approval_required: data.approval_required,
       notify_on_approval: data.notify_on_approval,
     };
-
-    console.log('[ExamForm] Submitting examData:', examData);
-    console.log('[ExamForm] Type:', examData.registration_type, 'Amount:', examData.registration_amount);
     let error;
     let examId = id;
 
@@ -398,7 +394,6 @@ const ExamForm = () => {
         .from('exams')
         .update(examData)
         .eq('id', id);
-      console.log('[ExamForm] Update result:', result);
       error = result.error;
     } else {
       const result = await supabase
@@ -451,7 +446,7 @@ const ExamForm = () => {
 
   if (isFetching) {
     return (
-      <AdminLayout title={isEditing ? 'Edit Exam' : 'Create New Exam'}>
+      <AdminLayout title={isEditing ? 'Edit exam' : 'New exam'}>
         <div className="flex items-center justify-center h-64">
           <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
         </div>
@@ -461,26 +456,15 @@ const ExamForm = () => {
 
   return (
     <AdminLayout 
-      title={isEditing ? 'Edit Examination' : 'Create New Examination'} 
-      description={isEditing ? 'Update examination details' : 'Set up a new examination'}
+      title={isEditing ? 'Edit exam' : 'New exam'}
     >
       <div className="max-w-4xl">
-        <Button
-          variant="ghost"
-          onClick={() => navigate('/admin/exams')}
-          className="mb-6"
-        >
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Exams
-        </Button>
-
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
             {/* Basic Information */}
             <Card>
               <CardHeader>
-                <CardTitle>Basic Information</CardTitle>
-                <CardDescription>Enter the basic details of the examination</CardDescription>
+                <CardTitle>Exam</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -551,246 +535,10 @@ const ExamForm = () => {
               </CardContent>
             </Card>
 
-            {/* Subjects */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Subjects</CardTitle>
-                <CardDescription>Select subjects included in this examination</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {subjects.length === 0 ? (
-                  <div className="text-center py-6">
-                    <p className="text-muted-foreground mb-4">No subjects available</p>
-                    <Button type="button" onClick={() => setShowAddSubjectDialog(true)}>
-                      <Plus className="w-4 h-4 mr-2" />
-                      Add First Subject
-                    </Button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-                      {subjects.map((subject) => (
-                        <label
-                          key={subject.id}
-                          htmlFor={`subject-${subject.id}`}
-                          className={`flex items-center gap-2 p-3 border rounded-lg cursor-pointer transition-colors ${
-                            selectedSubjects.includes(subject.id) 
-                              ? 'border-primary bg-primary/5' 
-                              : 'hover:border-muted-foreground/50'
-                          }`}
-                        >
-                          <Checkbox 
-                            id={`subject-${subject.id}`}
-                            checked={selectedSubjects.includes(subject.id)} 
-                            onCheckedChange={() => toggleSubject(subject.id)}
-                          />
-                          <div className="flex-1 min-w-0">
-                            <p className="font-medium truncate">{subject.name}</p>
-                            {subject.code && (
-                              <p className="text-xs text-muted-foreground">{subject.code}</p>
-                            )}
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                    
-                    {selectedSubjects.length > 0 && subjects.length > 0 && (
-                      <div className="pt-2">
-                        <p className="text-sm text-muted-foreground mb-2">Selected subjects:</p>
-                        <div className="flex flex-wrap gap-2">
-                          {selectedSubjects
-                            .map(id => subjects.find(s => s.id === id))
-                            .filter((subject): subject is Subject => subject !== undefined)
-                            .map(subject => (
-                              <Badge key={subject.id} variant="secondary" className="gap-1">
-                                {subject.name}
-                                <X 
-                                  className="w-3 h-3 cursor-pointer" 
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleSubject(subject.id);
-                                  }} 
-                                />
-                              </Badge>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-                
-                <Button 
-                  type="button" 
-                  variant="outline" 
-                  onClick={() => setShowAddSubjectDialog(true)}
-                  className="w-full"
-                >
-                  <Plus className="w-4 h-4 mr-2" />
-                  Add New Subject
-                </Button>
-              </CardContent>
-            </Card>
-
-            {/* Registration Settings */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Registration Settings</CardTitle>
-                <CardDescription>Configure registration type, fees, and requirements</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <FormField
-                    control={form.control}
-                    name="registration_type"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>Registration Type</FormLabel>
-                        <Select onValueChange={field.onChange} value={field.value}>
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select type" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value="free">Free</SelectItem>
-                            <SelectItem value="paid">Paid</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          Choose whether registration is free or paid
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  {form.watch('registration_type') === 'paid' && (
-                    <FormField
-                      control={form.control}
-                      name="registration_amount"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Registration Amount (₹)</FormLabel>
-                          <FormControl>
-                            <Input type="number" min={1} placeholder="Enter amount" {...field} />
-                          </FormControl>
-                          <FormDescription>
-                            Amount to be paid for registration
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  )}
-                </div>
-                {form.watch('registration_type') === 'paid' && (
-                  <AppStudentFee
-                    amount={Number(form.watch('registration_amount')) || 0}
-                    fee={Number(form.watch('app_student_fee')) || 0}
-                    onChange={(fee) => form.setValue('app_student_fee', fee)}
-                  />
-                )}
-                {fromApp && hasAppFees && (
-                  <FormField
-                    control={form.control}
-                    name="public_registration"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
-                        <div className="space-y-0.5">
-                          <FormLabel className="text-base">Also open to everyone on this website</FormLabel>
-                          <FormDescription>
-                            Off: only the students chosen in the RKB app can write it, and it is not listed here. On: anyone can also register
-                            here during the registration dates, while the status is Registration Open.
-                          </FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={(on) => {
-                              field.onChange(on);
-                              // An exam already open to app students starts or stops taking registrations here.
-                              if (on && form.getValues('status') === 'registration_closed') form.setValue('status', 'registration_open');
-                              if (!on && form.getValues('status') === 'registration_open') form.setValue('status', 'registration_closed');
-                            }}
-                          />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-                )}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <FormField
-                    control={form.control}
-                    name="photo_required"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
-                        <div className="space-y-0.5">
-                          <FormLabel className="text-base">Student Photo</FormLabel>
-                          <FormDescription>Require photo upload</FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch checked={field.value} onCheckedChange={field.onChange} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="signature_required"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
-                        <div className="space-y-0.5">
-                          <FormLabel className="text-base">Signature Photo</FormLabel>
-                          <FormDescription>Require signature upload</FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch checked={field.value} onCheckedChange={field.onChange} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="approval_required"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
-                        <div className="space-y-0.5">
-                          <FormLabel className="text-base">Approval Required</FormLabel>
-                          <FormDescription>Admin approval needed</FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch checked={field.value} onCheckedChange={field.onChange} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="notify_on_approval"
-                    render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
-                        <div className="space-y-0.5">
-                          <FormLabel className="text-base">Notify on Approval</FormLabel>
-                          <FormDescription>Send email to student</FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch checked={field.value} onCheckedChange={field.onChange} />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-                </div>
-              </CardContent>
-            </Card>
-
             {/* Schedule */}
             <Card>
               <CardHeader>
                 <CardTitle>Schedule</CardTitle>
-                <CardDescription>Set the examination date, time, and duration</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -800,7 +548,7 @@ const ExamForm = () => {
                     render={({ field }) => {
                       const value = field.value ? new Date(field.value) : undefined;
                       return (
-                        <FormItem className="flex flex-col">
+                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
                           <FormLabel>Exam Date</FormLabel>
                           <Popover>
                             <PopoverTrigger asChild>
@@ -871,7 +619,7 @@ const ExamForm = () => {
                     render={({ field }) => {
                       const value = field.value ? new Date(field.value) : undefined;
                       return (
-                        <FormItem className="flex flex-col">
+                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
                           <FormLabel>Registration Opens</FormLabel>
                           <Popover>
                             <PopoverTrigger asChild>
@@ -911,7 +659,7 @@ const ExamForm = () => {
                     render={({ field }) => {
                       const value = field.value ? new Date(field.value) : undefined;
                       return (
-                        <FormItem className="flex flex-col">
+                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
                           <FormLabel>Registration Closes</FormLabel>
                           <Popover>
                             <PopoverTrigger asChild>
@@ -951,8 +699,7 @@ const ExamForm = () => {
             {/* Marking Scheme */}
             <Card>
               <CardHeader>
-                <CardTitle>Marking Scheme</CardTitle>
-                <CardDescription>Configure marks and grading options</CardDescription>
+                <CardTitle>Marks</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <FormField
@@ -1032,9 +779,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="negative_marking"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Negative Marking</FormLabel>
+                          <FormLabel>Negative Marking</FormLabel>
                           <FormDescription>
                             Deduct marks for wrong answers
                           </FormDescription>
@@ -1074,32 +821,222 @@ const ExamForm = () => {
               </CardContent>
             </Card>
 
+            {/* Subjects */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Subjects</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {subjects.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No subjects yet. Add the first one.</p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+                      {subjects.map((subject) => (
+                        <label
+                          key={subject.id}
+                          htmlFor={`subject-${subject.id}`}
+                          className={`flex items-center gap-2 p-3 border rounded-lg cursor-pointer transition-colors ${
+                            selectedSubjects.includes(subject.id) 
+                              ? 'border-primary bg-primary/5' 
+                              : 'hover:border-muted-foreground/50'
+                          }`}
+                        >
+                          <Checkbox 
+                            id={`subject-${subject.id}`}
+                            checked={selectedSubjects.includes(subject.id)} 
+                            onCheckedChange={() => toggleSubject(subject.id)}
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="font-medium truncate">{subject.name}</p>
+                            {subject.code && (
+                              <p className="text-xs text-muted-foreground">{subject.code}</p>
+                            )}
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                )}
+                
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  onClick={() => setShowAddSubjectDialog(true)}
+                >
+                  Add subject
+                </Button>
+              </CardContent>
+            </Card>
+
+            {/* Registration Settings */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Registration</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={form.control}
+                    name="registration_type"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Fee</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value}>
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select type" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="free">Free</SelectItem>
+                            <SelectItem value="paid">Paid</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  {form.watch('registration_type') === 'paid' && (
+                    <FormField
+                      control={form.control}
+                      name="registration_amount"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Amount (₹)</FormLabel>
+                          <FormControl>
+                            <Input type="number" min={1} placeholder="Enter amount" {...field} />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
+                </div>
+                {form.watch('registration_type') === 'paid' && (
+                  <AppStudentFee
+                    amount={Number(form.watch('registration_amount')) || 0}
+                    fee={Number(form.watch('app_student_fee')) || 0}
+                    onChange={(fee) => form.setValue('app_student_fee', fee)}
+                  />
+                )}
+                {fromApp && hasAppFees && (
+                  <FormField
+                    control={form.control}
+                    name="public_registration"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>Also open to everyone on this website</FormLabel>
+                          <FormDescription>
+                            Off: only the students chosen in the RKB app can write it, and it is not listed here. On: anyone can also register
+                            here during the registration dates, while the status is Registration Open.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={(on) => {
+                              field.onChange(on);
+                              // An exam already open to app students starts or stops taking registrations here.
+                              if (on && form.getValues('status') === 'registration_closed') form.setValue('status', 'registration_open');
+                              if (!on && form.getValues('status') === 'registration_open') form.setValue('status', 'registration_closed');
+                            }}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
+                <div className="space-y-4">
+                  <FormField
+                    control={form.control}
+                    name="photo_required"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>Ask for a photo</FormLabel>
+                          <FormDescription>Shown on the hall ticket and scorecard.</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="signature_required"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>Ask for a signature</FormLabel>
+                          <FormDescription>Shown on the hall ticket.</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="approval_required"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>I approve each registration myself</FormLabel>
+                          <FormDescription>Off: students are approved by themselves, after paying if there is a fee.</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="notify_on_approval"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>Email on approval</FormLabel>
+                          <FormDescription>Sends the login details to the student when approved.</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                </div>
+              </CardContent>
+            </Card>
+
             {/* Proctoring Settings */}
             <Card>
               <CardHeader>
-                <CardTitle>Proctoring & Violation Settings</CardTitle>
-                <CardDescription>Configure exam monitoring, tab-switch detection, and violation handling</CardDescription>
+                <CardTitle>During the exam</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 {/* General Violation Settings - Always visible */}
                 <div className="space-y-4 pb-4 border-b">
-                  <h4 className="font-medium">Violation Detection</h4>
-                  <p className="text-sm text-muted-foreground">
-                    These settings control how tab switches, fullscreen exits, and window focus loss are handled during exams.
-                  </p>
-                  
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-4">
                     <FormField
                       control={form.control}
                       name="max_violations"
                       render={({ field }) => (
                         <FormItem>
-                          <FormLabel>Maximum Violations Allowed</FormLabel>
+                          <FormLabel>Warnings allowed</FormLabel>
                           <FormControl>
-                            <Input type="number" min={1} max={10} {...field} />
+                            <Input type="number" min={1} max={10} className="w-28" {...field} />
                           </FormControl>
                           <FormDescription>
-                            Number of tab switches / violations before action
+                            Switching tabs, leaving full screen and camera or voice alerts each give one warning.
                           </FormDescription>
                           <FormMessage />
                         </FormItem>
@@ -1110,11 +1047,11 @@ const ExamForm = () => {
                       control={form.control}
                       name="auto_submit_on_violations"
                       render={({ field }) => (
-                        <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                           <div className="space-y-0.5">
-                            <FormLabel className="text-base">Auto-Submit on Max Violations</FormLabel>
+                            <FormLabel>Submit the exam after the last warning</FormLabel>
                             <FormDescription>
-                              Automatically submit exam after max violations reached
+                              Off: the exam is blocked, and you can unblock it from Students writing.
                             </FormDescription>
                           </div>
                           <FormControl>
@@ -1131,15 +1068,13 @@ const ExamForm = () => {
 
                 {/* Camera Proctoring - Optional */}
                 <div className="space-y-4 pt-2">
-                  <h4 className="font-medium">Camera Proctoring (Optional)</h4>
-                  
                   <FormField
                     control={form.control}
                     name="proctoring_enabled"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Enable Camera Proctoring</FormLabel>
+                          <FormLabel>Camera</FormLabel>
                           <FormDescription>
                             Monitor students via webcam and detect head movement during exam
                           </FormDescription>
@@ -1158,9 +1093,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="voice_monitoring_enabled"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Voice Monitoring</FormLabel>
+                          <FormLabel>Microphone</FormLabel>
                           <FormDescription>
                             Detect voice/sound during exam
                           </FormDescription>
@@ -1179,9 +1114,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="screen_recording_enabled"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Screen Capture</FormLabel>
+                          <FormLabel>Screen sharing</FormLabel>
                           <FormDescription>
                             Capture periodic screenshots
                           </FormDescription>
@@ -1201,7 +1136,7 @@ const ExamForm = () => {
                     name="liberty_level"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Liberty Level</FormLabel>
+                        <FormLabel>How strict the camera is</FormLabel>
                         <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl>
                             <SelectTrigger>
@@ -1214,7 +1149,6 @@ const ExamForm = () => {
                             <SelectItem value="relaxed">Relaxed</SelectItem>
                           </SelectContent>
                         </Select>
-                        <FormDescription>Also sets automatic camera monitoring sensitivity</FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -1225,7 +1159,7 @@ const ExamForm = () => {
                     name="rank_tie_break"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Rank Tie-Break</FormLabel>
+                        <FormLabel>When marks are equal</FormLabel>
                         <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl>
                             <SelectTrigger>
@@ -1248,9 +1182,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="show_answers_after_results"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Show answers & solutions after results</FormLabel>
+                          <FormLabel>Show answers & solutions after results</FormLabel>
                           <FormDescription>Students see each question with their answer, the correct answer and the solution on their scorecard</FormDescription>
                         </div>
                         <FormControl>
@@ -1264,9 +1198,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="submit_only_at_end"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Submit only when the time is over</FormLabel>
+                          <FormLabel>Submit only when the time is over</FormLabel>
                           <FormDescription>Submit stays off until the student's time ends, and then the exam is submitted by itself. Off: students can submit any time.</FormDescription>
                         </div>
                         <FormControl>
@@ -1280,9 +1214,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="calculator_enabled"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">On-screen calculator</FormLabel>
+                          <FormLabel>On-screen calculator</FormLabel>
                           <FormDescription>Scientific calculator available during the exam</FormDescription>
                         </div>
                         <FormControl>
@@ -1296,9 +1230,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="shuffle_questions"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Shuffle question order</FormLabel>
+                          <FormLabel>Shuffle question order</FormLabel>
                           <FormDescription>Each student gets a different order within each section</FormDescription>
                         </div>
                         <FormControl>
@@ -1312,9 +1246,9 @@ const ExamForm = () => {
                     control={form.control}
                     name="shuffle_options"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Shuffle option order</FormLabel>
+                          <FormLabel>Shuffle option order</FormLabel>
                           <FormDescription>Each student sees MCQ options A–D in a different order (scoring is unaffected)</FormDescription>
                         </div>
                         <FormControl>
@@ -1328,10 +1262,10 @@ const ExamForm = () => {
                     control={form.control}
                     name="reminders_enabled"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Send reminder emails</FormLabel>
-                          <FormDescription>Email approved students the day before the exam (needs the daily schedule, see docs/REMINDERS.md)</FormDescription>
+                          <FormLabel>Send reminder emails</FormLabel>
+                          <FormDescription>Email approved students the day before the exam (works only when the daily reminder schedule is set up)</FormDescription>
                         </div>
                         <FormControl>
                           <Switch checked={!!field.value} onCheckedChange={field.onChange} />
@@ -1361,8 +1295,7 @@ const ExamForm = () => {
             {/* Eligibility */}
             <Card>
               <CardHeader>
-                <CardTitle>Eligibility Criteria</CardTitle>
-                <CardDescription>Set student eligibility requirements (optional)</CardDescription>
+                <CardTitle>Who it is for (optional)</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1414,11 +1347,10 @@ const ExamForm = () => {
             {/* Status */}
             <Card>
               <CardHeader>
-                <CardTitle>Status & Visibility</CardTitle>
-                <CardDescription>Control exam status and visibility</CardDescription>
+                <CardTitle>Status</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-4">
                   <FormField
                     control={form.control}
                     name="status"
@@ -1436,7 +1368,8 @@ const ExamForm = () => {
                             <SelectItem value="registration_open">Registration Open</SelectItem>
                             <SelectItem value="registration_closed">Registration Closed</SelectItem>
                             <SelectItem value="conducted">Conducted</SelectItem>
-                            <SelectItem value="results_published">Results Published</SelectItem>
+                            {/* Results are published from the Results page, which also calculates ranks and sends the emails. */}
+                            {field.value === 'results_published' && <SelectItem value="results_published">Results Published</SelectItem>}
                           </SelectContent>
                         </Select>
                         <FormMessage />
@@ -1448,11 +1381,11 @@ const ExamForm = () => {
                     control={form.control}
                     name="is_active"
                     render={({ field }) => (
-                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
                         <div className="space-y-0.5">
-                          <FormLabel className="text-base">Active</FormLabel>
+                          <FormLabel>Show to students</FormLabel>
                           <FormDescription>
-                            Make this exam visible to students
+                            Off: students do not see this exam.
                           </FormDescription>
                         </div>
                         <FormControl>
@@ -1479,8 +1412,7 @@ const ExamForm = () => {
               </Button>
               <Button type="submit" disabled={isLoading}>
                 {isLoading && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                <Save className="w-4 h-4 mr-2" />
-                {isEditing ? 'Update Exam' : 'Create Exam'}
+                {isEditing ? 'Save' : 'Create exam'}
               </Button>
             </div>
           </form>
@@ -1490,9 +1422,9 @@ const ExamForm = () => {
         <Dialog open={showAddSubjectDialog} onOpenChange={setShowAddSubjectDialog}>
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>Add New Subject</DialogTitle>
+              <DialogTitle>Add subject</DialogTitle>
               <DialogDescription>
-                Create a new subject that can be used across exams
+                You can use it in every exam.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">

@@ -1,295 +1,118 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { 
-  BookOpen, Users, FileText, CheckCircle, Clock, 
-  PlusCircle, ArrowRight, BarChart3, Shield 
-} from 'lucide-react';
+import { ChevronRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { useAuth } from '@/contexts/AuthContext';
-import { supabase } from '@/integrations/supabase/client';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { Loading } from '@/components/Loading';
+import { supabase } from '@/integrations/supabase/client';
+import { clock, examEnd, examStart, shortDate } from '@/lib/dates';
 
-interface DashboardStats {
-  totalExams: number;
-  activeExams: number;
-  totalRegistrations: number;
-  pendingApprovals: number;
-  approvedRegistrations: number;
-  totalStudents: number;
+interface Exam {
+  id: string;
+  exam_name: string;
+  exam_date: string;
+  exam_time: string;
+  duration_minutes: number;
+  status: string;
+  is_active: boolean | null;
+  results_published: boolean | null;
 }
+interface Data { exams: Exam[]; toApprove: number; unpaid: number; approved: number; students: number; perExam: Record<string, number> }
+
+const count = async (build: (q: any) => any) => (await build(supabase.from('registrations').select('id', { count: 'exact', head: true }))).count ?? 0;
 
 const AdminDashboard = () => {
-  const { user, signOut } = useAuth();
-  const [stats, setStats] = useState<DashboardStats>({
-    totalExams: 0,
-    activeExams: 0,
-    totalRegistrations: 0,
-    pendingApprovals: 0,
-    approvedRegistrations: 0,
-    totalStudents: 0,
-  });
-  const [isLoading, setIsLoading] = useState(true);
+  const [data, setData] = useState<Data | null>(null);
+  const [now] = useState(() => new Date());
 
   useEffect(() => {
-    const fetchStats = async () => {
-      // Fetch stats from both projects
-      const fetchFromClient = async (client: any) => {
-        const [
-          { count: totalExams },
-          { count: activeExams },
-          { count: totalRegs },
-          { count: pendingAppr },
-          { count: approvedRegs },
-          { count: totalStuds }
-        ] = await Promise.all([
-          client.from('exams').select('*', { count: 'exact', head: true }),
-          client.from('exams').select('*', { count: 'exact', head: true }).eq('is_active', true),
-          client.from('registrations').select('*', { count: 'exact', head: true }),
-          client.from('registrations').select('*', { count: 'exact', head: true }).eq('approval_status', 'pending'),
-          client.from('registrations').select('*', { count: 'exact', head: true }).eq('approval_status', 'approved'),
-          client.from('user_roles').select('*', { count: 'exact', head: true }).eq('role', 'student'),
-        ]);
-
-        return {
-          totalExams: totalExams || 0,
-          activeExams: activeExams || 0,
-          totalRegistrations: totalRegs || 0,
-          pendingApprovals: pendingAppr || 0,
-          approvedRegistrations: approvedRegs || 0,
-          totalStudents: totalStuds || 0,
-        };
-      };
-
-      const statsData = await fetchFromClient(supabase);
-
-      setStats({
-        totalExams: statsData.totalExams,
-        activeExams: statsData.activeExams,
-        totalRegistrations: statsData.totalRegistrations,
-        pendingApprovals: statsData.pendingApprovals,
-        approvedRegistrations: statsData.approvedRegistrations,
-        totalStudents: statsData.totalStudents,
-      });
-
-      setIsLoading(false);
+    const load = async () => {
+      const [{ data: exams }, toApprove, unpaid, approved, { count: students }] = await Promise.all([
+        supabase.from('exams').select('id, exam_name, exam_date, exam_time, duration_minutes, status, is_active, results_published').order('exam_date', { ascending: false }),
+        count((q) => q.eq('approval_status', 'pending').not('payment_status', 'in', '("pending","failed")')),
+        count((q) => q.eq('approval_status', 'pending').in('payment_status', ['pending', 'failed'])),
+        count((q) => q.eq('approval_status', 'approved')),
+        supabase.from('user_roles').select('id', { count: 'exact', head: true }).eq('role', 'student'),
+      ]);
+      const list = (exams ?? []) as unknown as Exam[];
+      const next = list.filter((e) => examEnd(e) >= now).slice(-8);
+      const counts = await Promise.all(next.map((e) => count((q) => q.eq('exam_id', e.id))));
+      setData({ exams: list, toApprove, unpaid, approved, students: students ?? 0, perExam: Object.fromEntries(next.map((e, i) => [e.id, counts[i]])) });
     };
+    load();
+  }, [now]);
 
-    fetchStats();
-  }, []);
+  if (!data) return <AdminLayout title="Dashboard"><Loading /></AdminLayout>;
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
-    return (
-    <AdminLayout title="Admin Dashboard" description="Overview of your examination system">
-      <div className="space-y-8">
-        {/* Welcome Section */}
-        <div>
-          <h2 className="text-2xl md:text-3xl font-bold text-foreground mb-2">
-            Welcome, Administrator
-          </h2>
-          <p className="text-muted-foreground">
-            Manage examinations, review registrations, and monitor system statistics
-          </p>
-        </div>
+  const coming = data.exams.filter((e) => e.id in data.perExam).reverse();
+  const running = coming.filter((e) => examStart(e.exam_date, e.exam_time) <= now && e.status !== 'draft');
+  const monthAgo = now.getTime() - 30 * 86400000;
+  const unpublished = data.exams.filter((e) => !e.results_published && e.status !== 'draft' && examEnd(e) < now && examEnd(e).getTime() > monthAgo);
 
-        {/* Quick Actions */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <Button asChild className="h-auto py-4 justify-start px-6" variant="default">
-            <Link to="/admin/exams/new" className="flex items-center gap-3">
-              <PlusCircle className="w-5 h-5 shrink-0" />
-              <div className="text-left">
-                <p className="font-semibold">Create New Exam</p>
-                <p className="text-xs opacity-80">Add a new examination</p>
-              </div>
-            </Link>
-          </Button>
+  const todo = [
+    ...running.map((e) => ({ key: `run-${e.id}`, text: `${e.exam_name} is going on now`, action: 'Watch the exam', to: `/admin/exams/${e.id}/monitoring` })),
+    ...(data.toApprove ? [{ key: 'approve', text: `${data.toApprove} registration${data.toApprove > 1 ? 's' : ''} waiting for your approval`, action: 'Review', to: '/admin/registrations' }] : []),
+    ...unpublished.slice(0, 5).map((e) => ({ key: `res-${e.id}`, text: `Results of ${e.exam_name} are not published`, action: 'Open results', to: `/admin/results/${e.id}` })),
+  ];
 
-          <Button asChild className="h-auto py-4 justify-start px-6" variant="secondary">
-            <Link to="/admin/registrations" className="flex items-center gap-3">
-              <Users className="w-5 h-5 shrink-0" />
-              <div className="text-left">
-                <p className="font-semibold">Review Registrations</p>
-                <p className="text-xs opacity-80">{stats.pendingApprovals} pending approvals</p>
-              </div>
-            </Link>
-          </Button>
+  const totals: [string, number, string][] = [
+    ['Exams', data.exams.length, '/admin/exams'],
+    ['Approved registrations', data.approved, '/admin/registrations'],
+    ['Waiting for payment', data.unpaid, '/admin/registrations'],
+    ['Student accounts', data.students, '/admin/registrations'],
+  ];
 
-          <Button asChild className="h-auto py-4 justify-start px-6" variant="outline">
-            <Link to="/admin/exams" className="flex items-center gap-3">
-              <BookOpen className="w-5 h-5 shrink-0" />
-              <div className="text-left">
-                <p className="font-semibold">Manage Exams</p>
-                <p className="text-xs opacity-80">View all examinations</p>
-              </div>
-            </Link>
-          </Button>
-        </div>
+  return (
+    <AdminLayout title="Dashboard">
+      <div className="mx-auto max-w-6xl space-y-10">
+        <section aria-labelledby="todo">
+          <div className="mb-3 flex items-center justify-between gap-4">
+            <h2 id="todo" className="text-base font-semibold">To do</h2>
+            <Button asChild size="sm"><Link to="/admin/exams/new"><Plus className="mr-1.5 h-4 w-4" />New exam</Link></Button>
+          </div>
+          <ul className="divide-y rounded border bg-card">
+            {todo.length ? todo.map((t) => (
+              <li key={t.key}>
+                <Link to={t.to} className="flex items-center justify-between gap-4 px-4 py-3.5 text-sm hover:bg-muted">
+                  <span className="font-medium">{t.text}</span>
+                  <span className="flex shrink-0 items-center gap-1 text-muted-foreground">{t.action}<ChevronRight className="h-4 w-4" /></span>
+                </Link>
+              </li>
+            )) : <li className="px-4 py-4 text-sm text-muted-foreground">Nothing is waiting for you.</li>}
+          </ul>
+        </section>
 
-        {/* Statistics Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 gap-6">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Total Examinations
-              </CardTitle>
-              <BookOpen className="w-4 h-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold">{stats.totalExams}</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                {stats.activeExams} active exams
-              </p>
-            </CardContent>
-          </Card>
+        <section aria-labelledby="coming">
+          <h2 id="coming" className="mb-3 text-base font-semibold">Upcoming exams</h2>
+          <div className="rounded border bg-card">
+            {coming.length ? (
+              <Table>
+                <TableHeader><TableRow><TableHead>Exam</TableHead><TableHead>Date</TableHead><TableHead className="text-right">Registered</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {coming.map((e) => (
+                    <TableRow key={e.id}>
+                      <TableCell><Link to={`/admin/exams/${e.id}`} className="font-medium underline-offset-4 hover:underline">{e.exam_name}</Link>{e.status === 'draft' && <span className="ml-2 text-xs text-muted-foreground">Draft</span>}</TableCell>
+                      <TableCell className="whitespace-nowrap">{shortDate(e.exam_date)}, {clock(e.exam_time)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{data.perExam[e.id]}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : <p className="px-4 py-4 text-sm text-muted-foreground">No exams are planned. Create one with New exam.</p>}
+          </div>
+        </section>
 
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Total Registrations
-              </CardTitle>
-              <FileText className="w-4 h-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold">{stats.totalRegistrations}</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                Across all examinations
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Pending Approvals
-              </CardTitle>
-              <Clock className="w-4 h-4 text-yellow-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold text-yellow-600">{stats.pendingApprovals}</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                Require review
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Approved Registrations
-              </CardTitle>
-              <CheckCircle className="w-4 h-4 text-green-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold text-green-600">{stats.approvedRegistrations}</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                Ready for examination
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Registered Students
-              </CardTitle>
-              <Users className="w-4 h-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold">{stats.totalStudents}</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                Total student accounts
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                System Status
-              </CardTitle>
-              <BarChart3 className="w-4 h-4 text-green-500" />
-            </CardHeader>
-            <CardContent>
-              <div className="text-3xl font-bold text-green-600">Active</div>
-              <p className="text-xs text-muted-foreground mt-1">
-                All systems operational
-              </p>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Quick Links */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Quick Navigation</CardTitle>
-            <CardDescription>Access key management features</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Link
-                to="/admin/exams"
-                className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <BookOpen className="w-5 h-5 text-primary" />
-                  <div className="min-w-0">
-                    <p className="font-medium truncate">Examination Management</p>
-                    <p className="text-sm text-muted-foreground truncate">Create, edit, and manage exams</p>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
+        <section aria-label="Totals">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded border bg-border lg:grid-cols-4">
+            {totals.map(([label, value, to]) => (
+              <Link key={label} to={to} className="bg-card px-4 py-4 hover:bg-muted">
+                <dt className="text-sm text-muted-foreground">{label}</dt>
+                <dd className="mt-1 text-2xl font-semibold tabular-nums">{value.toLocaleString('en-IN')}</dd>
               </Link>
-
-              <Link
-                to="/admin/registrations"
-                className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <Users className="w-5 h-5 text-primary" />
-                  <div className="min-w-0">
-                    <p className="font-medium truncate">Registration Approvals</p>
-                    <p className="text-sm text-muted-foreground truncate">Review and approve applications</p>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
-              </Link>
-
-              <Link
-                to="/admin/questions"
-                className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <FileText className="w-5 h-5 text-primary" />
-                  <div className="min-w-0">
-                    <p className="font-medium truncate">Question Bank</p>
-                    <p className="text-sm text-muted-foreground truncate">Manage exam questions</p>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
-              </Link>
-
-              <Link
-                to="/admin/results"
-                className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 transition-colors"
-              >
-                <div className="flex items-center gap-3">
-                  <BarChart3 className="w-5 h-5 text-primary" />
-                  <div className="min-w-0">
-                    <p className="font-medium truncate">Results & Analytics</p>
-                    <p className="text-sm text-muted-foreground truncate">View performance reports</p>
-                  </div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-muted-foreground shrink-0" />
-              </Link>
-            </div>
-          </CardContent>
-        </Card>
+            ))}
+          </dl>
+        </section>
       </div>
     </AdminLayout>
   );

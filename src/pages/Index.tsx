@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, Clock, Users, FileText, ArrowRight, BookOpen, Award, CheckCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Loading } from '@/components/Loading';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { supabase } from '@/integrations/supabase/client';
+import { clock, dayAndMonth, duration, examEnd, examStart, shortDate } from '@/lib/dates';
+import { CENTRE } from '@/lib/centre';
 
 interface Exam {
   id: string;
@@ -16,327 +16,163 @@ interface Exam {
   eligibility_year: string | null;
   registration_start: string;
   registration_end: string;
+  registration_type: string | null;
+  registration_amount: number | null;
   exam_date: string;
   exam_time: string;
   duration_minutes: number;
   status: string;
   is_active: boolean;
+  results_published: boolean | null;
+  results_published_at: string | null;
+  app_test_id: string | null;
+  public_registration: boolean | null;
 }
 
-// Helper function to parse exam datetime
-const parseExamDateTime = (examDate: string, examTime: string): Date => {
-  const date = new Date(examDate);
-  const [hours, minutes, seconds] = examTime.split(':').map(Number);
-  date.setHours(hours, minutes, seconds || 0, 0);
-  return date;
-};
+/** Exams only for the RKB app are opened from the app, so they are not listed here. */
+const onWebsite = (e: Exam) => !e.app_test_id || !!e.public_registration;
+
+const canRegister = (e: Exam, now: Date) =>
+  e.is_active && e.status === 'registration_open' && new Date(e.registration_start) <= now && new Date(e.registration_end) >= now;
+
+const isRunning = (e: Exam, now: Date) =>
+  e.is_active && !['draft', 'results_published'].includes(e.status) && now >= examStart(e.exam_date, e.exam_time) && now <= examEnd(e);
+
+const isComing = (e: Exam, now: Date) =>
+  e.is_active && !['draft', 'results_published'].includes(e.status) && now < examStart(e.exam_date, e.exam_time);
+
+const fee = (e: Exam) => (e.registration_type === 'paid' && Number(e.registration_amount) > 0 ? `₹${Number(e.registration_amount).toLocaleString('en-IN')}` : 'Free');
+
+const steps = [
+  ['Register', 'Fill in your details and upload a photo if the exam asks for it.'],
+  ['Pay the fee', 'Free exams skip this. RKB students get their student price automatically.'],
+  ['Check your email', 'We send your login details and hall ticket once you are approved.'],
+  ['Write the exam', 'Open this page at the exam time on a laptop or desktop with a camera.'],
+];
+
+function ExamRow({ exam, now }: { exam: Exam; now: Date }) {
+  const { day, month } = dayAndMonth(exam.exam_date);
+  const running = isRunning(exam, now), open = canRegister(exam, now);
+  const eligible = [exam.eligibility_class, exam.eligibility_year].filter(Boolean).join(', ');
+  return (
+    <li className="grid grid-cols-[3.5rem_1fr] gap-x-4 gap-y-4 border-b px-4 py-5 last:border-b-0 sm:grid-cols-[4rem_1fr_auto] sm:items-center sm:px-6">
+      <div className="border-r pr-4 text-center leading-none">
+        <span className="block text-2xl font-semibold tabular-nums">{day}</span>
+        <span className="mt-1 block text-xs text-muted-foreground">{month}</span>
+      </div>
+      <div className="min-w-0">
+        <h3 className="font-semibold">{exam.exam_name}</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {clock(exam.exam_time)}, {duration(exam.duration_minutes)}{eligible && <> · {eligible}</>}
+        </p>
+        {exam.description && <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{exam.description}</p>}
+      </div>
+      <div className="col-span-2 flex items-center justify-between gap-6 sm:col-span-1 sm:justify-end">
+        {running ? (
+          <>
+            <span className="text-sm font-medium text-success">Going on now</span>
+            <Button asChild><Link to={`/exam/${exam.id}/login`}>Start exam</Link></Button>
+          </>
+        ) : (
+          <>
+            <div className="text-sm sm:text-right">
+              <span className="block font-semibold">{fee(exam)}</span>
+              <span className="block text-xs text-muted-foreground">{open ? `Register by ${shortDate(exam.registration_end)}` : new Date(exam.registration_start) > now ? `Opens on ${shortDate(exam.registration_start)}` : 'Registration closed'}</span>
+            </div>
+            {open
+              ? <Button asChild><Link to={`/exam/${exam.id}/register`}>Register</Link></Button>
+              : <Button asChild variant="outline"><Link to={`/exam/${exam.id}/hall-ticket`}>Hall ticket</Link></Button>}
+          </>
+        )}
+      </div>
+    </li>
+  );
+}
 
 const Index = () => {
-  const [registrationExams, setRegistrationExams] = useState<Exam[]>([]);
-  const [liveExams, setLiveExams] = useState<Exam[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [exams, setExams] = useState<Exam[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
-    const fetchExams = async () => {
-      const now = new Date();
-      // Use full ISO string for debugging, but compare using Date objects for timezone robustness
-      const nowIso = now.toISOString();
-      const today = nowIso.split('T')[0];
-      
-      // Broad debug fetch: Get everything from exams table to see what RLS allows us to see
-      const { data: allExams, error: debugError } = await supabase
-        .from('exams')
-        .select('*');
-
-      if (debugError) console.error('Error fetching exams:', debugError);
-
-      // Filter registration exams (only show during registration window)
-      const filteredRegExams = (allExams || []).filter(exam => {
-        const startDate = new Date(exam.registration_start);
-        const endDate = new Date(exam.registration_end);
-        
-        // Use the 'now' Date object we created at the start of fetchExams
-        const isWithinWindow = startDate <= now && endDate >= now;
-        
-        // Explicitly check is_active (handle potential null/undefined)
-        const isActive = exam.is_active === true;
-        
-        // Exams from the RKB app are opened from the app, unless the admin also opened them to this website.
-        const isOpenHere = !exam.app_test_id || (exam.public_registration && exam.status === 'registration_open');
-        return isWithinWindow && isActive && isOpenHere;
-      });
-      
-      setRegistrationExams(filteredRegExams);
-
-      // Fetch exams where exam date is today (for live exam filtering)
-      const { data: todayExams } = await supabase
-        .from('exams')
-        .select('*')
-        .eq('is_active', true)
-        .eq('exam_date', today)
-        .not('status', 'in', '("draft","results_published")')
-        .order('exam_time', { ascending: true });
-
-      // Filter live exams (only show during exam time window)
-      if (todayExams) {
-        const availableNow = todayExams.filter(exam => {
-          const examStart = parseExamDateTime(exam.exam_date, exam.exam_time);
-          const examEnd = new Date(examStart.getTime() + exam.duration_minutes * 60000);
-          return now >= examStart && now <= examEnd && (!exam.app_test_id || exam.public_registration);
-        });
-        setLiveExams(availableNow);
-      }
-      
-      setIsLoading(false);
+    const load = async () => {
+      const { data, error } = await supabase.from('exams').select('*');
+      if (error) console.error('Error fetching exams:', error);
+      setFailed(!!error);
+      if (data) setExams((data as unknown as Exam[]).filter(onWebsite));
+      else setExams((old) => old ?? []);
+      setNow(new Date());
     };
-
-    fetchExams();
-    
-    // Refresh every minute to update availability
-    const interval = setInterval(fetchExams, 60000);
-    return () => clearInterval(interval);
+    load();
+    const timer = setInterval(load, 60000); // an exam appears here by itself when it starts
+    return () => clearInterval(timer);
   }, []);
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
-  };
+  const byDate = (a: Exam, b: Exam) => examStart(a.exam_date, a.exam_time).getTime() - examStart(b.exam_date, b.exam_time).getTime();
+  const listed = (exams ?? []).filter((e) => isRunning(e, now) || canRegister(e, now) || isComing(e, now))
+    .sort((a, b) => Number(isRunning(b, now)) - Number(isRunning(a, now)) || byDate(a, b));
+  const results = (exams ?? []).filter((e) => e.results_published)
+    .sort((a, b) => String(b.results_published_at).localeCompare(String(a.results_published_at))).slice(0, 5);
 
   return (
     <PublicLayout>
-      {/* Hero Section */}
-      <section className="official-header py-16 md:py-24">
-        <div className="container mx-auto px-4 text-center">
-          <h1 className="text-3xl md:text-5xl font-bold text-primary-foreground mb-4">
-            RKB Examination Portal
-          </h1>
-          <p className="text-lg md:text-xl text-primary-foreground/90 max-w-2xl mx-auto mb-8">
-            Secure and transparent online examination system. 
-            Register for upcoming examinations and access your results online.
-          </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            <Button 
-              asChild 
-              size="lg" 
-              variant="outline" 
-              className="bg-transparent border-primary-foreground/30 text-primary-foreground hover:bg-primary-foreground/10"
-            >
-              <Link to="#exams">
-                View Examinations
-                <ArrowRight className="ml-2 w-4 h-4" />
-              </Link>
-            </Button>
-          </div>
-        </div>
-      </section>
+      <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
+        <h1 className="text-3xl font-semibold sm:text-4xl">Online exams</h1>
+        <p className="mt-3 max-w-xl text-muted-foreground">
+          Mock tests and entrance practice exams by {CENTRE.name}, Guntur. Register here, write from home, and see your marks and rank.
+        </p>
 
-      {/* Features Section */}
-      <section className="py-12 bg-secondary/30">
-        <div className="container mx-auto px-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <Card className="text-center border-0 shadow-sm">
-              <CardContent className="pt-6">
-                <div className="w-12 h-12 bg-primary/10 rounded-lg flex items-center justify-center mx-auto mb-4">
-                  <BookOpen className="w-6 h-6 text-primary" />
-                </div>
-                <h3 className="font-semibold text-lg mb-2">Online Registration</h3>
-                <p className="text-sm text-muted-foreground">
-                  Register for examinations from anywhere with our secure online portal
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="text-center border-0 shadow-sm">
-              <CardContent className="pt-6">
-                <div className="w-12 h-12 bg-success/10 rounded-lg flex items-center justify-center mx-auto mb-4">
-                  <CheckCircle className="w-6 h-6 text-success" />
-                </div>
-                <h3 className="font-semibold text-lg mb-2">Secure Examination</h3>
-                <p className="text-sm text-muted-foreground">
-                  Take examinations with password-protected access and time monitoring
-                </p>
-              </CardContent>
-            </Card>
-
-            <Card className="text-center border-0 shadow-sm">
-              <CardContent className="pt-6">
-                <div className="w-12 h-12 bg-info/10 rounded-lg flex items-center justify-center mx-auto mb-4">
-                  <Award className="w-6 h-6 text-info" />
-                </div>
-                <h3 className="font-semibold text-lg mb-2">Instant Results</h3>
-                <p className="text-sm text-muted-foreground">
-                  View your results and detailed scorecards immediately after submission
-                </p>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      </section>
-
-      {/* Examinations Section */}
-      <section id="exams" className="py-12">
-        <div className="container mx-auto px-4">
-          <div className="text-center mb-8">
-            <h2 className="text-2xl md:text-3xl font-bold text-foreground mb-2">
-              Upcoming Examinations
-            </h2>
-            <p className="text-muted-foreground">
-              Browse and register for available examinations
-            </p>
-          </div>
-
-          {isLoading ? (
-            <div className="text-center py-12">
-              <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="mt-4 text-muted-foreground">Loading examinations...</p>
-            </div>
-          ) : registrationExams.length === 0 ? (
-            <Card className="text-center py-12">
-              <CardContent>
-                <FileText className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">No Exams Available for Registration</h3>
-                <p className="text-muted-foreground">
-                  Check back later for upcoming examination announcements.
-                </p>
-              </CardContent>
-            </Card>
+        <section aria-label="Exams" className="mt-8 rounded border bg-card">
+          {!exams ? <Loading label="Loading exams" className="min-h-[12rem]" /> : listed.length ? (
+            <ul>{listed.map((exam) => <ExamRow key={exam.id} exam={exam} now={now} />)}</ul>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {registrationExams.map((exam) => (
-                <Card key={exam.id} className="card-highlight hover:shadow-md transition-shadow">
-                  <CardHeader>
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <CardTitle className="text-lg">{exam.exam_name}</CardTitle>
-                        <CardDescription className="mt-1">
-                          Code: {exam.exam_code}
-                        </CardDescription>
-                      </div>
-                      <Badge className="status-badge status-active">Registration Open</Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <p className="text-sm text-muted-foreground line-clamp-2">
-                      {exam.description || 'No description available'}
-                    </p>
-
-                    <div className="space-y-2 text-sm">
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Calendar className="w-4 h-4" />
-                        <span>Exam Date: {formatDate(exam.exam_date)}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Clock className="w-4 h-4" />
-                        <span>Duration: {exam.duration_minutes} minutes</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Users className="w-4 h-4" />
-                        <span>
-                          Eligibility: {exam.eligibility_class || 'All'} 
-                          {exam.eligibility_year && ` (${exam.eligibility_year})`}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="pt-2">
-                      <p className="text-xs text-muted-foreground mb-3">
-                        Registration ends: {formatDate(exam.registration_end)}
-                      </p>
-                      <Button asChild className="w-full">
-                        <Link to={`/exam/${exam.id}/register`}>
-                          Register Now
-                          <ArrowRight className="ml-2 w-4 h-4" />
-                        </Link>
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
+            <div className="px-6 py-12">
+              <p className="font-semibold">{failed ? 'The exams could not be loaded' : 'No exams are open right now'}</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {failed ? 'Check your internet connection and open this page again.' : `New exams are listed here as soon as registration opens. For details call ${CENTRE.phone}.`}
+              </p>
             </div>
           )}
-        </div>
-      </section>
-
-      {/* Live Examinations Section */}
-      {liveExams.length > 0 && (
-        <section className="py-12 bg-secondary/30">
-          <div className="container mx-auto px-4">
-            <div className="text-center mb-8">
-              <h2 className="text-2xl md:text-3xl font-bold text-foreground mb-2">
-                Start Your Examination
-              </h2>
-              <p className="text-muted-foreground">
-                Exams currently available for taking
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {liveExams.map((exam) => (
-                <Card key={exam.id} className="card-highlight hover:shadow-md transition-shadow border-primary/20">
-                  <CardHeader>
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <CardTitle className="text-lg">{exam.exam_name}</CardTitle>
-                        <CardDescription className="mt-1">
-                          Code: {exam.exam_code}
-                        </CardDescription>
-                      </div>
-                      <Badge className="status-badge status-active">Live Now</Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <p className="text-sm text-muted-foreground line-clamp-2">
-                      {exam.description || 'No description available'}
-                    </p>
-
-                    <div className="space-y-2 text-sm">
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Calendar className="w-4 h-4" />
-                        <span>Date: {formatDate(exam.exam_date)}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Clock className="w-4 h-4" />
-                        <span>Time: {exam.exam_time} | Duration: {exam.duration_minutes} min</span>
-                      </div>
-                    </div>
-
-                    <div className="pt-2">
-                      <Button asChild className="w-full" variant="default">
-                        <Link to={`/exam/${exam.id}/login`}>
-                          Start Exam
-                          <ArrowRight className="ml-2 w-4 h-4" />
-                        </Link>
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </div>
         </section>
-      )}
 
-      {/* Notice Section */}
-      <section className="py-8 bg-warning/10 border-y border-warning/20">
-        <div className="container mx-auto px-4">
-          <div className="flex items-start gap-4">
-            <div className="flex-shrink-0 w-10 h-10 bg-warning/20 rounded-lg flex items-center justify-center">
-              <FileText className="w-5 h-5 text-warning" />
-            </div>
-            <div>
-              <h3 className="font-semibold text-foreground mb-1">Important Notice</h3>
-              <p className="text-sm text-muted-foreground">
-                Students are advised to complete their profile with accurate information before 
-                registering for any examination. Incomplete profiles may result in rejection of 
-                applications. Keep your login credentials secure and do not share with anyone.
-              </p>
-            </div>
-          </div>
+        <div className="mt-14 grid gap-12 lg:grid-cols-[3fr_2fr]">
+          <section aria-labelledby="how">
+            <h2 id="how" className="text-xl font-semibold">How to take part</h2>
+            <ol className="mt-5 space-y-5">
+              {steps.map(([title, text], i) => (
+                <li key={title} className="grid grid-cols-[2rem_1fr]">
+                  <span className="font-semibold text-gold-dark">{i + 1}</span>
+                  <div>
+                    <h3 className="font-medium">{title}</h3>
+                    <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
+
+          <section aria-labelledby="results">
+            <h2 id="results" className="text-xl font-semibold">Results</h2>
+            {results.length ? (
+              <>
+                <ul className="mt-4 divide-y border-y">
+                  {results.map((exam) => (
+                    <li key={exam.id}>
+                      <Link to={`/results/${exam.id}/login`} className="flex items-baseline justify-between gap-4 py-3 text-sm hover:underline">
+                        <span className="font-medium">{exam.exam_name}</span>
+                        <span className="shrink-0 text-muted-foreground">{shortDate(exam.exam_date)}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+                <Link to="/results" className="mt-3 inline-block text-sm font-medium underline underline-offset-4">All results</Link>
+              </>
+            ) : (
+              <p className="mt-4 text-sm text-muted-foreground">Results are listed here after each exam is published.</p>
+            )}
+          </section>
         </div>
-      </section>
+      </div>
     </PublicLayout>
   );
 };

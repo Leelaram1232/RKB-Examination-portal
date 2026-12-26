@@ -1,13 +1,11 @@
 import { useState, useEffect, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle, Printer, RefreshCw, Trophy, Loader2, Eye, Download, FileDown, Trash2, Users, Mail } from 'lucide-react';
+import { RefreshCw, Loader2, Eye, FileDown, Mail } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
@@ -29,11 +27,12 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { rankListPdf, scorecardPdf } from '@/lib/resultPdfs';
 import { downloadCsv } from '@/lib/csv';
 import { generateCertificates } from '@/lib/certificates';
-import { BarChart3, Award, Sheet } from 'lucide-react';
+import { allRows, rowsFor } from '@/lib/rows';
+import { Figures } from '@/components/admin/Figures';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 
 interface SectionScore {
   correct: number;
@@ -130,13 +129,11 @@ export default function ExamResults() {
         setExamInfo(exam);
 
         // Fetch results
-        const { data: resultsData, error: resultsError } = await supabase
+        const { data: resultsData, error: resultsError } = await allRows(() => supabase
           .from('results')
           .select('*')
           .eq('exam_id', examId)
-          .order('rank', { ascending: true, nullsFirst: false });
-
-        console.log('Results data:', resultsData, 'Error:', resultsError);
+          .order('rank', { ascending: true, nullsFirst: false }).order('id'));
 
         if (resultsError) {
           console.error('Error fetching results:', resultsError);
@@ -146,7 +143,6 @@ export default function ExamResults() {
         }
 
         if (!resultsData || resultsData.length === 0) {
-          console.log('No results found for exam');
           setResults([]);
           setIsLoading(false);
           return;
@@ -156,21 +152,10 @@ export default function ExamResults() {
         const studentIds = [...new Set(resultsData.map(r => r.student_id))];
         
         // Fetch profiles for all students
-        const { data: profilesData, error: profilesError } = await supabase
-          .from('profiles')
-          .select('id, full_name, email')
-          .in('id', studentIds);
-
-        console.log('Profiles data:', profilesData, 'Error:', profilesError);
-
-        // Fetch registrations for all students (include photo_url and signature_url)
-        const { data: registrationsData, error: registrationsError } = await supabase
-          .from('registrations')
-          .select('student_id, registration_number, photo_url, signature_url')
-          .eq('exam_id', examId)
-          .in('student_id', studentIds);
-
-        console.log('Registrations data:', registrationsData, 'Error:', registrationsError);
+        const [{ data: profilesData }, { data: registrationsData }] = await Promise.all([
+          rowsFor('profiles', 'id, full_name, email', 'id', studentIds),
+          allRows(() => supabase.from('registrations').select('student_id, registration_number, photo_url, signature_url').eq('exam_id', examId).order('id')),
+        ]);
 
         // Create lookup maps
         const profilesMap = new Map(
@@ -252,14 +237,12 @@ export default function ExamResults() {
     if (examInfo?.app_test_id && !examInfo.public_registration) return;
 
     // Trigger email notifications in background
-    console.log('[Results] Triggering student email notifications...');
     invokeExternalFunction('send-result-emails', { exam_id: examId })
       .then(({ data, error }) => {
         if (error) {
           console.error('[Results] Failed to send emails:', error);
           toast.error('Results published, but failed to trigger email notifications.');
         } else {
-          console.log('[Results] Email notifications triggered:', data);
           toast.info('Email notifications are being sent to all registered students.');
         }
       })
@@ -294,7 +277,6 @@ export default function ExamResults() {
   };
 
   const handleRecalculate = async (sessionId: string) => {
-    console.warn(`[DEBUG] Recalculating session: ${sessionId}`);
     if (!sessionId) {
       toast.error('Session ID is missing for this result');
       return;
@@ -303,7 +285,6 @@ export default function ExamResults() {
     setIsRecalculating(sessionId);
     
     try {
-      console.warn(`[DEBUG] Invoking recalculate-result for ${sessionId}...`);
       const { data: result, error } = await invokeExternalFunction<any>('recalculate-result', { session_id: sessionId });
 
       if (error) {
@@ -461,470 +442,25 @@ export default function ExamResults() {
     }
   };
 
-  const generateStudentListPDF = async () => {
-    if (!examInfo || results.length === 0) return;
-
+  const downloadRankList = async () => {
+    if (!examInfo || !results.length) return;
     setIsGeneratingPDF(true);
-
     try {
-      const doc = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4'
-      });
-
-      const pageWidth = doc.internal.pageSize.getWidth();
-      const primaryColor: [number, number, number] = [25, 118, 210];
-      const darkText: [number, number, number] = [33, 33, 33];
-      const grayText: [number, number, number] = [117, 117, 117];
-
-      // Header
-      doc.setFillColor(...primaryColor);
-      doc.rect(0, 0, pageWidth, 25, 'F');
-      
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(14);
-      doc.setFont('helvetica', 'bold');
-      doc.text('STUDENT RESULTS LIST', pageWidth / 2, 12, { align: 'center' });
-      doc.setFontSize(10);
-      doc.text(`${examInfo.exam_name} (${examInfo.exam_code})`, pageWidth / 2, 19, { align: 'center' });
-
-      // Summary
-      doc.setTextColor(...darkText);
-      doc.setFontSize(9);
-      doc.text(`Total Students: ${results.length}  |  Passed: ${results.filter(r => r.is_pass).length}  |  Failed: ${results.filter(r => !r.is_pass).length}`, 10, 32);
-
-      // Table
-      const tableData = results.map((result, index) => [
-        result.rank || index + 1,
-        result.registration_number,
-        result.student_name.toUpperCase(),
-        result.email,
-        `${result.obtained_marks}/${examInfo.total_marks}`,
-        result.is_pass ? 'PASS' : 'FAIL'
-      ]);
-
-      autoTable(doc, {
-        startY: 38,
-        head: [['Rank', 'Reg. No.', 'Name', 'Email', 'Marks', 'Status']],
-        body: tableData,
-        theme: 'striped',
-        styles: { fontSize: 8, cellPadding: 2 },
-        headStyles: { fillColor: primaryColor, textColor: [255, 255, 255] },
-        columnStyles: {
-          0: { halign: 'center', cellWidth: 12 },
-          1: { cellWidth: 25 },
-          2: { cellWidth: 40 },
-          3: { cellWidth: 50 },
-          4: { halign: 'center', cellWidth: 20 },
-          5: { halign: 'center', cellWidth: 15 },
-        },
-      });
-
-      // Footer
-      const totalPages = doc.getNumberOfPages();
-      for (let i = 1; i <= totalPages; i++) {
-        doc.setPage(i);
-        doc.setFontSize(8);
-        doc.setTextColor(...grayText);
-        doc.text(`Page ${i} of ${totalPages}`, pageWidth - 10, doc.internal.pageSize.getHeight() - 5, { align: 'right' });
-        doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}`, 10, doc.internal.pageSize.getHeight() - 5);
-      }
-
-      doc.save(`${examInfo.exam_code}_Student_List_${new Date().toISOString().split('T')[0]}.pdf`);
-      toast.success('Student list PDF generated!');
+      (await rankListPdf(examInfo, results, sections)).save(`${examInfo.exam_code || 'exam'}-rank-list.pdf`);
     } catch (error) {
-      console.error('PDF generation error:', error);
-      toast.error('Failed to generate PDF');
+      console.error('Rank list error:', error);
+      toast.error('The rank list could not be made');
     } finally {
       setIsGeneratingPDF(false);
-    }
-  };
-
-  const generateProfessionalPDF = async () => {
-    if (!examInfo || results.length === 0) return;
-
-    setIsGeneratingPDF(true);
-
-    try {
-      const doc = new jsPDF({
-        orientation: 'landscape',
-        unit: 'mm',
-        format: 'a4'
-      });
-
-      const pageWidth = doc.internal.pageSize.getWidth();
-      const pageHeight = doc.internal.pageSize.getHeight();
-      
-      // Colors
-      const primaryColor: [number, number, number] = [25, 118, 210]; // Blue
-      const secondaryColor: [number, number, number] = [33, 150, 243];
-      const successColor: [number, number, number] = [76, 175, 80];
-      const dangerColor: [number, number, number] = [244, 67, 54];
-      const darkText: [number, number, number] = [33, 33, 33];
-      const grayText: [number, number, number] = [117, 117, 117];
-
-      // Header Background
-      doc.setFillColor(...primaryColor);
-      doc.rect(0, 0, pageWidth, 35, 'F');
-
-      // Header gradient effect
-      doc.setFillColor(...secondaryColor);
-      doc.rect(0, 30, pageWidth, 5, 'F');
-
-      // Logo placeholder / Organization Name
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      doc.text('RKB EDUCATION MANAGEMENT SYSTEM', 10, 10);
-
-      // Main Title
-      doc.setFontSize(20);
-      doc.setFont('helvetica', 'bold');
-      doc.text('EXAMINATION RESULT SCOREBOARD', pageWidth / 2, 18, { align: 'center' });
-
-      // Exam Details
-      doc.setFontSize(11);
-      doc.setFont('helvetica', 'normal');
-      doc.text(`${examInfo.exam_name} (${examInfo.exam_code})`, pageWidth / 2, 27, { align: 'center' });
-
-      // Date on right
-      doc.setFontSize(9);
-      doc.text(`Generated: ${new Date().toLocaleDateString('en-IN')}`, pageWidth - 10, 10, { align: 'right' });
-
-      // Exam Info Box
-      doc.setFillColor(248, 249, 250);
-      doc.roundedRect(10, 40, pageWidth - 20, 18, 2, 2, 'F');
-      
-      doc.setTextColor(...darkText);
-      doc.setFontSize(9);
-      doc.setFont('helvetica', 'bold');
-      
-      const infoY = 47;
-      const colWidth = (pageWidth - 20) / 6;
-      
-      const examDetails = [
-        { label: 'Exam Date', value: formatDate(examInfo.exam_date) },
-        { label: 'Duration', value: `${examInfo.duration_minutes} mins` },
-        { label: 'Total Marks', value: examInfo.total_marks.toString() },
-        { label: 'Passing Marks', value: examInfo.passing_marks?.toString() || 'N/A' },
-        { label: 'Total Candidates', value: results.length.toString() },
-        { label: 'Qualified', value: results.filter(r => r.is_pass).length.toString() },
-      ];
-
-      examDetails.forEach((detail, index) => {
-        const x = 15 + (index * colWidth);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(...grayText);
-        doc.text(detail.label, x, infoY);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(...darkText);
-        doc.text(detail.value, x, infoY + 6);
-      });
-
-      // Statistics Row
-      const statsY = 62;
-      doc.setFillColor(232, 245, 233);
-      doc.roundedRect(10, statsY, (pageWidth - 25) / 3, 12, 2, 2, 'F');
-      doc.setFillColor(255, 243, 224);
-      doc.roundedRect(10 + (pageWidth - 25) / 3 + 2.5, statsY, (pageWidth - 25) / 3, 12, 2, 2, 'F');
-      doc.setFillColor(227, 242, 253);
-      doc.roundedRect(10 + 2 * ((pageWidth - 25) / 3 + 2.5), statsY, (pageWidth - 25) / 3, 12, 2, 2, 'F');
-
-      const avgScore = results.length > 0 ? (results.reduce((sum, r) => sum + r.obtained_marks, 0) / results.length).toFixed(1) : '0';
-      const passPercent = results.length > 0 ? ((results.filter(r => r.is_pass).length / results.length) * 100).toFixed(1) : '0';
-      const topScore = results.length > 0 ? Math.max(...results.map(r => r.obtained_marks)) : 0;
-
-      const statBoxWidth = (pageWidth - 25) / 3;
-      
-      doc.setFontSize(10);
-      doc.setTextColor(...successColor);
-      doc.setFont('helvetica', 'bold');
-      doc.text(`Pass Rate: ${passPercent}%`, 10 + statBoxWidth / 2, statsY + 7, { align: 'center' });
-      
-      doc.setTextColor(255, 152, 0);
-      doc.text(`Average Score: ${avgScore}`, 10 + statBoxWidth + 2.5 + statBoxWidth / 2, statsY + 7, { align: 'center' });
-      
-      doc.setTextColor(...primaryColor);
-      doc.text(`Highest Score: ${topScore}`, 10 + 2 * (statBoxWidth + 2.5) + statBoxWidth / 2, statsY + 7, { align: 'center' });
-
-      // Prepare table data
-      const tableHeaders = ['Rank', 'Reg. No.', 'Candidate Name'];
-      sections.forEach(section => tableHeaders.push(section));
-      tableHeaders.push('Total', 'Correct', 'Wrong', 'Status');
-
-      const tableData = results.map((result, index) => {
-        const row: (string | number)[] = [
-          result.rank || index + 1,
-          result.registration_number,
-          result.student_name.toUpperCase(),
-        ];
-        
-        sections.forEach(section => {
-          row.push(result.section_wise_scores?.[section]?.marks.toFixed(1) || '-');
-        });
-        
-        row.push(`${result.obtained_marks}/${examInfo.total_marks}`);
-        row.push(result.correct_count);
-        row.push(result.wrong_count);
-        row.push(result.is_pass ? 'PASS' : 'FAIL');
-        
-        return row;
-      });
-
-      // Generate table
-      autoTable(doc, {
-        startY: 78,
-        head: [tableHeaders],
-        body: tableData,
-        theme: 'grid',
-        styles: {
-          fontSize: 8,
-          cellPadding: 2,
-          valign: 'middle',
-          halign: 'center',
-          lineColor: [189, 189, 189],
-          lineWidth: 0.1,
-        },
-        headStyles: {
-          fillColor: primaryColor,
-          textColor: [255, 255, 255],
-          fontStyle: 'bold',
-          fontSize: 8,
-        },
-        alternateRowStyles: {
-          fillColor: [250, 250, 250],
-        },
-        columnStyles: {
-          0: { halign: 'center', fontStyle: 'bold', cellWidth: 12 },
-          1: { halign: 'center', fontStyle: 'bold', cellWidth: 25 },
-          2: { halign: 'left', cellWidth: 45 },
-        },
-        didParseCell: function(data) {
-          // Style the status column
-          if (data.section === 'body' && data.column.index === tableHeaders.length - 1) {
-            const cellValue = data.cell.raw as string;
-            if (cellValue === 'PASS') {
-              data.cell.styles.textColor = successColor;
-              data.cell.styles.fontStyle = 'bold';
-            } else if (cellValue === 'FAIL') {
-              data.cell.styles.textColor = dangerColor;
-              data.cell.styles.fontStyle = 'bold';
-            }
-          }
-          // Style rank column for top 3
-          if (data.section === 'body' && data.column.index === 0) {
-            const rank = data.cell.raw as number;
-            if (rank === 1) {
-              data.cell.styles.fillColor = [255, 215, 0]; // Gold
-              data.cell.styles.textColor = [0, 0, 0];
-            } else if (rank === 2) {
-              data.cell.styles.fillColor = [192, 192, 192]; // Silver
-              data.cell.styles.textColor = [0, 0, 0];
-            } else if (rank === 3) {
-              data.cell.styles.fillColor = [205, 127, 50]; // Bronze
-              data.cell.styles.textColor = [255, 255, 255];
-            }
-          }
-        },
-        margin: { left: 10, right: 10 },
-      });
-
-      // Footer on each page
-      const totalPages = doc.getNumberOfPages();
-      for (let i = 1; i <= totalPages; i++) {
-        doc.setPage(i);
-        
-        // Footer line
-        doc.setDrawColor(...primaryColor);
-        doc.setLineWidth(0.5);
-        doc.line(10, pageHeight - 12, pageWidth - 10, pageHeight - 12);
-        
-        // Footer text
-        doc.setFontSize(8);
-        doc.setTextColor(...grayText);
-        doc.setFont('helvetica', 'normal');
-        doc.text('This is a computer-generated document. No signature required.', 10, pageHeight - 7);
-        doc.text(`Page ${i} of ${totalPages}`, pageWidth - 10, pageHeight - 7, { align: 'right' });
-        doc.text('© RKB Education Management System', pageWidth / 2, pageHeight - 7, { align: 'center' });
-      }
-
-      // Save the PDF
-      const fileName = `${examInfo.exam_code}_Results_${new Date().toISOString().split('T')[0]}.pdf`;
-      doc.save(fileName);
-      
-      toast.success('PDF generated successfully!');
-    } catch (error) {
-      console.error('PDF generation error:', error);
-      toast.error('Failed to generate PDF');
-    } finally {
-      setIsGeneratingPDF(false);
-    }
-  };
-
-  const generateIndividualScorecardPDF = async (result: StudentResult): Promise<string | null> => {
-    if (!examInfo) return null;
-
-    try {
-      const doc = new jsPDF({
-        orientation: 'portrait',
-        unit: 'mm',
-        format: 'a4'
-      });
-
-      const pageWidth = doc.internal.pageSize.getWidth();
-      const pageHeight = doc.internal.pageSize.getHeight();
-      
-      // Colors
-      const primaryColor: [number, number, number] = [25, 118, 210]; // Blue
-      const darkText: [number, number, number] = [33, 33, 33];
-      const grayText: [number, number, number] = [117, 117, 117];
-      const successColor: [number, number, number] = [76, 175, 80];
-      const dangerColor: [number, number, number] = [244, 67, 54];
-
-      // Header Background
-      doc.setFillColor(...primaryColor);
-      doc.rect(0, 0, pageWidth, 40, 'F');
-
-      // Logo placeholder / Organization Name
-      doc.setTextColor(255, 255, 255);
-      doc.setFontSize(10);
-      doc.text('RKB EDUCATION MANAGEMENT SYSTEM', 10, 10);
-
-      // Main Title
-      doc.setFontSize(22);
-      doc.setFont('helvetica', 'bold');
-      doc.text('OFFICIAL SCORECARD', pageWidth / 2, 22, { align: 'center' });
-
-      doc.setFontSize(12);
-      doc.setFont('helvetica', 'normal');
-      doc.text(`${examInfo.exam_name} (${examInfo.exam_code})`, pageWidth / 2, 32, { align: 'center' });
-
-      // Student Info Box
-      doc.setDrawColor(200, 200, 200);
-      doc.roundedRect(10, 45, pageWidth - 20, 45, 2, 2, 'S');
-      
-      doc.setTextColor(...darkText);
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'bold');
-      doc.text('CANDIDATE INFORMATION', 15, 52);
-      doc.line(15, 54, 60, 54);
-
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...grayText);
-      
-      const leftColX = 15;
-      const rightColX = pageWidth / 2;
-      let y = 62;
-
-      doc.text('Name:', leftColX, y);
-      doc.text('Reg. No:', rightColX, y);
-      
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(...darkText);
-      doc.text(result.student_name.toUpperCase(), leftColX + 30, y);
-      doc.text(result.registration_number, rightColX + 35, y);
-      
-      y += 10;
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...grayText);
-      doc.text('Email:', leftColX, y);
-      doc.text('Exam Date:', rightColX, y);
-      
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(...darkText);
-      doc.text(result.email, leftColX + 30, y);
-      doc.text(formatDate(examInfo.exam_date), rightColX + 35, y);
-
-      y += 10;
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(...grayText);
-      doc.text('Rank:', leftColX, y);
-      
-      doc.setFont('helvetica', 'bold');
-      doc.setTextColor(...primaryColor);
-      doc.setFontSize(14);
-      doc.text(result.rank ? `#${result.rank}` : 'N/A', leftColX + 30, y);
-
-      // Result Summary
-      doc.setFontSize(10);
-      doc.setTextColor(...darkText);
-      doc.text('PERFORMANCE SUMMARY', 15, 100);
-      doc.line(15, 102, 65, 102);
-
-      const summaryY = 110;
-      doc.setFillColor(245, 245, 245);
-      doc.roundedRect(10, summaryY, pageWidth - 20, 25, 2, 2, 'F');
-
-      const colW = (pageWidth - 20) / 4;
-      
-      const stats = [
-        { label: 'Obtained Marks', value: `${result.obtained_marks} / ${examInfo.total_marks}` },
-        { label: 'Correct', value: result.correct_count.toString() },
-        { label: 'Wrong', value: result.wrong_count.toString() },
-        { label: 'Status', value: result.is_pass ? 'QUALIFIED' : 'NOT QUALIFIED', color: result.is_pass ? successColor : dangerColor }
-      ];
-
-      stats.forEach((stat, i) => {
-        const x = 10 + (i * colW) + (colW / 2);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(...grayText);
-        doc.setFontSize(8);
-        doc.text(stat.label, x, summaryY + 8, { align: 'center' });
-        
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(...(stat.color || darkText));
-        doc.setFontSize(11);
-        doc.text(stat.value, x, summaryY + 18, { align: 'center' });
-      });
-
-      // Section Wise Table
-      if (result.section_wise_scores) {
-        const sectionData = Object.entries(result.section_wise_scores).map(([name, scores]) => [
-          name,
-          scores.total_marks,
-          scores.correct,
-          scores.wrong,
-          scores.marks.toFixed(1)
-        ]);
-
-        autoTable(doc, {
-          startY: 145,
-          head: [['Section Name', 'Max Marks', 'Correct', 'Wrong', 'Marks Obtained']],
-          body: sectionData,
-          theme: 'striped',
-          headStyles: { fillColor: primaryColor },
-          styles: { halign: 'center' },
-          columnStyles: { 0: { halign: 'left' } }
-        });
-      }
-
-      // Footer
-      doc.setFontSize(8);
-      doc.setTextColor(...grayText);
-      doc.text('This is a computer-generated document. Generated by RKB Examination Portal.', pageWidth / 2, pageHeight - 15, { align: 'center' });
-      doc.text(`Generated on: ${new Date().toLocaleString('en-IN')}`, pageWidth / 2, pageHeight - 10, { align: 'center' });
-
-      return doc.output('datauristring').split(',')[1];
-    } catch (error) {
-      console.error('Individual PDF generation error:', error);
-      return null;
     }
   };
 
   const handleSendIndividualEmail = async (result: StudentResult) => {
+    if (!examInfo) return;
     setIsSendingEmail(result.id);
     
     try {
-      // 1. Generate PDF base64
-      const pdfBase64 = await generateIndividualScorecardPDF(result);
-      
-      if (!pdfBase64) {
-        toast.error('Failed to generate scorecard PDF');
-        return;
-      }
-
-      // 2. Call Edge Function
+      const pdfBase64 = (await scorecardPdf(examInfo, result)).output('datauristring').split(',')[1];
       const { data, error } = await invokeExternalFunction('send-result-emails', {
         exam_id: examId,
         student_id: result.student_id,
@@ -947,7 +483,7 @@ export default function ExamResults() {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Exam Results" description="Loading...">
+      <AdminLayout title="Results">
         <div className="flex items-center justify-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
         </div>
@@ -966,199 +502,81 @@ export default function ExamResults() {
     : '0';
 
   return (
-    <AdminLayout title={examInfo.exam_name} description="View and manage student results">
-      {/* Back Button */}
-      <Button variant="ghost" onClick={() => navigate('/admin/results')} className="mb-6">
-        <ArrowLeft className="w-4 h-4 mr-2" />
-        Back to Results
-      </Button>
-
-      {/* Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-        <Card>
-          <CardContent className="pt-6">
-            <p className="text-2xl font-bold">{results.length}</p>
-            <p className="text-sm text-muted-foreground">Total Attempted</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-6">
-            <p className="text-2xl font-bold text-green-600">{passedCount}</p>
-            <p className="text-sm text-muted-foreground">Passed</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-6">
-            <p className="text-2xl font-bold text-red-600">{failedCount}</p>
-            <p className="text-sm text-muted-foreground">Failed</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="pt-6">
-            <p className="text-2xl font-bold">{avgScore}</p>
-            <p className="text-sm text-muted-foreground">Average Score</p>
-          </CardContent>
-        </Card>
-      </div>
+    <AdminLayout title={examInfo.exam_name} description={`${examInfo.exam_code}, ${formatDate(examInfo.exam_date)}`}>
+      <div className="mx-auto max-w-6xl">
+      <Figures className="mb-6" items={[['Wrote the exam', results.length], ['Passed', passedCount], ['Not passed', failedCount], ['Average marks', `${avgScore} / ${examInfo.total_marks}`]]} />
 
       {examInfo.app_test_id && (
         <div className="mb-6"><AppConnectionCard exam={examInfo} refreshKey={refreshKey} onOpened={(changes) => setExamInfo((prev) => (prev ? { ...prev, ...changes } : prev))} /></div>
       )}
 
-      {/* Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-        <div className="flex items-center gap-3">
-          {examInfo.results_published ? (
-            <Badge className="bg-green-600">
-              <CheckCircle className="w-4 h-4 mr-1" />
-              Published on {formatDate(examInfo.results_published_at!)}
-            </Badge>
-          ) : (
-            <Badge variant="secondary">Not Published</Badge>
-          )}
-          {selectedStudents.size > 0 && (
-            <Badge variant="outline" className="text-primary">
-              {selectedStudents.size} selected
-            </Badge>
-          )}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {selectedStudents.size > 0 && (
-            <Button 
-              variant="destructive" 
-              onClick={() => setShowDeleteDialog(true)}
-              disabled={isDeleting}
-            >
-              {isDeleting ? (
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-              ) : (
-                <Trash2 className="w-4 h-4 mr-2" />
-              )}
-              Delete Selected ({selectedStudents.size})
-            </Button>
-          )}
-          {results.length > 0 && (
-            <>
-              <Button 
-                variant="outline" 
-                onClick={generateStudentListPDF}
-                disabled={isGeneratingPDF}
-              >
-                {isGeneratingPDF ? (
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                ) : (
-                  <Users className="w-4 h-4 mr-2" />
-                )}
-                Download Student List
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm">
+          <span className={`status-badge ${examInfo.results_published ? 'status-approved' : 'status-pending'}`}>{examInfo.results_published ? 'Published' : 'Not published'}</span>
+          {examInfo.results_published && examInfo.results_published_at && <span className="ml-2 text-muted-foreground">on {formatDate(examInfo.results_published_at)}</span>}
+        </p>
+        {results.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {selectedStudents.size > 0 && (
+              <Button variant="destructive" onClick={() => setShowDeleteDialog(true)} disabled={isDeleting}>
+                {isDeleting ? 'Deleting...' : `Delete ${selectedStudents.size} selected`}
               </Button>
-              <Button variant="outline" asChild>
-                <Link to={`/admin/results/${examId}/analytics`}>
-                  <BarChart3 className="w-4 h-4 mr-2" />
-                  Question Analysis
-                </Link>
-              </Button>
-              <Button variant="outline" onClick={exportResultsCsv}>
-                <Sheet className="w-4 h-4 mr-2" />
-                Export CSV
-              </Button>
-              <Button variant="outline" onClick={() => handleCertificates('merit')} disabled={isGeneratingPDF} title="Top 10 ranks (or selected students within the top 10)">
-                <Award className="w-4 h-4 mr-2" />
-                Merit Certificates
-              </Button>
-              <Button variant="outline" onClick={() => handleCertificates('participation')} disabled={isGeneratingPDF} title="Selected students, or everyone">
-                <Award className="w-4 h-4 mr-2" />
-                Participation Certificates
-              </Button>
-              <Button
-                variant="outline"
-                onClick={handleCalculateRankings}
-                disabled={isCalculatingRanks}
-              >
-                {isCalculatingRanks ? (
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                ) : (
-                  <Trophy className="w-4 h-4 mr-2" />
-                )}
-                Calculate Rankings
-              </Button>
-              <Button 
-                variant="outline" 
-                onClick={generateProfessionalPDF}
-                disabled={isGeneratingPDF}
-                className="bg-blue-50 border-blue-200 hover:bg-blue-100 text-blue-700"
-              >
-                {isGeneratingPDF ? (
-                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                ) : (
-                  <FileDown className="w-4 h-4 mr-2" />
-                )}
-                Download Scoreboard PDF
-              </Button>
-            </>
-          )}
-          {results.length > 0 && (
-            <>
-              {examInfo.results_published ? (
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={() => setShowUnpublishDialog(true)} disabled={isPublishing}>
-                    Unpublish
-                  </Button>
-                  <Button onClick={() => setShowPublishDialog(true)} disabled={isPublishing}>
-                    <CheckCircle className="w-4 h-4 mr-2" />
-                    Publish Again
-                  </Button>
-                </div>
-              ) : (
-                <Button onClick={() => setShowPublishDialog(true)} disabled={isPublishing}>
-                  <CheckCircle className="w-4 h-4 mr-2" />
-                  Publish Results
+            )}
+            <Button variant="outline" asChild><Link to={`/admin/results/${examId}/analytics`}>Question analysis</Link></Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" disabled={isGeneratingPDF}>
+                  {isGeneratingPDF ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileDown className="mr-2 h-4 w-4" />}
+                  Download
                 </Button>
-              )}
-            </>
-          )}
-        </div>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={downloadRankList}>Rank list (PDF)</DropdownMenuItem>
+                <DropdownMenuItem onSelect={exportResultsCsv}>Results for Excel (CSV)</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => handleCertificates('merit')}>Merit certificates, top 10</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => handleCertificates('participation')}>Participation certificates{selectedStudents.size > 0 ? ', selected students' : ', everyone'}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button variant="outline" onClick={handleCalculateRankings} disabled={isCalculatingRanks}>{isCalculatingRanks ? 'Calculating...' : 'Calculate ranks'}</Button>
+            {examInfo.results_published && <Button variant="outline" onClick={() => setShowUnpublishDialog(true)} disabled={isPublishing}>Unpublish</Button>}
+            <Button onClick={() => setShowPublishDialog(true)} disabled={isPublishing}>{examInfo.results_published ? 'Publish Again' : 'Publish Results'}</Button>
+          </div>
+        )}
       </div>
 
       {/* Results Table */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Student Results</CardTitle>
-          <CardDescription>
-            {examInfo.exam_code} | Exam Date: {formatDate(examInfo.exam_date)} | Total Marks: {examInfo.total_marks}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
+      <div className="rounded border bg-card">
+        <div>
           {results.length === 0 ? (
-            <div className="text-center py-8 text-muted-foreground">
-              No students have attempted this exam yet.
+            <div className="px-4 py-10 text-center text-sm text-muted-foreground">
+              Results appear here when students submit this exam.
             </div>
           ) : (
             <div className="overflow-x-auto" ref={tableRef}>
               <Table>
                 <TableHeader>
-                  <TableRow className="bg-muted/50">
+                  <TableRow>
                     <TableHead className="w-10">
                       <Checkbox 
                         checked={selectedStudents.size === results.length && results.length > 0}
                         onCheckedChange={toggleSelectAll}
                       />
                     </TableHead>
-                    <TableHead className="text-center font-bold">Rank</TableHead>
-                    <TableHead className="font-bold">Registration No.</TableHead>
-                    <TableHead className="font-bold">Candidate Name</TableHead>
+                    <TableHead className="text-center">Rank</TableHead>
+                    <TableHead>Student</TableHead>
                     {sections.map((section) => (
-                      <TableHead key={section} className="text-center font-bold">{section}</TableHead>
+                      <TableHead key={section} className="text-center">{section}</TableHead>
                     ))}
-                    <TableHead className="text-center font-bold">Total</TableHead>
-                    <TableHead className="text-center font-bold">Correct</TableHead>
-                    <TableHead className="text-center font-bold">Wrong</TableHead>
-                    <TableHead className="text-center font-bold">Status</TableHead>
-                    <TableHead className="text-center font-bold">Actions</TableHead>
+                    <TableHead className="text-center">Total</TableHead>
+                    <TableHead className="whitespace-nowrap text-center">Right / wrong</TableHead>
+                    <TableHead className="text-center">Result</TableHead>
+                    <TableHead><span className="sr-only">Actions</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {results.map((result, index) => (
-                    <TableRow key={result.id} className={`${index < 3 ? 'bg-gradient-to-r from-yellow-50 to-transparent' : ''} ${selectedStudents.has(result.id) ? 'bg-primary/5' : ''}`}>
+                    <TableRow key={result.id} className={`${selectedStudents.has(result.id) ? 'bg-muted' : ''}`}>
                       <TableCell>
                         <Checkbox 
                           checked={selectedStudents.has(result.id)}
@@ -1166,17 +584,9 @@ export default function ExamResults() {
                         />
                       </TableCell>
                       <TableCell className="text-center">
-                        <div className={`inline-flex items-center justify-center w-8 h-8 rounded-full font-bold text-sm ${
-                          (result.rank || index + 1) === 1 ? 'bg-yellow-400 text-yellow-900' :
-                          (result.rank || index + 1) === 2 ? 'bg-gray-300 text-gray-800' :
-                          (result.rank || index + 1) === 3 ? 'bg-amber-600 text-white' :
-                          'bg-muted text-muted-foreground'
-                        }`}>
-                          {result.rank || index + 1}
-                        </div>
+                        <span className="font-semibold tabular-nums">{result.rank ?? '-'}</span>
                       </TableCell>
-                      <TableCell className="font-mono font-medium">{result.registration_number}</TableCell>
-                      <TableCell>
+                                            <TableCell>
                         <div className="flex items-center gap-2">
                           {result.photo_url && (
                             <StorageImage 
@@ -1186,8 +596,8 @@ export default function ExamResults() {
                             />
                           )}
                           <div>
-                            <p className="font-medium uppercase">{result.student_name}</p>
-                            <p className="text-xs text-muted-foreground">{result.email}</p>
+                            <p className="whitespace-nowrap font-medium">{result.student_name}</p>
+                            <p className="whitespace-nowrap text-xs text-muted-foreground">{result.registration_number}</p>
                           </div>
                         </div>
                       </TableCell>
@@ -1199,28 +609,25 @@ export default function ExamResults() {
                         </TableCell>
                       ))}
                       <TableCell className="text-center">
-                        <span className="font-bold text-lg">
+                        <span className="font-semibold">
                           {result.obtained_marks}
                         </span>
                         <span className="text-muted-foreground text-sm">/{examInfo.total_marks}</span>
                       </TableCell>
-                      <TableCell className="text-center">
-                        <span className="text-green-600 font-semibold">{result.correct_count}</span>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <span className="text-red-600 font-semibold">{result.wrong_count}</span>
+                      <TableCell className="text-center tabular-nums">
+                        {result.correct_count} / {result.wrong_count}
                       </TableCell>
                       <TableCell className="text-center">
                         {result.is_pass ? (
-                          <Badge className="bg-green-600 hover:bg-green-700">PASS</Badge>
+                          <span className="text-success">Passed</span>
                         ) : (
-                          <Badge variant="destructive">FAIL</Badge>
+                          <span className="whitespace-nowrap text-destructive">Not passed</span>
                         )}
                       </TableCell>
                       <TableCell className="text-center">
                         <div className="flex items-center justify-center gap-1">
                           <Link to={`/admin/session/${result.session_id}/review`}>
-                            <Button variant="ghost" size="sm" title="Review Answers">
+                            <Button variant="ghost" size="sm" title="See the answers" aria-label={`See the answers of ${result.student_name}`}>
                               <Eye className="w-4 h-4" />
                             </Button>
                           </Link>
@@ -1229,7 +636,7 @@ export default function ExamResults() {
                             size="sm"
                             onClick={() => handleSendIndividualEmail(result)}
                             disabled={isSendingEmail === result.id}
-                            title="Send Result Email"
+                            title="Email the result" aria-label={`Email the result to ${result.student_name}`}
                           >
                             {isSendingEmail === result.id ? (
                               <Loader2 className="w-4 h-4 animate-spin text-primary" />
@@ -1258,8 +665,9 @@ export default function ExamResults() {
               </Table>
             </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </div>
+      </div>
 
       {/* Publish Confirmation Dialog */}
       <AlertDialog open={showPublishDialog} onOpenChange={setShowPublishDialog}>
@@ -1267,9 +675,7 @@ export default function ExamResults() {
           <AlertDialogHeader>
             <AlertDialogTitle>Publish Results?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will make the results visible to all students who attempted this exam.
-              They will be able to view their scorecards on the public results page.
-              This action cannot be undone.
+              Ranks are calculated, students can see their marks on the website, and each student gets an email. You can unpublish later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

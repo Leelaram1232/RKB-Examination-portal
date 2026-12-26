@@ -1,342 +1,86 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Card, CardContent } from '@/components/ui/card';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { supabase } from '@/lib/supabase';
-import { toast } from 'sonner';
+import { Details } from '@/components/Details';
+import { Loading } from '@/components/Loading';
+import { Panel } from '@/components/layout/Panel';
 import { PublicLayout } from '@/components/layout/PublicLayout';
-import { Loader2, CreditCard, IndianRupee, Shield, CheckCircle2, ArrowLeft } from 'lucide-react';
 import { useCashfree } from '@/hooks/useCashfree';
+import { longDate } from '@/lib/dates';
+import { callServer } from '@/lib/supabase';
 
-interface RegistrationDetails {
+interface Registration {
   id: string;
-  registration_number: string;
-  payment_status: string;
-  payment_amount: number;
-  exam: {
-    exam_name: string;
-    exam_date: string;
-  };
-  profile: {
-    full_name: string;
-    email: string;
-  };
+  registration_number: string | null;
+  payment_status: string | null;
+  payment_amount: number | null;
+  exam: { exam_name: string; exam_date: string } | null;
+  profile: { full_name: string } | null;
 }
 
-const RegistrationPayment = () => {
-  const { registrationId } = useParams();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const [isLoading, setIsLoading] = useState(true);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [registration, setRegistration] = useState<RegistrationDetails | null>(null);
-  const { isLoaded, checkout } = useCashfree();
+/** Opened after registering, from the link in the registration email, and from the RKB app. */
+export default function RegistrationPayment() {
+  const { registrationId } = useParams<{ registrationId: string }>();
+  const passed = useLocation().state?.registration as Registration | undefined;
+  const [registration, setRegistration] = useState<Registration | null | undefined>(passed);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const { isLoaded, loadError, checkout } = useCashfree();
 
-  // Get registration details from location state or fetch from DB
   useEffect(() => {
-    const fetchRegistration = async () => {
-      if (!registrationId) {
-        toast.error('Invalid registration');
-        navigate('/');
-        return;
-      }
-
-      try {
-        // First check if we have details from navigation state
-        if (location.state?.registration) {
-          setRegistration(location.state.registration);
-          setIsLoading(false);
-          return;
-        }
-
-        // Fetch registration details from external Supabase
-        const { data, error } = await supabase
-          .from('registrations')
-          .select(`
-            id,
-            registration_number,
-            payment_status,
-            payment_amount,
-            exam_id,
-            student_id
-          `)
-          .eq('id', registrationId)
-          .maybeSingle();
-
-        if (error || !data) {
-          // Opened from the RKB app: visitors cannot read registrations, so the server gives what this page shows.
-          const { data: reply } = await supabase.functions.invoke('create-cashfree-order', { body: { registration_id: registrationId, details: true } });
-          if (!reply?.registration) throw new Error('Registration not found');
-          setRegistration(reply.registration);
-          return;
-        }
-
-        // Check if already paid
-        if (data.payment_status === 'completed') {
-          toast.success('Payment already completed');
-          navigate('/');
-          return;
-        }
-
-        // Fetch exam details from external Supabase
-        const { data: examData } = await supabase
-          .from('exams')
-          .select('exam_name, exam_date')
-          .eq('id', data.exam_id)
-          .single();
-
-        // Fetch profile details from external Supabase
-        const { data: profileData } = await supabase
-          .from('profiles')
-          .select('full_name, email')
-          .eq('id', data.student_id)
-          .single();
-
-        setRegistration({
-          id: data.id,
-          registration_number: data.registration_number || '',
-          payment_status: data.payment_status || 'pending',
-          payment_amount: data.payment_amount || 0,
-          exam: {
-            exam_name: examData?.exam_name || '',
-            exam_date: examData?.exam_date || '',
-          },
-          profile: {
-            full_name: profileData?.full_name || '',
-            email: profileData?.email || '',
-          },
-        });
-      } catch (error: any) {
-        console.error('Error fetching registration:', error);
-        toast.error(error.message || 'Failed to load registration');
-        navigate('/');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchRegistration();
-  }, [registrationId, navigate, location.state]);
-
-  const handlePayNow = async () => {
-    if (!registration || !isLoaded) {
-      toast.error('Payment system is loading. Please wait...');
-      return;
-    }
-
-    setIsProcessing(true);
-
-    try {
-      console.log('[RegistrationPayment] Creating Cashfree order via Lovable Cloud...');
-      
-      // Call Lovable Cloud's create-cashfree-order (it accesses external DB via EXTERNAL_* credentials)
-      const { data, error } = await supabase.functions.invoke('create-cashfree-order', {
-        body: { registration_id: registration.id, return_origin: window.location.origin }
+    if (passed) return;
+    callServer('create-cashfree-order', { registration_id: registrationId, details: true })
+      .then((reply) => setRegistration(reply?.registration ?? null))
+      .catch((e: Error) => {
+        setError(e.message);
+        setRegistration(null);
       });
+  }, [registrationId, passed]);
 
-      console.log('[RegistrationPayment] Response:', { data, error });
+  if (registration === undefined) return <PublicLayout><Loading /></PublicLayout>;
+  const home = <Button asChild variant="outline"><Link to="/">All exams</Link></Button>;
+  if (!registration) return <Panel title="Payment page not opened" intro={error || 'This registration was not found.'}>{home}</Panel>;
 
-      if (error) {
-        throw new Error(error.message || 'Failed to create order');
-      }
+  const rows: [string, string | null | undefined][] = [
+    ['Name', registration.profile?.full_name],
+    ['Registration number', registration.registration_number],
+    ['Exam', registration.exam?.exam_name],
+    ['Date', registration.exam ? longDate(registration.exam.exam_date) : null],
+  ];
+  if (['completed', 'success', 'not_required'].includes(registration.payment_status ?? '')) {
+    return (
+      <Panel title="Nothing to pay" intro="The fee for this registration is already settled.">
+        <Details rows={rows} className="mb-6" />
+        {home}
+      </Panel>
+    );
+  }
 
-      // Check for payment_session_id directly (the external function doesn't return success: true)
-      if (!data?.payment_session_id) {
-        throw new Error(data?.error || 'Failed to create payment order');
-      }
-
-      console.log('[RegistrationPayment] Order created, opening checkout...');
-      
-      // Default to production since external backend uses CASHFREE_ENVIRONMENT=production
-      const environment = data.environment === 'sandbox' ? 'sandbox' : 'production';
-      
-      await checkout({
-        paymentSessionId: data.payment_session_id,
-        redirectTarget: '_self',
-      }, environment);
-
-    } catch (error: any) {
-      console.error('[RegistrationPayment] Payment error:', error);
-      toast.error(error.message || 'Failed to initiate payment');
-      setIsProcessing(false);
+  const pay = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const order = await callServer('create-cashfree-order', { registration_id: registration.id, return_origin: window.location.origin }, 'The payment could not be started. Please try again.');
+      if (!order?.payment_session_id) throw new Error('The payment could not be started. Please try again.');
+      await checkout({ paymentSessionId: order.payment_session_id, redirectTarget: '_self' }, order.environment === 'sandbox' ? 'sandbox' : 'production');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'The payment could not be started. Please try again.');
+      setBusy(false);
     }
   };
 
-  if (isLoading) {
-    return (
-      <PublicLayout>
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        </div>
-      </PublicLayout>
-    );
-  }
-
-  if (!registration) {
-    return (
-      <PublicLayout>
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <p className="text-muted-foreground">Registration not found</p>
-        </div>
-      </PublicLayout>
-    );
-  }
-
-  // If payment is already completed
-  if (['completed', 'success', 'not_required'].includes(registration.payment_status)) {
-    return (
-      <PublicLayout>
-        <div className="max-w-2xl mx-auto py-8 px-4">
-          <Card>
-            <CardContent className="pt-8 text-center space-y-6">
-              <div className="w-20 h-20 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center mx-auto">
-                <CheckCircle2 className="h-10 w-10 text-green-600 dark:text-green-400" />
-              </div>
-              
-              <div>
-                <h2 className="text-2xl font-bold text-green-600 dark:text-green-400 mb-2">
-                  Payment Completed!
-                </h2>
-                <p className="text-muted-foreground">
-                  Your payment has already been processed.
-                </p>
-              </div>
-
-              <Button onClick={() => navigate('/')} className="mt-4">
-                Return to Home
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      </PublicLayout>
-    );
-  }
-
+  const amount = `₹${Number(registration.payment_amount ?? 0).toLocaleString('en-IN')}`;
   return (
-    <PublicLayout>
-      <div className="max-w-2xl mx-auto py-8 px-4">
-        <div className="mb-6">
-          <Button 
-            variant="ghost" 
-            onClick={() => navigate('/')}
-            className="gap-2"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Back to Home
-          </Button>
-        </div>
-
-        <Card>
-          <CardContent className="p-6 space-y-6">
-            <div className="text-center">
-              <h2 className="text-xl font-semibold">Complete Your Payment</h2>
-              <p className="text-muted-foreground">Pay the registration fee to complete your enrollment</p>
-            </div>
-
-            {/* Registration Summary */}
-            <div className="bg-muted/50 rounded-lg p-4 space-y-3">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Registration Number</span>
-                <span className="font-bold text-primary">{registration.registration_number}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Candidate Name</span>
-                <span className="font-medium">{registration.profile.full_name}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Exam</span>
-                <span className="font-medium">{registration.exam.exam_name}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">Exam Date</span>
-                <span className="font-medium">
-                  {new Date(registration.exam.exam_date).toLocaleDateString('en-IN', {
-                    day: 'numeric',
-                    month: 'long',
-                    year: 'numeric'
-                  })}
-                </span>
-              </div>
-            </div>
-
-            {/* Payment Details */}
-            <div className="border-t pt-4">
-              <div className="flex items-center gap-4 mb-6">
-                <div className="h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center">
-                  <CreditCard className="h-6 w-6 text-primary" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-lg">Payment Details</h3>
-                  <p className="text-sm text-muted-foreground">Secure payment via Cashfree</p>
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Registration Fee</span>
-                  <span className="font-medium flex items-center">
-                    <IndianRupee className="h-4 w-4" />
-                    {registration.payment_amount}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Processing Fee</span>
-                  <span className="font-medium">₹0</span>
-                </div>
-                <div className="flex justify-between items-center border-t pt-3">
-                  <span className="font-semibold">Total Amount</span>
-                  <span className="font-bold text-lg flex items-center text-primary">
-                    <IndianRupee className="h-5 w-5" />
-                    {registration.payment_amount}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Security Badge */}
-            <div className="p-4 bg-muted/50 rounded-lg">
-              <h4 className="font-medium mb-2 flex items-center gap-2">
-                <Shield className="h-4 w-4 text-green-600" />
-                Secure Payment Gateway
-              </h4>
-              <div className="flex items-center gap-2 flex-wrap">
-                <Badge variant="outline" className="text-green-600 border-green-600">
-                  Cashfree
-                </Badge>
-                <span className="text-sm text-muted-foreground">
-                  UPI, Cards, Net Banking, Wallets
-                </span>
-              </div>
-              <p className="text-sm text-muted-foreground mt-2">
-                Your payment is secured with 256-bit encryption.
-              </p>
-            </div>
-
-            {/* Pay Button */}
-            <Button 
-              onClick={handlePayNow} 
-              disabled={isProcessing || !isLoaded}
-              className="w-full"
-              size="lg"
-            >
-              {isProcessing ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Processing...
-                </>
-              ) : (
-                <>
-                  <CreditCard className="mr-2 h-4 w-4" />
-                  Pay ₹{registration.payment_amount}
-                </>
-              )}
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    </PublicLayout>
+    <Panel title="Pay the exam fee" intro="Your registration is saved. It is complete when the fee is paid.">
+      <Details rows={rows} />
+      <p className="my-6 flex items-baseline justify-between text-lg font-semibold">To pay <span>{amount}</span></p>
+      {(error || loadError) && (
+        <p className="mb-4 text-sm font-medium text-destructive" role="alert">{error || 'The payment page could not be loaded. Check your internet and reload this page.'}</p>
+      )}
+      <Button size="lg" className="w-full" onClick={pay} disabled={busy || !isLoaded}>{busy ? 'Opening the payment page...' : `Pay ${amount}`}</Button>
+      <p className="mt-3 text-sm text-muted-foreground">
+        UPI, card, net banking or wallet, handled by Cashfree. See our <Link to="/refund-policy" className="underline underline-offset-4">refund policy</Link>.
+      </p>
+    </Panel>
   );
-};
-
-export default RegistrationPayment;
+}

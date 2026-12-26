@@ -353,23 +353,23 @@ export const QuestionPreviewCard = ({
               <Badge variant="secondary" className="text-xs">{question.subject}</Badge>
             )}
             {question.isValid ? (
-              <CheckCircle2 className="h-4 w-4 text-green-500" />
+              <CheckCircle2 className="h-4 w-4 text-success" />
             ) : (
               <AlertCircle className="h-4 w-4 text-destructive" />
             )}
             {question.hasLatex && (
-              <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400">
+              <Badge variant="outline" className="text-xs bg-muted text-foreground ">
                 LaTeX
               </Badge>
             )}
             {question.imageUrl && (
-              <Badge variant="outline" className="text-xs bg-purple-50 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400">
+              <Badge variant="outline" className="text-xs bg-muted text-foreground ">
                 <Image className="h-3 w-3 mr-1" />
                 Image
               </Badge>
             )}
             {(question.optionAImage || question.optionBImage || question.optionCImage || question.optionDImage) && (
-              <Badge variant="outline" className="text-xs bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400">
+              <Badge variant="outline" className="text-xs bg-muted text-foreground ">
                 <Image className="h-3 w-3 mr-1" />
                 Opt. Images
               </Badge>
@@ -412,28 +412,28 @@ export const QuestionPreviewCard = ({
         
         {question.questionType !== 'FILL_BLANK' ? (
           <div className="grid grid-cols-2 gap-2 text-sm">
-            <div className={`p-2 rounded ${isKey('A') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('A') ? 'bg-success/10 ' : 'bg-muted'}`}>
               <span className="font-medium">A)</span>{' '}
               <MathRenderer content={question.optionA || '(Empty)'} />
               {question.optionAImage && (
                 <StorageImage src={question.optionAImage} alt="Option A" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${isKey('B') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('B') ? 'bg-success/10 ' : 'bg-muted'}`}>
               <span className="font-medium">B)</span>{' '}
               <MathRenderer content={question.optionB || '(Empty)'} />
               {question.optionBImage && (
                 <StorageImage src={question.optionBImage} alt="Option B" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${isKey('C') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('C') ? 'bg-success/10 ' : 'bg-muted'}`}>
               <span className="font-medium">C)</span>{' '}
               <MathRenderer content={question.optionC || '(Empty)'} />
               {question.optionCImage && (
                 <StorageImage src={question.optionCImage} alt="Option C" className="max-h-16 mt-1 rounded" />
               )}
             </div>
-            <div className={`p-2 rounded ${isKey('D') ? 'bg-green-100 dark:bg-green-900/30' : 'bg-muted'}`}>
+            <div className={`p-2 rounded ${isKey('D') ? 'bg-success/10 ' : 'bg-muted'}`}>
               <span className="font-medium">D)</span>{' '}
               <MathRenderer content={question.optionD || '(Empty)'} />
               {question.optionDImage && (
@@ -442,8 +442,8 @@ export const QuestionPreviewCard = ({
             </div>
           </div>
         ) : (
-          <div className="p-3 rounded-md bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800">
-            <span className="text-xs font-semibold text-green-700 dark:text-green-400 block mb-1">CORRECT ANSWER</span>
+          <div className="p-3 rounded-md bg-success/10 border border-success/40 ">
+            <span className="text-xs font-semibold text-success block mb-1">CORRECT ANSWER</span>
             <div className="text-sm">
               <MathRenderer content={question.correctAnswer || '(No answer set)'} />
             </div>

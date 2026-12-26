@@ -1,32 +1,21 @@
+import { CENTRE } from '@/lib/centre';
 import { PublicLayout } from '@/components/layout/PublicLayout';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Separator } from '@/components/ui/separator';
 
 const TermsAndConditions = () => {
   return (
     <PublicLayout>
-      <div className="container mx-auto px-4 py-8 max-w-4xl">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-2xl font-bold text-center">
-              Terms & Conditions
-            </CardTitle>
-            <p className="text-center text-muted-foreground text-sm">
-              Last updated on 12-01-2026 07:48:10
-            </p>
-          </CardHeader>
-          <CardContent className="prose prose-sm max-w-none space-y-4">
+      <div className="mx-auto max-w-3xl px-4 py-10 sm:py-14">
+        <article className="space-y-4 text-[0.95rem] leading-relaxed">
+          <h1 className="mb-6 text-3xl font-semibold">Terms & Conditions</h1>
             <p>
-              These Terms and Conditions, along with privacy policy or other terms ("Terms") constitute a binding agreement by and between <strong>RKB EXAMINATION PORTAL</strong>, ("Website Owner" or "we" or "us" or "our") and you ("you" or "your") and relate to your use of our website, goods (as applicable) or services (as applicable) (collectively, "Services").
+              These Terms and Conditions, along with privacy policy or other terms ("Terms") constitute a binding agreement by and between <strong>{CENTRE.name}</strong>, ("Website Owner" or "we" or "us" or "our") and you ("you" or "your") and relate to your use of our website, goods (as applicable) or services (as applicable) (collectively, "Services").
             </p>
 
             <p>
               By using our website and availing the Services, you agree that you have read and accepted these Terms (including the Privacy Policy). We reserve the right to modify these Terms at any time and without assigning any reason. It is your responsibility to periodically review these Terms to stay informed of updates.
             </p>
 
-            <Separator className="my-6" />
-
-            <h3 className="text-lg font-semibold">Terms of Use</h3>
+            <h2 className="pt-4 text-lg font-semibold">Terms of Use</h2>
             <p>The use of this website or availing of our Services is subject to the following terms of use:</p>
 
             <ul className="list-disc pl-6 space-y-3">
@@ -59,23 +48,17 @@ const TermsAndConditions = () => {
               </li>
             </ul>
 
-            <Separator className="my-6" />
-
-            <h3 className="text-lg font-semibold">Refund Policy</h3>
+            <h2 className="pt-4 text-lg font-semibold">Refund Policy</h2>
             <p>
               You shall be entitled to claim a refund of the payment made by you in case we are not able to provide the Service. The timelines for such return and refund will be according to the specific Service you have availed or within the time period provided in our policies (as applicable). In case you do not raise a refund claim within the stipulated time, then this would make you ineligible for a refund.
             </p>
 
-            <Separator className="my-6" />
-
-            <h3 className="text-lg font-semibold">Force Majeure</h3>
+            <h2 className="pt-4 text-lg font-semibold">Force Majeure</h2>
             <p>
               Notwithstanding anything contained in these Terms, the parties shall not be liable for any failure to perform an obligation under these Terms if performance is prevented or delayed by a force majeure event.
             </p>
 
-            <Separator className="my-6" />
-
-            <h3 className="text-lg font-semibold">Governing Law & Jurisdiction</h3>
+            <h2 className="pt-4 text-lg font-semibold">Governing Law & Jurisdiction</h2>
             <p>
               These Terms and any dispute or claim relating to it, or its enforceability, shall be governed by and construed in accordance with the laws of India.
             </p>
@@ -83,14 +66,11 @@ const TermsAndConditions = () => {
               All disputes arising out of or in connection with these Terms shall be subject to the exclusive jurisdiction of the courts in <strong>GUNTUR, Andhra Pradesh</strong>.
             </p>
 
-            <Separator className="my-6" />
-
-            <h3 className="text-lg font-semibold">Contact Us</h3>
+            <h2 className="pt-4 text-lg font-semibold">Contact Us</h2>
             <p>
-              All concerns or communications relating to these Terms must be communicated to us using the contact information provided on this website.
+              Write to {CENTRE.email} or call {CENTRE.phone} about anything in these Terms.
             </p>
-          </CardContent>
-        </Card>
+        </article>
       </div>
     </PublicLayout>
   );

@@ -21,10 +21,10 @@ export interface ReviewItem {
 const FILTERS = ['all', 'wrong', 'unanswered', 'partial', 'correct'] as const;
 
 const statusStyle = {
-  correct: { icon: CheckCircle2, cls: 'border-green-300 bg-green-50', text: 'text-green-700', label: 'Correct' },
-  partial: { icon: CheckCircle2, cls: 'border-amber-300 bg-amber-50', text: 'text-amber-700', label: 'Partly correct' },
-  wrong: { icon: XCircle, cls: 'border-red-300 bg-red-50', text: 'text-red-700', label: 'Wrong' },
-  unanswered: { icon: MinusCircle, cls: 'border-gray-300 bg-gray-50', text: 'text-gray-600', label: 'Not answered' },
+  correct: { icon: CheckCircle2, cls: 'border-success/40 bg-success/10', text: 'text-success', label: 'Correct' },
+  partial: { icon: CheckCircle2, cls: 'border-warning/40 bg-warning/10', text: 'text-warning', label: 'Partly correct' },
+  wrong: { icon: XCircle, cls: 'border-destructive/40 bg-destructive/10', text: 'text-destructive', label: 'Wrong' },
+  unanswered: { icon: MinusCircle, cls: 'border-border bg-muted', text: 'text-muted-foreground', label: 'Not answered' },
 };
 
 /** Question-by-question review shown on the scorecard (when the exam allows it). */
@@ -73,13 +73,13 @@ export function AnswerReview({ items }: { items: ReviewItem[] }) {
                     return (
                       <li
                         key={k}
-                        className={`rounded border px-2 py-1 bg-white ${isKey ? 'border-green-500 ring-1 ring-green-500' : isYours ? 'border-red-400' : ''}`}
+                        className={`rounded border px-2 py-1 bg-white ${isKey ? 'border-success ring-1 ring-success' : isYours ? 'border-destructive/40' : ''}`}
                       >
                         <span className="font-semibold mr-1">{k}.</span>
                         <MathRenderer content={q.options[k] || ''} className="inline" />
-                        {isKey && <span className="ml-1 text-xs text-green-700">(correct)</span>}
+                        {isKey && <span className="ml-1 text-xs text-success">(correct)</span>}
                         {isYours && (!isKey || q.question_type === 'MULTI') && (
-                          <span className={`ml-1 text-xs ${isKey ? 'text-green-700' : 'text-red-700'}`}>(your answer)</span>
+                          <span className={`ml-1 text-xs ${isKey ? 'text-success' : 'text-destructive'}`}>(your answer)</span>
                         )}
                       </li>
                     );

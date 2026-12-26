@@ -1,7 +1,7 @@
 import { optionLetters } from '../../supabase/functions/_shared/scoring';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Flag, RotateCcw, Send, AlertTriangle, Maximize, MessageSquare, Eye, RefreshCw, User, Clock, Shield, CheckSquare, Check, Cloud, Loader2, WifiOff, Calculator, Languages } from 'lucide-react';
+import { AlertTriangle, MessageSquare } from 'lucide-react';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -29,6 +29,7 @@ import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useHeartbeat } from '@/hooks/useHeartbeat';
 import { sendProctoringEvent } from '@/lib/proctoring';
 import { Room, createLocalVideoTrack } from 'livekit-client';
+import { cn } from '@/lib/utils';
 
 interface Question {
   id: string;
@@ -293,7 +294,6 @@ export default function ExamInterface() {
             });
             return merged;
           });
-          console.log('[BACKUP] Restored answers from localStorage');
         } catch (e) {
           console.error('[BACKUP] Failed to parse local backup:', e);
         }
@@ -328,7 +328,6 @@ export default function ExamInterface() {
           filter: `exam_id=eq.${session.exam.id}`,
         },
         (payload) => {
-          console.log('[Real-time] Question updated from admin:', payload.new);
           setQuestions((prevQuestions) => {
             const updatedIndex = prevQuestions.findIndex((q) => q.id === payload.new.id);
             if (updatedIndex === -1) return prevQuestions;
@@ -362,7 +361,6 @@ export default function ExamInterface() {
         'broadcast',
         { event: 'admin_msg' },
         (payload) => {
-          console.log('[Real-time] Admin message received:', payload);
           if (payload.payload?.sessionIds?.includes(session.session_id)) {
             setAdminMessage(payload.payload.message);
             setShowAdminMessageDialog(true);
@@ -373,7 +371,6 @@ export default function ExamInterface() {
         'broadcast',
         { event: 'force_end' },
         (payload) => {
-          console.log('[Real-time] Force end received:', payload);
           if (payload.payload?.sessionId === session.session_id) {
             toast({
               title: 'Exam Terminated',
@@ -418,8 +415,6 @@ export default function ExamInterface() {
         
         const camTrack = await createLocalVideoTrack();
         await room.localParticipant.publishTrack(camTrack, { name: 'camera' });
-
-        console.log('[LiveKit] Student camera track published for session', session.session_id);
       } catch (e) {
         console.error('[LiveKit] Failed to start streaming:', e);
       }
@@ -447,12 +442,10 @@ export default function ExamInterface() {
   // Online/Offline listeners
   useEffect(() => {
     const handleOnline = () => {
-      console.log('[NETWORK] Connection restored. Triggering sync...');
       setSyncStatus('syncing');
       // Sync will be picked up by the retry interval
     };
     const handleOffline = () => {
-      console.log('[NETWORK] Connection lost.');
       setSyncStatus('offline');
     };
 
@@ -469,7 +462,6 @@ export default function ExamInterface() {
     if (unsyncedAnswers.size === 0 || !navigator.onLine) return;
 
     const interval = setInterval(() => {
-      console.log(`[SYNC] Attempting to sync ${unsyncedAnswers.size} unsynced answers...`);
       const qid = Array.from(unsyncedAnswers)[0]; // Try the first one
       const ans = answers.get(qid);
       if (ans) {
@@ -684,7 +676,6 @@ export default function ExamInterface() {
       await Promise.race([saveEverythingRef.current().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
 
       try {
-        console.log('[SUBMIT] Invoking submit-exam via external backend...');
         const { data: result, error: invocationError } = await invokeExternalFunction<any>('submit-exam', {
           session_id: session.session_id,
           // Only an admin's own call counts as terminated, so ending an exam early must not look like the student's choice.
@@ -709,7 +700,6 @@ export default function ExamInterface() {
         }
 
         confirmed = true;
-        console.log('[SUBMIT] Success! Redirecting...');
       } catch (error: any) {
         console.error('[SUBMIT] Main submission failed:', error);
         
@@ -817,7 +807,6 @@ export default function ExamInterface() {
       }
       setIsFullscreen(true);
     } catch (error) {
-      console.log('Fullscreen request failed:', error);
     }
   }, []);
 
@@ -993,25 +982,15 @@ export default function ExamInterface() {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-4">
         <Card className="max-w-md w-full">
-          <CardContent className="pt-6 text-center space-y-4">
-            <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
-              <Maximize className="w-8 h-8 text-primary" />
-            </div>
-            <h2 className="text-xl font-bold">Fullscreen Required</h2>
+          <CardContent className="space-y-4 pt-6">
+            <h2 className="text-xl font-semibold">The exam is written in full screen</h2>
             <p className="text-muted-foreground">
-              This exam must be taken in fullscreen mode to prevent cheating.
-              Exiting fullscreen, switching tabs, or losing focus will count as violations.
+              Leaving full screen, switching tabs or opening another window counts as a warning.
+              {autoSubmitOnViolations
+                ? ` After ${maxViolations} warnings your exam is submitted.`
+                : ` After ${maxViolations} warnings your exam is blocked.`}
             </p>
-            <p className="text-sm text-destructive font-medium">
-              {autoSubmitOnViolations 
-                ? `After ${maxViolations} violations, your exam will be auto-submitted.`
-                : `After ${maxViolations} violations, your exam will be blocked.`
-              }
-            </p>
-            <Button onClick={enterFullscreen} className="w-full gap-2">
-              <Maximize className="w-4 h-4" />
-              Enter Fullscreen & Continue
-            </Button>
+            <Button onClick={enterFullscreen} className="w-full">Enter Fullscreen and Continue</Button>
           </CardContent>
         </Card>
       </div>
@@ -1028,12 +1007,13 @@ export default function ExamInterface() {
         endTime={endTime}
         onTimeUp={handleTimeUp}
         violationCount={violationCount}
+        maxViolations={maxViolations}
         syncStatus={syncStatus}
         unsyncedCount={unsyncedAnswers.size}
       />
 
       {/* Main Content */}
-      <div className="pt-20 pb-24">
+      <div className="pt-16">
         {/* Camera Monitor - only show if proctoring enabled */}
         {proctoringEnabled && (
           <CameraMonitor
@@ -1064,162 +1044,101 @@ export default function ExamInterface() {
           />
         )}
         
-        <div className="container max-w-7xl mx-auto px-4">
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-            {/* Question Area */}
-            <div className="lg:col-span-3 space-y-4">
-              {/* Section Tabs */}
-              {sections.length > 1 && (
-                <Tabs
-                  value={activeSection}
-                  onValueChange={(value) => {
-                    setActiveSection(value);
-                    setCurrentQuestionIndex(0);
-                  }}
-                >
-                  <TabsList className="w-full justify-start">
-                    {sections.map((section) => (
-                      <TabsTrigger key={section} value={section}>
-                        {section}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-              )}
+        <div className="grid items-start lg:grid-cols-[minmax(0,1fr)_19rem]">
+          <main className="flex min-h-[calc(100vh-4rem)] flex-col">
+            {sections.length > 1 && (
+              <Tabs
+                value={activeSection}
+                onValueChange={(value) => {
+                  setActiveSection(value);
+                  setCurrentQuestionIndex(0);
+                }}
+                className="border-b bg-card px-4 lg:px-6"
+              >
+                <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none bg-transparent p-0">
+                  {sections.map((section) => (
+                    <TabsTrigger
+                      key={section}
+                      value={section}
+                      className="rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-gold data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
+                    >
+                      {section}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            )}
 
-              {/* Question Panel */}
+            <div className="flex-1 bg-card px-4 py-6 lg:px-6">
               {currentQuestion && (
-                <div className="bg-card rounded-lg border p-6 shadow-sm">
-                  <QuestionPanel
-                    question={currentQuestion}
-                    selectedOption={currentQuestion.question_type === 'MULTI'
-                      ? optionLetters(answers.get(currentQuestion.id)?.text_answer) || null
-                      : answers.get(currentQuestion.id)?.selected_option || null}
-                    textAnswer={tempNumericalAnswer}
-                    isMarkedForReview={
-                      answers.get(currentQuestion.id)?.is_marked_for_review || false
-                    }
-                    onSelectOption={handleSelectOption}
-                    onChangeTextAnswer={(value) => setTempNumericalAnswer(value)}
-                    optionOrder={currentOptionOrder}
-                    showAlt={showAltLanguage}
-                    displayNumber={currentDisplayNumber}
-                  />
-                </div>
+                <QuestionPanel
+                  question={currentQuestion}
+                  selectedOption={currentQuestion.question_type === 'MULTI'
+                    ? optionLetters(answers.get(currentQuestion.id)?.text_answer) || null
+                    : answers.get(currentQuestion.id)?.selected_option || null}
+                  textAnswer={tempNumericalAnswer}
+                  isMarkedForReview={answers.get(currentQuestion.id)?.is_marked_for_review || false}
+                  onSelectOption={handleSelectOption}
+                  onChangeTextAnswer={(value) => setTempNumericalAnswer(value)}
+                  optionOrder={currentOptionOrder}
+                  showAlt={showAltLanguage}
+                  displayNumber={currentDisplayNumber}
+                />
               )}
-
-              {/* Action Buttons */}
-              <div className="flex flex-wrap items-center justify-between gap-4 bg-card rounded-lg border p-4">
-                <div className="flex items-center gap-2">
-                  {session?.exam?.calculator_enabled && (
-                    <Button variant="outline" onClick={() => setShowCalculator((v) => !v)} aria-pressed={showCalculator} className="gap-2">
-                      <Calculator className="h-4 w-4" />
-                      Calculator
-                    </Button>
-                  )}
-                  {hasAltText && (
-                    <Button variant="outline" onClick={() => setShowAltLanguage((v) => !v)} aria-pressed={showAltLanguage} className="gap-2">
-                      <Languages className="h-4 w-4" />
-                      {showAltLanguage ? 'English' : secondaryLanguage}
-                    </Button>
-                  )}
-                  <Button
-                    variant="outline"
-                    onClick={handleMarkForReview}
-                    className="gap-2"
-                  >
-                    <Flag className="h-4 w-4" />
-                    {answers.get(currentQuestion?.id || '')?.is_marked_for_review
-                      ? 'Unmark'
-                      : 'Mark for Review'}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={handleClearResponse}
-                    className="gap-2"
-                  >
-                    <RotateCcw className="h-4 w-4" />
-                    Clear Response
-                  </Button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    onClick={handlePrevious}
-                    disabled={currentQuestionIndex === 0}
-                  >
-                    <ChevronLeft className="h-4 w-4 mr-1" />
-                    Previous
-                  </Button>
-                  {lastInSection && !nextSection ? (
-                    <Button onClick={askToSubmit} disabled={submitLocked || isSubmitting}>
-                      Submit Exam
-                      <Send className="h-4 w-4 ml-2" />
-                    </Button>
-                  ) : (
-                    <Button onClick={handleNext}>
-                      {lastInSection ? `Next: ${nextSection}` : 'Next'}
-                      <ChevronRight className="h-4 w-4 ml-1" />
-                    </Button>
-                  )}
-                </div>
-              </div>
             </div>
 
-            {/* Navigation Sidebar */}
-            <div className="lg:col-span-1">
-              <div className="bg-card rounded-lg border p-4 space-y-6 sticky top-24">
-                <h3 className="font-semibold text-lg">{activeSection || 'Questions'}</h3>
-
-                <NavigationGrid
-                  totalQuestions={sectionQuestions.length}
-                  currentQuestion={currentQuestionIndex + 1}
-                  questionStatuses={getQuestionStatuses()}
-                  onNavigate={handleNavigate}
-                />
-
-                {/* Summary */}
-                <div className="space-y-2 pt-4 border-t">
-                  <h4 className="font-medium text-sm text-muted-foreground">Summary</h4>
-                  <div className="grid grid-cols-2 gap-2 text-sm">
-                    <div className="flex justify-between">
-                      <span>Total:</span>
-                      <span className="font-medium">{summary.total}</span>
-                    </div>
-                    <div className="flex justify-between text-success">
-                      <span>Answered:</span>
-                      <span className="font-medium">{summary.answered}</span>
-                    </div>
-                    <div className="flex justify-between text-destructive">
-                      <span>Not Answered:</span>
-                      <span className="font-medium">{summary.notAnswered}</span>
-                    </div>
-                    <div className="flex justify-between text-purple-600">
-                      <span>Marked:</span>
-                      <span className="font-medium">{summary.markedForReview}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Submit Button */}
-                <Button
-                  className="w-full gap-2"
-                  size="lg"
-                  onClick={askToSubmit}
-                  disabled={submitLocked || isSubmitting}
-                >
-                  <Send className="h-4 w-4" />
-                  Submit Exam
+            <div className={cn('sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-2 border-t bg-card px-4 py-3 lg:px-6', voiceMonitoringEnabled && 'lg:pl-52')}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="outline" onClick={handleMarkForReview}>
+                  {answers.get(currentQuestion?.id || '')?.is_marked_for_review ? 'Remove mark' : 'Mark for review'}
                 </Button>
-                {submitLocked && (
-                  <p className="text-sm text-muted-foreground" role="status">
-                    You can't submit before the time is over. Your exam is then submitted by itself.
-                  </p>
+                <Button variant="outline" onClick={handleClearResponse}>Clear answer</Button>
+                {session?.exam?.calculator_enabled && (
+                  <Button variant="outline" onClick={() => setShowCalculator((v) => !v)} aria-pressed={showCalculator}>
+                    Calculator
+                  </Button>
+                )}
+                {hasAltText && (
+                  <Button variant="outline" onClick={() => setShowAltLanguage((v) => !v)} aria-pressed={showAltLanguage}>
+                    {showAltLanguage ? 'English' : secondaryLanguage}
+                  </Button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={handlePrevious} disabled={currentQuestionIndex === 0}>Previous</Button>
+                {lastInSection && !nextSection ? (
+                  <Button onClick={askToSubmit} disabled={submitLocked || isSubmitting}>Submit Exam</Button>
+                ) : (
+                  <Button onClick={handleNext}>{lastInSection ? `Next: ${nextSection}` : 'Next'}</Button>
                 )}
               </div>
             </div>
-          </div>
+          </main>
+
+          {/* The camera picture sits in the bottom right corner, so the panel stops above it. */}
+          <aside
+            aria-label="Question numbers"
+            className={cn(
+              'flex flex-col border-l bg-muted/40 lg:sticky lg:top-16',
+              proctoringEnabled ? 'pb-40 lg:h-[calc(100vh-13rem)] lg:pb-0' : 'lg:h-[calc(100vh-4rem)]'
+            )}
+          >
+            {sections.length > 1 && <h3 className="border-b px-4 py-3 text-sm font-semibold">{activeSection}</h3>}
+            <NavigationGrid
+              totalQuestions={sectionQuestions.length}
+              currentQuestion={currentQuestionIndex + 1}
+              questionStatuses={getQuestionStatuses()}
+              onNavigate={handleNavigate}
+            />
+            <div className="border-t p-4">
+              <Button className="w-full" onClick={askToSubmit} disabled={submitLocked || isSubmitting}>Submit Exam</Button>
+              {submitLocked && (
+                <p className="mt-2 text-xs text-muted-foreground" role="status">
+                  You can't submit before the time is over. Your exam is then submitted by itself.
+                </p>
+              )}
+            </div>
+          </aside>
         </div>
       </div>
 
@@ -1227,38 +1146,36 @@ export default function ExamInterface() {
       <AlertDialog open={showSubmitDialog} onOpenChange={setShowSubmitDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-warning" />
-              Submit Examination?
+            <AlertDialogTitle>
+              Submit the exam?
             </AlertDialogTitle>
             <AlertDialogDescription className="space-y-4">
-              <p>Are you sure you want to submit your exam? This action cannot be undone.</p>
-              <div className="bg-muted p-4 rounded-lg space-y-2 text-sm">
+              <p>You can't change your answers after this.</p>
+              <div className="bg-muted p-4 rounded-md space-y-2 text-sm">
                 <div className="flex justify-between">
-                  <span>Total Questions:</span>
+                  <span>Questions</span>
                   <span className="font-medium">{summary.total}</span>
                 </div>
                 <div className="flex justify-between text-success">
-                  <span>Answered:</span>
+                  <span>Answered</span>
                   <span className="font-medium">{summary.answered}</span>
                 </div>
                 <div className="flex justify-between text-destructive">
-                  <span>Not Answered:</span>
+                  <span>Not answered</span>
                   <span className="font-medium">{summary.notAnswered}</span>
                 </div>
-                <div className="flex justify-between text-purple-600">
-                  <span>Marked for Review:</span>
+                <div className="flex justify-between text-purple-700">
+                  <span>Marked for review</span>
                   <span className="font-medium">{summary.markedForReview}</span>
                 </div>
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={isSubmitting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={isSubmitting}>Go back</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => handleSubmit(false)}
               disabled={isSubmitting}
-              className="bg-primary"
             >
               {isSubmitting ? 'Submitting...' : 'Yes, Submit'}
             </AlertDialogAction>
@@ -1276,10 +1193,10 @@ export default function ExamInterface() {
             </AlertDialogTitle>
             <AlertDialogDescription className="space-y-4">
               <p>
-                You have <span className="font-bold text-destructive">{violationCount}</span> violation(s). 
+                You have <span className="font-bold text-destructive">{violationCount}</span> warning(s).
                 {autoSubmitOnViolations 
-                  ? ` After ${maxViolations} violations, your exam will be automatically submitted.`
-                  : ` After ${maxViolations} violations, your exam will be blocked and you cannot continue.`
+                  ? ` After ${maxViolations} warnings your exam is submitted.`
+                  : ` After ${maxViolations} warnings your exam is blocked.`
                 }
               </p>
               <div className="bg-destructive/10 p-4 rounded-lg text-sm">
@@ -1300,7 +1217,7 @@ export default function ExamInterface() {
                 enterFullscreen();
               }}
             >
-              I Understand - Continue Exam
+              Continue exam
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1325,7 +1242,7 @@ export default function ExamInterface() {
               setShowAdminMessageDialog(false);
               enterFullscreen();
             }}>
-              Continue Exam
+              Continue exam
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

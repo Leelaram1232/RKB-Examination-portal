@@ -1,5 +1,7 @@
 import jsPDF from 'jspdf';
-import logoUrl from '@/assets/logo.jpg';
+import { CENTRE } from './centre';
+import { longDate } from './dates';
+import { GOLD, INK, logoData } from './resultPdfs';
 
 export interface CertificateStudent {
   student_name: string;
@@ -14,20 +16,6 @@ export interface CertificateExam {
   exam_code: string;
   exam_date: string;
   total_marks: number;
-}
-
-async function toDataUrl(url: string): Promise<string | null> {
-  try {
-    const blob = await (await fetch(url)).blob();
-    return await new Promise((resolve) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result as string);
-      r.onerror = () => resolve(null);
-      r.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
-  }
 }
 
 const ordinal = (n: number) => {
@@ -48,26 +36,23 @@ export async function generateCertificates(
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
-  const logo = await toDataUrl(logoUrl);
-  const org = opts.organisation || 'RKB Teja Coaching Center';
+  const logo = await logoData();
+  const org = opts.organisation || CENTRE.name;
   const signatory = opts.signatory || 'Exam Coordinator';
-  let dateText = exam.exam_date;
-  try {
-    dateText = new Date(exam.exam_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
-  } catch { /* keep raw */ }
+  const dateText = longDate(exam.exam_date);
 
   students.forEach((s, i) => {
     if (i > 0) doc.addPage();
     // Borders
-    doc.setDrawColor(30, 58, 95);
+    doc.setDrawColor(...INK);
     doc.setLineWidth(2.5);
     doc.rect(8, 8, W - 16, H - 16);
-    doc.setDrawColor(201, 162, 39);
+    doc.setDrawColor(...GOLD);
     doc.setLineWidth(0.8);
     doc.rect(13, 13, W - 26, H - 26);
 
     if (logo) doc.addImage(logo, 'JPEG', W / 2 - 12, 20, 24, 24);
-    doc.setTextColor(30, 58, 95);
+    doc.setTextColor(...INK);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
     doc.text(org.toUpperCase(), W / 2, 52, { align: 'center' });
@@ -85,7 +70,7 @@ export async function generateCertificates(
     doc.setFontSize(28);
     doc.setTextColor(20, 20, 20);
     doc.text(s.student_name.toUpperCase(), W / 2, 103, { align: 'center' });
-    doc.setDrawColor(201, 162, 39);
+    doc.setDrawColor(...GOLD);
     doc.setLineWidth(0.5);
     doc.line(W / 2 - 70, 106, W / 2 + 70, 106);
 

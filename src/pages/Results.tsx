@@ -1,141 +1,62 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Award, Calendar, ExternalLink, Trophy } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Loading } from '@/components/Loading';
 import { PublicLayout } from '@/components/layout/PublicLayout';
+import { shortDate } from '@/lib/dates';
+import { supabase } from '@/lib/supabase';
 
 interface PublishedExam {
   id: string;
   exam_name: string;
-  exam_code: string;
   exam_date: string;
   results_published_at: string | null;
-  total_marks: number;
+  app_test_id: string | null;
+  public_registration: boolean | null;
 }
 
 export default function Results() {
-  const [publishedExams, setPublishedExams] = useState<PublishedExam[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [exams, setExams] = useState<PublishedExam[] | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const fetchPublishedResults = async () => {
-      const { data, error } = await supabase
-        .from('exams')
-        .select('*')
-        .eq('results_published', true)
-        .order('results_published_at', { ascending: false });
-
-      if (!error && data) {
-        // Results of exams only for the RKB app are shown in the app.
-        setPublishedExams(data.filter((exam) => !exam.app_test_id || exam.public_registration));
-      }
-      setIsLoading(false);
-    };
-
-    fetchPublishedResults();
-  }, []);
-
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
+    supabase.from('exams').select('*').eq('results_published', true).order('results_published_at', { ascending: false }).then(({ data, error }) => {
+      setFailed(!!error);
+      // Results of exams only for the RKB app are shown in the app.
+      setExams(((data ?? []) as unknown as PublishedExam[]).filter((e) => !e.app_test_id || e.public_registration));
     });
-  };
+  }, []);
 
   return (
     <PublicLayout>
-      <div className="container mx-auto px-4 py-8">
-        {/* Header */}
-        <div className="text-center mb-10">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-primary/10 rounded-full mb-4">
-            <Trophy className="w-8 h-8 text-primary" />
-          </div>
-          <h1 className="text-3xl font-bold text-foreground mb-2">Examination Results</h1>
-          <p className="text-muted-foreground max-w-2xl mx-auto">
-            View and download your scorecard for published examination results. 
-            Login with your registered email and date of birth to access your result.
-          </p>
-        </div>
+      <div className="mx-auto max-w-4xl px-4 py-10 sm:py-14">
+        <h1 className="text-3xl font-semibold">Results</h1>
+        <p className="mt-3 max-w-xl text-muted-foreground">Open your exam and log in with your email and date of birth to see your marks, rank and answers.</p>
 
-        {/* Loading State */}
-        {isLoading ? (
-          <div className="flex items-center justify-center py-16">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
-          </div>
-        ) : publishedExams.length === 0 ? (
-          /* Empty State */
-          <Card className="max-w-md mx-auto">
-            <CardContent className="pt-8 pb-8 text-center">
-              <Award className="w-16 h-16 text-muted-foreground/50 mx-auto mb-4" />
-              <h3 className="text-lg font-semibold text-foreground mb-2">No Results Published Yet</h3>
-              <p className="text-muted-foreground">
-                Results will appear here once they are published by the administrator.
+        <section aria-label="Published results" className="mt-8 rounded-md border bg-card">
+          {!exams ? <Loading className="min-h-[12rem]" /> : exams.length ? (
+            <ul className="divide-y">
+              {exams.map((exam) => (
+                <li key={exam.id} className="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
+                  <div>
+                    <h2 className="font-semibold">{exam.exam_name}</h2>
+                    <p className="mt-0.5 text-sm text-muted-foreground">
+                      Exam on {shortDate(exam.exam_date)}{exam.results_published_at && `, results on ${shortDate(exam.results_published_at)}`}
+                    </p>
+                  </div>
+                  <Button asChild variant="outline"><Link to={`/results/${exam.id}/login`}>See my result</Link></Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="px-6 py-12">
+              <p className="font-semibold">{failed ? 'The results could not be loaded' : 'No results yet'}</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {failed ? 'Check your internet connection and open this page again.' : 'Each exam is listed here when its results are published.'}
               </p>
-            </CardContent>
-          </Card>
-        ) : (
-          /* Results Grid */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {publishedExams.map((exam) => (
-              <Card key={exam.id} className="hover:shadow-lg transition-shadow">
-                <CardHeader>
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <CardTitle className="text-lg">{exam.exam_name}</CardTitle>
-                      <CardDescription className="mt-1">
-                        Code: {exam.exam_code}
-                      </CardDescription>
-                    </div>
-                    <Badge variant="secondary" className="bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400">
-                      Published
-                    </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2 text-sm">
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Calendar className="w-4 h-4" />
-                      <span>Exam Date: {formatDate(exam.exam_date)}</span>
-                    </div>
-                    {exam.results_published_at && (
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Award className="w-4 h-4" />
-                        <span>Published: {formatDate(exam.results_published_at)}</span>
-                      </div>
-                    )}
-                    <div className="text-muted-foreground">
-                      Total Marks: {exam.total_marks}
-                    </div>
-                  </div>
-
-                  <Button asChild className="w-full gap-2">
-                    <Link to={`/results/${exam.id}/login`}>
-                      <ExternalLink className="w-4 h-4" />
-                      View Result
-                    </Link>
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-
-        {/* Info Section */}
-        <Card className="mt-10 bg-muted/30">
-          <CardContent className="py-6">
-            <h3 className="font-semibold text-foreground mb-3">How to View Your Result</h3>
-            <ol className="list-decimal list-inside space-y-2 text-sm text-muted-foreground">
-              <li>Click on "View Result" for the exam you want to check.</li>
-              <li>Enter your registered email address.</li>
-              <li>Enter your password (Date of Birth in DDMMYY format, e.g., 15012000 for 15th Jan 2000).</li>
-              <li>View and download your scorecard.</li>
-            </ol>
-          </CardContent>
-        </Card>
+            </div>
+          )}
+        </section>
       </div>
     </PublicLayout>
   );

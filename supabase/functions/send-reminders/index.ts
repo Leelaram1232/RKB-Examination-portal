@@ -1,8 +1,9 @@
 // deno-lint-ignore-file no-explicit-any
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON from Supabase / AI providers */
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { requireAdmin, escapeHtml } from '../_shared/auth.ts';
-import { sendEmail, siteUrl } from '../_shared/mailer.ts';
+import { requireAdmin } from '../_shared/auth.ts';
+import { sendEach, sendEmail } from '../_shared/mailer.ts';
+import { examReminder } from '../_shared/mails.ts';
 
 /**
  * send-reminders (service role or admin)
@@ -29,24 +30,6 @@ function istDate(offsetDays: number) {
   return ist.toISOString().slice(0, 10);
 }
 
-function reminderHtml(name: string, exam: any, link: string) {
-  return `<!DOCTYPE html><html><body style="font-family:Segoe UI,Arial,sans-serif;background:#f4f4f4;padding:20px">
-<table width="600" align="center" style="background:#fff;border-radius:8px;padding:28px">
-<tr><td>
-<h2 style="color:#1976D2;margin:0 0 16px">Your exam is tomorrow</h2>
-<p>Dear <strong>${escapeHtml(name)}</strong>,</p>
-<p>This is a reminder that <strong>${escapeHtml(exam.exam_name)}</strong> is scheduled for
-<strong>${escapeHtml(exam.exam_date)}</strong> at <strong>${escapeHtml(exam.exam_time)}</strong>.</p>
-<ul style="line-height:1.8;color:#444">
-<li>Log in 15 minutes early with your email and date of birth (DDMMYY).</li>
-<li>Check your camera, microphone and internet connection today.</li>
-<li>Sit alone in a quiet, well-lit room. Keep phones away.</li>
-</ul>
-<p style="text-align:center;margin:24px 0"><a href="${link}" style="background:#1976D2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:600">Download Hall Ticket</a></p>
-<p style="color:#777;font-size:13px">RKB Exam Portal</p>
-</td></tr></table></body></html>`;
-}
-
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   const denied = await requireAdmin(req, corsHeaders);
@@ -56,7 +39,7 @@ Deno.serve(async (req) => {
     const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
     const body = await req.json().catch(() => ({}));
 
-    let examQuery = supabase.from('exams').select('id, exam_name, exam_date, exam_time, reminders_enabled');
+    let examQuery = supabase.from('exams').select('id, exam_name, exam_date, exam_time, duration_minutes, reminders_enabled');
     examQuery = body?.exam_id ? examQuery.eq('id', body.exam_id) : examQuery.eq('exam_date', istDate(1)).eq('reminders_enabled', true);
     const { data: exams, error } = await examQuery;
     if (error) return json({ success: false, error: error.message }, 500);
@@ -76,22 +59,20 @@ Deno.serve(async (req) => {
 
       const { data: regs } = await supabase
         .from('registrations')
-        .select('student_id, profiles:student_id ( full_name, email )')
+        .select('student_id, registration_number, exam_password, profiles:student_id ( full_name, email )')
         .eq('exam_id', exam.id)
         .eq('approval_status', 'approved')
         .limit(MAX_EMAILS_PER_RUN);
 
-      const link = `${siteUrl()}/exam/${exam.id}/hall-ticket`;
-      let sent = 0;
-      let failed = 0;
-      for (const r of regs || []) {
-        const p: any = Array.isArray((r as any).profiles) ? (r as any).profiles[0] : (r as any).profiles;
-        if (!p?.email) { failed++; continue; }
-        const ok = await sendEmail(p.email, `Reminder: ${exam.exam_name} is tomorrow`, reminderHtml(p.full_name || 'Student', exam, link))
-          .catch(() => false);
-        if (ok) sent++; else failed++;
-        await new Promise((res) => setTimeout(res, 150));
-      }
+      // Students added by the RKB app have no email here. The app reminds them.
+      const list = (regs || [])
+        .map((r: any) => ({ ...r, profile: Array.isArray(r.profiles) ? r.profiles[0] : r.profiles }))
+        .filter((r: any) => r.profile?.email);
+      const when = exam.exam_date === istDate(1) ? 'tomorrow' : 'soon';
+      const { sent, failed } = await sendEach(list, (r: any) => {
+        const mail = examReminder({ name: r.profile.full_name, email: r.profile.email, registrationNumber: r.registration_number }, exam, when, r.exam_password);
+        return sendEmail(r.profile.email, mail.subject, mail.html);
+      });
       await supabase.from('reminder_log').update({ recipients: sent, failed }).eq('id', claim.id);
       report.push({ exam_id: exam.id, exam_name: exam.exam_name, sent, failed });
     }

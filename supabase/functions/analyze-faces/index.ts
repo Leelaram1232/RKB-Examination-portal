@@ -76,93 +76,8 @@ Rules:
   };
 }
 
-async function callLovableGatewayVision(params: {
-  lovableApiKey: string;
-  imageDataUrl: string;
-}): Promise<FaceAnalysis> {
-  const { lovableApiKey, imageDataUrl } = params;
-
-  const aiResponse = await fetch('https://ai.gateway.lovable.dev/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${lovableApiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model: 'google/gemini-2.5-flash',
-      messages: [
-        {
-          role: 'system',
-          content: `You are an exam proctoring AI that analyzes webcam images to detect:
-1. Number of faces visible in the image
-2. Whether the primary face is looking at the screen
-3. Any suspicious objects (phones, papers, other devices)
-
-Respond ONLY with a JSON object in this exact format:
-{
-  "face_count": number,
-  "looking_at_screen": boolean,
-  "head_rotation": "none" | "slight" | "significant",
-  "suspicious_objects": string[],
-  "confidence": number
-}
-
-IMPORTANT:
-- face_count: 0 if no face, 1 if one face, 2+ if multiple faces
-- looking_at_screen: true if the person appears to be looking at the camera/screen
-- head_rotation: "none" for facing camera, "slight" for minor turn, "significant" for looking away
-- suspicious_objects: list any visible phones, papers, books, other people, etc.
-- confidence: your confidence in the analysis (0.0 to 1.0)`,
-        },
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: 'Analyze this webcam image from an exam proctoring session.' },
-            { type: 'image_url', image_url: { url: imageDataUrl } },
-          ],
-        },
-      ],
-      max_tokens: 500,
-    }),
-  });
-
-  if (!aiResponse.ok) {
-    const errorText = await aiResponse.text();
-    throw new Error(`Lovable gateway error ${aiResponse.status}: ${errorText}`);
-  }
-
-  const aiData = await aiResponse.json();
-  const content = aiData.choices?.[0]?.message?.content || '';
-
-  try {
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      const analysis = JSON.parse(jsonMatch[0]) as Partial<FaceAnalysis>;
-      return {
-        face_count: typeof analysis.face_count === 'number' ? analysis.face_count : 1,
-        looking_at_screen: typeof analysis.looking_at_screen === 'boolean' ? analysis.looking_at_screen : true,
-        head_rotation:
-          analysis.head_rotation === 'none' || analysis.head_rotation === 'slight' || analysis.head_rotation === 'significant'
-            ? analysis.head_rotation
-            : 'none',
-        suspicious_objects: Array.isArray(analysis.suspicious_objects)
-          ? analysis.suspicious_objects.filter((s) => typeof s === 'string').slice(0, 10)
-          : [],
-        confidence: typeof analysis.confidence === 'number' ? Math.max(0, Math.min(1, analysis.confidence)) : 0.5,
-      };
-    }
-  } catch {
-    // fall through to default
-  }
-
-  return {
-    face_count: 1,
-    looking_at_screen: true,
-    head_rotation: 'none',
-    suspicious_objects: [],
-    confidence: 0.5,
-  };
-}
+/** When the check cannot run, nothing is held against the student. */
+const UNSURE: FaceAnalysis = { face_count: 1, looking_at_screen: true, head_rotation: 'none', suspicious_objects: [], confidence: 0.4 };
 
 Deno.serve(async (req) => {
   console.log('=== ANALYZE FACES START ===');
@@ -174,7 +89,6 @@ Deno.serve(async (req) => {
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const lovableApiKey = Deno.env.get('LOVABLE_API_KEY') || '';
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
@@ -208,40 +122,11 @@ Deno.serve(async (req) => {
       );
     }
 
-    // Use Groq vision if configured; otherwise fall back to Lovable gateway
-    let analysis: FaceAnalysis;
+    let analysis = UNSURE;
     try {
-      if (groqKeys().length) {
-        analysis = await callVision(data.image_data);
-        console.log('[FACES] Vision analysis:', analysis);
-      } else {
-        analysis = await callLovableGatewayVision({ lovableApiKey, imageDataUrl: data.image_data });
-        console.log('[FACES] Gateway analysis:', analysis);
-      }
+      if (groqKeys().length) analysis = await callVision(data.image_data);
     } catch (e) {
-      console.error('[FACES] Primary analysis failed, attempting fallback:', e);
-      try {
-        if (lovableApiKey) {
-          analysis = await callLovableGatewayVision({ lovableApiKey, imageDataUrl: data.image_data });
-        } else {
-          analysis = {
-            face_count: 1,
-            looking_at_screen: true,
-            head_rotation: 'none',
-            suspicious_objects: [],
-            confidence: 0.4,
-          };
-        }
-      } catch (e2) {
-        console.error('[FACES] Fallback analysis failed:', e2);
-        analysis = {
-          face_count: 1,
-          looking_at_screen: true,
-          head_rotation: 'none',
-          suspicious_objects: [],
-          confidence: 0.4,
-        };
-      }
+      console.error('[FACES] Analysis failed:', e);
     }
 
     // Determine violations (do NOT write to DB here; ExamInterface is the source of truth for violations/count)

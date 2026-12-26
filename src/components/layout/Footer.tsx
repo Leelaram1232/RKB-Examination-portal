@@ -1,60 +1,27 @@
 import { Link } from 'react-router-dom';
-import { BookOpen } from 'lucide-react';
+import { CENTRE } from '@/lib/centre';
 
-export const Footer = () => {
-  return (
-    <footer className="bg-primary text-primary-foreground py-8 mt-auto">
-      <div className="container mx-auto px-4">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
-          {/* About */}
-          <div>
-            <div className="flex items-center gap-2 mb-4">
-              <BookOpen className="w-5 h-5" />
-              <h3 className="font-semibold">RKB Examination Portal</h3>
-            </div>
-            <p className="text-sm text-primary-foreground/80">
-              Official examination portal for conducting 
-              secure and transparent examinations nationwide.
-            </p>
-          </div>
+const link = 'hover:text-foreground hover:underline';
 
-          {/* Quick Links */}
-          <div>
-            <h3 className="font-semibold mb-4">Quick Links</h3>
-            <ul className="space-y-2 text-sm text-primary-foreground/80">
-              <li><Link to="/" className="hover:text-primary-foreground transition-colors">View Examinations</Link></li>
-              <li><Link to="/results" className="hover:text-primary-foreground transition-colors">View Results</Link></li>
-            </ul>
-          </div>
-
-          {/* Policies */}
-          <div>
-            <h3 className="font-semibold mb-4">Policies</h3>
-            <ul className="space-y-2 text-sm text-primary-foreground/80">
-              <li><Link to="/terms" className="hover:text-primary-foreground transition-colors">Terms & Conditions</Link></li>
-              <li><Link to="/refund-policy" className="hover:text-primary-foreground transition-colors">Cancellation & Refund Policy</Link></li>
-            </ul>
-          </div>
-
-          {/* Contact */}
-          <div>
-            <h3 className="font-semibold mb-4">Contact Information</h3>
-            <ul className="space-y-2 text-sm text-primary-foreground/80">
-              <li>Email: support@rkb.edu.in</li>
-              <li>Phone: 1800-XXX-XXXX (Toll Free)</li>
-              <li>Working Hours: Mon-Sat, 9:00 AM - 6:00 PM</li>
-            </ul>
-          </div>
-        </div>
-
-        <div className="border-t border-primary-foreground/20 mt-8 pt-6 text-center text-sm text-primary-foreground/60">
-          <p>© {new Date().getFullYear()} RKB Examination Portal. All rights reserved.</p>
-          <div className="mt-2 space-x-4">
-            <Link to="/terms" className="hover:text-primary-foreground transition-colors">Terms</Link>
-            <Link to="/refund-policy" className="hover:text-primary-foreground transition-colors">Refund Policy</Link>
-          </div>
-        </div>
-      </div>
-    </footer>
-  );
-};
+export const Footer = () => (
+  <footer className="no-print mt-auto border-t bg-card text-sm text-muted-foreground">
+    <div className="mx-auto grid max-w-6xl gap-8 px-4 py-10 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr]">
+      <address className="not-italic leading-relaxed">
+        <p className="mb-1 font-semibold text-foreground">{CENTRE.name}</p>
+        {CENTRE.address.map((line) => <p key={line}>{line}</p>)}
+        <p className="mt-3">Phone: <a className={link} href={`tel:+91${CENTRE.phone}`}>{CENTRE.phone}</a></p>
+        <p>Email: <a className={link} href={`mailto:${CENTRE.email}`}>{CENTRE.email}</a></p>
+      </address>
+      <ul className="space-y-2">
+        <li><Link to="/" className={link}>Exams</Link></li>
+        <li><Link to="/results" className={link}>Results</Link></li>
+      </ul>
+      <ul className="space-y-2">
+        <li><Link to="/terms" className={link}>Terms and conditions</Link></li>
+        <li><Link to="/refund-policy" className={link}>Cancellation and refunds</Link></li>
+        <li><Link to="/admin/login" className={link}>Staff login</Link></li>
+      </ul>
+    </div>
+    <p className="mx-auto max-w-6xl border-t px-4 py-4 text-xs">© {new Date().getFullYear()} {CENTRE.name}</p>
+  </footer>
+);

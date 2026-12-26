@@ -87,28 +87,22 @@ export function QuestionPanel({
   return (
     <div className="space-y-6">
       {/* Question Header */}
-      <div className="flex items-start justify-between">
-        <div className="flex items-center gap-3">
-          <span className="flex items-center justify-center w-10 h-10 rounded-full bg-primary text-primary-foreground font-bold">
-            {displayNumber ?? question.question_number}
-          </span>
-          <div>
-            <span className="text-sm text-muted-foreground">{question.section_name}</span>
-            <span className="ml-2 text-sm font-medium text-primary">
-              (+{question.marks}{question.negative_marks != null ? `, ${question.negative_marks > 0 ? `-${question.negative_marks}` : 'no negative'}` : ' marks'})
-            </span>
-            {isMulti && <span className="block text-sm font-medium">One or more options may be correct. Choose all of them.</span>}
-          </div>
-        </div>
-        {isMarkedForReview && (
-          <span className="px-2 py-1 text-xs font-medium bg-purple-100 text-purple-700 rounded">
-            Marked for Review
-          </span>
-        )}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b pb-3">
+        <h2 className="text-base font-semibold">
+          Question {displayNumber ?? question.question_number}
+          {isMarkedForReview && <span className="ml-3 text-sm font-medium text-purple-700">Marked for review</span>}
+        </h2>
+        <span className="text-sm text-muted-foreground">
+          Marks: <span className="font-medium text-success">+{question.marks}</span>
+          {question.negative_marks != null && (question.negative_marks > 0
+            ? <span className="font-medium text-destructive"> / -{question.negative_marks}</span>
+            : ', no negative marks')}
+        </span>
+        {isMulti && <p className="w-full text-sm font-medium">One or more options may be correct. Choose all of them.</p>}
       </div>
 
       {/* Question Text */}
-      <div className="text-lg leading-relaxed p-4 bg-secondary/50 rounded-lg border">
+      <div className="text-lg leading-relaxed">
         {questionHasLatex ? (
           <MathRenderer content={questionText} />
         ) : (
@@ -134,10 +128,10 @@ export function QuestionPanel({
           <input
             id={`answer-${question.id}`}
             type="text"
-            className="w-full px-3 py-2 border rounded-md bg-background"
+            className="w-full max-w-xs rounded-md border border-input bg-white px-3 py-2 text-lg tabular-nums"
+            autoComplete="off"
             value={textAnswer || ''}
             onChange={(e) => onChangeTextAnswer?.(e.target.value)}
-            placeholder="Type your answer here"
           />
         </div>
       ) : (
@@ -146,7 +140,7 @@ export function QuestionPanel({
           role={isMulti ? 'group' : 'radiogroup'}
           value={options.find((o) => o.answerKey === selectedOption)?.key || ''}
           onValueChange={(displayKey) => onSelectOption(options.find((o) => o.key === displayKey)?.answerKey || displayKey)}
-          className="space-y-3"
+          className="gap-0 divide-y rounded-md border"
         >
           {options.map((option) => {
             const optionHasLatex = containsLatex(option.value);
@@ -155,10 +149,8 @@ export function QuestionPanel({
               <div
                 key={option.key}
                 className={cn(
-                  'flex items-start gap-3 p-4 rounded-lg border-2 cursor-pointer transition-all',
-                  isChosen(option.answerKey)
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border hover:border-muted-foreground/50 hover:bg-muted/50'
+                  'flex cursor-pointer items-start gap-3 px-4 py-3',
+                  isChosen(option.answerKey) ? 'bg-gold/15' : 'hover:bg-muted/50'
                 )}
                 onClick={() => onSelectOption(option.answerKey)}
               >
@@ -174,14 +166,14 @@ export function QuestionPanel({
                   <RadioGroupItem
                     value={option.key}
                     id={`option-${option.key}`}
-                    className="mt-0.5"
+                    className="mt-1"
                   />
                 )}
                 <Label
                   htmlFor={isMulti ? undefined : `option-${option.key}`}
                   className="flex-1 cursor-pointer text-base leading-relaxed"
                 >
-                  <span className="font-semibold mr-2">({option.key})</span>
+                  <span className="mr-2 font-semibold">{option.key}.</span>
                   {optionHasLatex ? (
                     <MathRenderer content={option.value} />
                   ) : (

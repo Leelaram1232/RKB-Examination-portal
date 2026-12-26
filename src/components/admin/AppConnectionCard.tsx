@@ -82,7 +82,7 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
             {showSync ? (
               <p className={sync.ok ? 'text-muted-foreground' : 'text-destructive'}>
                 {sync.ok
-                  ? <><CheckCircle className="inline w-4 h-4 mr-1 text-green-600" />Results are in the app: {sync.sent} with marks, {sync.absent} absent.</>
+                  ? <><CheckCircle className="inline w-4 h-4 mr-1 text-success" />Results are in the app: {sync.sent} with marks, {sync.absent} absent.</>
                   : <><AlertCircle className="inline w-4 h-4 mr-1" />The app does not have the latest changes.</>}
                 {sync.message ? ` ${sync.message}` : ''}
               </p>
@@ -96,7 +96,7 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
               </p>
             )}
             {showSync && sync.unfinished > 0 && (
-              <p className="text-amber-700 dark:text-amber-400">
+              <p className="text-warning ">
                 {sync.unfinished} student(s) started but have no result, so the app shows nothing for them. Check Manage Sessions, then send again.
               </p>
             )}

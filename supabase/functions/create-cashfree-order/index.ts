@@ -26,9 +26,6 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     
-    // Webhook URL (function is deployed here)
-    const lovableCloudUrl = supabaseUrl;
-    
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     // Step 1: Fetch registration from 'registrations' table
@@ -142,8 +139,7 @@ Deno.serve(async (req) => {
       },
       order_meta: {
         return_url: `${returnBase}/payment-status?order_id=${orderId}&registration_id=${registration_id}`,
-        // Webhook goes to Lovable Cloud where cashfree-webhook function is deployed
-        notify_url: `${lovableCloudUrl}/functions/v1/cashfree-webhook`,
+        notify_url: `${supabaseUrl}/functions/v1/cashfree-webhook`,
       },
     };
 

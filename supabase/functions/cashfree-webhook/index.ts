@@ -1,4 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { inBackground } from '../_shared/mailer.ts';
+import { sendRegistrationMail } from '../_shared/registrationMail.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -128,11 +130,7 @@ Deno.serve(async (req) => {
 
     await supabase.from('registrations').update(updateData).eq('id', registrationId);
 
-    if (paymentStatus === 'completed') {
-      await supabase.functions.invoke('finalize-registration', {
-        body: { type: 'payment_success', registration_id: registrationId }
-      }).catch(console.error);
-    }
+    if (paymentStatus === 'completed') inBackground(sendRegistrationMail(supabase, registrationId, 'payment_success'));
 
     return new Response('OK', { status: 200, headers: corsHeaders });
   } catch (error) {

@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Save, CheckCircle, XCircle, Minus, RefreshCw, Loader2 } from 'lucide-react';
+import { CheckCircle, XCircle, Minus, Loader2 } from 'lucide-react';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { MathRenderer } from '@/components/exam/MathRenderer';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   Table,
   TableBody,
@@ -24,6 +24,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
 import { answerKey, judgeAnswer, optionLetters } from '../../../supabase/functions/_shared/scoring';
+import { Figures } from '@/components/admin/Figures';
 
 interface Question {
   id: string;
@@ -55,8 +56,6 @@ interface SessionInfo {
 }
 
 export default function StudentAnswerReview() {
-  console.error('[CRITICAL DEBUG] StudentAnswerReview.tsx v4 LOADED');
-  
   const { sessionId } = useParams<{ sessionId: string }>();
   const navigate = useNavigate();
   const [sessionInfo, setSessionInfo] = useState<SessionInfo | null>(null);
@@ -69,15 +68,11 @@ export default function StudentAnswerReview() {
   const [activeSection, setActiveSection] = useState<string>('all');
 
   useEffect(() => {
-    // Alert to confirm code is actually running on the client
-    console.error('[StudentAnswerReview] COMPONENT MOUNTED');
-    
     const fetchData = async () => {
       if (!sessionId) return;
       setIsLoading(true);
 
       try {
-        console.log(`[StudentAnswerReview] Step 1: Fetching session ${sessionId}`);
         
         // 1. Fetch the Session first (minimal columns)
         const { data: sessionData, error: sessionErr } = await supabase
@@ -88,8 +83,6 @@ export default function StudentAnswerReview() {
 
         if (sessionErr) throw new Error(`Session Fetch Error: ${sessionErr.message}`);
         if (!sessionData) throw new Error('Session record not found in database.');
-
-        console.log(`[StudentAnswerReview] Step 2: Fetching registration ${sessionData.registration_id}`);
 
         // 2. Fetch the Registration details (NO JOINS AT ALL)
         const { data: regData, error: regErr } = await supabase
@@ -104,7 +97,6 @@ export default function StudentAnswerReview() {
         const reg: any = regData;
         
         // 3. Fetch Student Profile separately (NO JOINS)
-        console.log(`[StudentAnswerReview] Step 3: Fetching profile ${reg.student_id}`);
         const { data: profileData, error: profileErr } = await supabase
           .from('profiles')
           .select('full_name')
@@ -113,7 +105,6 @@ export default function StudentAnswerReview() {
         if (profileErr) console.warn('[StudentAnswerReview] Could not fetch student profile:', profileErr);
 
         // 4. Fetch Exam Name separately (NO JOINS)
-        console.log(`[StudentAnswerReview] Step 4: Fetching exam ${reg.exam_id}`);
         const { data: examData, error: examErr } = await supabase
           .from('exams')
           .select('exam_name')
@@ -122,7 +113,6 @@ export default function StudentAnswerReview() {
         if (examErr) console.warn('[StudentAnswerReview] Could not fetch exam name:', examErr);
 
         // 5. Fetch Questions
-        console.log('[StudentAnswerReview] Step 5: Fetching questions');
         const { data: questionsData, error: qErr } = await supabase
           .from('questions')
           .select('*')
@@ -131,14 +121,11 @@ export default function StudentAnswerReview() {
         if (qErr) throw qErr;
 
         // 6. Fetch Answers
-        console.log('[StudentAnswerReview] Step 6: Fetching answers');
         const { data: answersData, error: aErr } = await supabase
           .from('student_answers')
           .select('*')
           .eq('session_id', sessionId);
         if (aErr) throw aErr;
-
-        console.log('[StudentAnswerReview] SUCCESS: All steps completed successfully');
 
         setSessionInfo({
           session_id: sessionData.id,
@@ -159,8 +146,7 @@ export default function StudentAnswerReview() {
         
       } catch (error: any) {
         console.error('[StudentAnswerReview] Load Trace Fail:', error);
-        toast.error(`Review Load Fail: ${error.message}`);
-        
+                
         // Fallback strategy: Proxy
         console.warn('Direct fetches failed, trying proxy fallback...');
         await fetchUsingProxy();
@@ -201,7 +187,7 @@ export default function StudentAnswerReview() {
         setOriginalAnswers(new Map(answersMap));
       } catch (err: any) {
         console.error('[StudentAnswerReview] Fallback proxy error:', err);
-        // We already showing the main error toast, so we just log this
+        toast.error('The answers could not be loaded. Reload this page.');
       }
     };
 
@@ -371,7 +357,7 @@ export default function StudentAnswerReview() {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Answer Review" description="Loading...">
+      <AdminLayout title="Student's answers">
         <div className="flex items-center justify-center h-64">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
         </div>
@@ -380,68 +366,22 @@ export default function StudentAnswerReview() {
   }
 
   if (!sessionInfo) {
-    return null;
+    return <AdminLayout title="Student's answers"><p className="text-muted-foreground">This exam attempt was not found.</p></AdminLayout>;
   }
 
   return (
     <AdminLayout 
-      title="Manual Answer Review" 
-      description={`Review and correct answers for ${sessionInfo.student_name}`}
+      title={sessionInfo.student_name}
+      description={`${sessionInfo.registration_number}, ${sessionInfo.exam_name}`}
     >
-      {/* Back Button */}
-      <Button
-        variant="ghost"
-        onClick={() => {
-          if (sessionInfo?.exam_id) {
-            navigate(`/admin/results/${sessionInfo.exam_id}`);
-          } else {
-            navigate('/admin/results');
-          }
-        }}
-        className="mb-6"
-      >
-        <ArrowLeft className="w-4 h-4 mr-2" />
-        Back
-      </Button>
+      <Figures items={[
+        ['Questions', stats.total],
+        ['Answered', stats.answered],
+        ['Correct', stats.correct],
+        ['Wrong', stats.wrong],
+      ]} />
 
-      {/* DEBUG WARNING - Only visible if reloading worked */}
-      <div className="bg-yellow-100 border-l-4 border-yellow-500 p-4 mb-6">
-        <p className="font-bold text-yellow-700">DEBUG MODE ACTIVE (v4)</p>
-        <p className="text-sm text-yellow-600">If you see this, the latest code is loaded. We are now using the Edge Function Proxy.</p>
-      </div>
-
-      {/* Student Info */}
-      <Card className="mb-6">
-        <CardHeader>
-          <CardTitle>{sessionInfo.student_name}</CardTitle>
-          <CardDescription>
-            {sessionInfo.registration_number} | {sessionInfo.exam_name}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="text-center">
-              <p className="text-2xl font-bold">{stats.total}</p>
-              <p className="text-sm text-muted-foreground">Total Questions</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-bold text-blue-600">{stats.answered}</p>
-              <p className="text-sm text-muted-foreground">Answered</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-bold text-green-600">{stats.correct}</p>
-              <p className="text-sm text-muted-foreground">Correct</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-bold text-red-600">{stats.wrong}</p>
-              <p className="text-sm text-muted-foreground">Wrong</p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Actions */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="my-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex gap-2">
           {sections.map(section => (
             <Button
@@ -450,35 +390,36 @@ export default function StudentAnswerReview() {
               size="sm"
               onClick={() => setActiveSection(section)}
             >
-              {section === 'all' ? 'All Sections' : section}
+              {section === 'all' ? 'All' : section}
             </Button>
           ))}
         </div>
         <div className="flex gap-2">
+          <Button variant="outline" onClick={() => navigate(sessionInfo.exam_id ? `/admin/results/${sessionInfo.exam_id}` : '/admin/results')}>Results</Button>
           <Button onClick={handleSaveAnswers} disabled={isSaving}>
-            {isSaving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
-            Save Answers
+            {isSaving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            Save and recalculate
           </Button>
-          <Button variant="secondary" onClick={handleRecalculate} disabled={isRecalculating}>
-            {isRecalculating ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <RefreshCw className="w-4 h-4 mr-2" />}
-            Recalculate Result
+          <Button variant="outline" onClick={handleRecalculate} disabled={isRecalculating}>
+            {isRecalculating ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
+            Recalculate
           </Button>
         </div>
       </div>
 
       {/* Questions Table */}
       <Card>
-        <CardContent className="pt-6">
+        <CardContent className="p-0">
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-16">Q.No</TableHead>
-                  <TableHead className="w-24">Section</TableHead>
+                  <TableHead className="w-24">Subject</TableHead>
                   <TableHead>Question</TableHead>
-                  <TableHead className="w-24 text-center">Correct</TableHead>
-                  <TableHead className="w-48 text-center">Student Answer</TableHead>
-                  <TableHead className="w-24 text-center">Status</TableHead>
+                  <TableHead className="w-24 text-center">Key</TableHead>
+                  <TableHead className="w-48 text-center">Student's answer</TableHead>
+                  <TableHead className="w-24 text-center">Result</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -491,32 +432,30 @@ export default function StudentAnswerReview() {
                       <TableRow key={question.id}>
                         <TableCell className="font-medium">{question.question_number}</TableCell>
                         <TableCell>
-                          <Badge variant="outline">{question.section_name}</Badge>
+                          {question.section_name}
                         </TableCell>
                         <TableCell>
                           <div className="max-w-lg">
-                            <p className="text-sm line-clamp-2">{question.question_text}</p>
+                            <MathRenderer content={question.question_text} className="text-sm" />
                             {type !== 'NUMERICAL' ? (
                               <div className="mt-1 text-xs text-muted-foreground space-x-2">
-                                <span className={answerKey(question)?.includes('A') ? 'font-bold text-green-600' : ''}>A: {question.option_a?.substring(0, 20)}</span>
-                                <span className={answerKey(question)?.includes('B') ? 'font-bold text-green-600' : ''}>B: {question.option_b?.substring(0, 20)}</span>
-                                <span className={answerKey(question)?.includes('C') ? 'font-bold text-green-600' : ''}>C: {question.option_c?.substring(0, 20)}</span>
-                                <span className={answerKey(question)?.includes('D') ? 'font-bold text-green-600' : ''}>D: {question.option_d?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('A') ? 'font-bold text-success' : ''}>A: {question.option_a?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('B') ? 'font-bold text-success' : ''}>B: {question.option_b?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('C') ? 'font-bold text-success' : ''}>C: {question.option_c?.substring(0, 20)}</span>
+                                <span className={answerKey(question)?.includes('D') ? 'font-bold text-success' : ''}>D: {question.option_d?.substring(0, 20)}</span>
                               </div>
                             ) : (
-                              <Badge variant="secondary" className="mt-1 text-[10px]">Text/Character Answer</Badge>
+                              <span className="text-xs text-muted-foreground">Number answer</span>
                             )}
                           </div>
                         </TableCell>
                         <TableCell className="text-center">
                           {type !== 'NUMERICAL' ? (
-                            <Badge className="bg-green-600">{answerKey(question)}</Badge>
+                            <span className="font-semibold">{answerKey(question)}</span>
                           ) : (
-                            <div className="max-w-[150px] overflow-hidden text-ellipsis whitespace-nowrap">
-                              <Badge className="bg-green-600 border-none px-2 py-0.5 text-[10px]">
+                            <span className="font-semibold">
                                 {question.correct_answer || question.correct_option || '-'}
-                              </Badge>
-                            </div>
+                            </span>
                           )}
                         </TableCell>
                         <TableCell>
@@ -555,13 +494,13 @@ export default function StudentAnswerReview() {
                         </TableCell>
                         <TableCell className="text-center">
                           {status === 'correct' && (
-                            <CheckCircle className="w-5 h-5 text-green-600 inline" />
+                            <CheckCircle className="w-5 h-5 text-success inline" />
                           )}
                           {status === 'partial' && (
-                            <span title="Partly correct"><CheckCircle className="w-5 h-5 text-amber-500 inline" /></span>
+                            <span title="Partly correct"><CheckCircle className="w-5 h-5 text-warning inline" /></span>
                           )}
                           {status === 'wrong' && (
-                            <XCircle className="w-5 h-5 text-red-600 inline" />
+                            <XCircle className="w-5 h-5 text-destructive inline" />
                           )}
                           {status === 'unanswered' && (
                             <Minus className="w-5 h-5 text-muted-foreground inline" />

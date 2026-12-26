@@ -29,7 +29,7 @@ npx supabase@2 start                 # starts Postgres, Auth, Storage, Studio (f
 npx supabase@2 status                # prints API URL, anon key, service_role key, Studio URL
 ```
 
-The first `start` applies all migrations to a fresh database. **This is itself test #1**: if any migration fails, note the file and error and send it to me — the migrations were generated over time by Lovable and have never been replayed from scratch.
+The first `start` applies all migrations to a fresh database. **This is itself test #1**: if any migration fails, note the file and error and send it to me.
 
 Create the secrets file for edge functions (gitignored, never commit):
 
@@ -157,7 +157,7 @@ Open DevTools console on the student tab; look for `[proctor]` logs.
 - [ ] Admin Live Monitoring shows camera and screen.
 
 ### 3.6 Accurate OCR
-- [ ] Upload a **digital** PDF paper (text selectable) with Accurate mode → questions, options, LaTeX math correct.
+- [ ] Upload a **digital** PDF paper (text selectable) → questions, options, LaTeX math correct.
 - [ ] Upload a **scanned** PDF → still extracted; low-confidence ones flagged.
 - [ ] Questions with diagrams: hover the image badge → correct crop. Import → the diagram shows in the student exam.
 - [ ] Paper with an answer key page → correct answers filled.

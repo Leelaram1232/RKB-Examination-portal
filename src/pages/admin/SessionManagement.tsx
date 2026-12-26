@@ -1,22 +1,8 @@
 import { useState, useEffect } from 'react';
 import { cn } from '@/lib/utils';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { format } from 'date-fns';
-import { 
-  ArrowLeft, 
-  AlertTriangle, 
-  Play, 
-  StopCircle, 
-  Eye,
-  RefreshCw,
-  Download,
-  User,
-  Clock,
-  Shield,
-  MessageSquare,
-  CheckSquare,
-  RotateCcw
-} from 'lucide-react';
+import { ArrowLeft, AlertTriangle, StopCircle, Eye, RefreshCw, Download, MessageSquare, CheckSquare, RotateCcw } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -54,6 +40,9 @@ import { toast } from 'sonner';
 import { Json } from '@/integrations/supabase/types';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
 import { downloadCsv } from '@/lib/csv';
+import { examSessions } from '@/lib/rows';
+import { Loading } from '@/components/Loading';
+import { Figures } from '@/components/admin/Figures';
 
 interface ExamSession {
   id: string;
@@ -84,18 +73,13 @@ interface Exam {
 }
 
 const PREDEFINED_MESSAGES = [
-  { title: "Head Rotation Detected", content: "“Eyes on Your Own Paper, Please 👀”\nWe noticed frequent head movement. Please keep your face directed toward the screen.\nLooking around won’t help your score… but staying focused will 🙂" },
-  { title: "Talking Detected", content: "“Silent Mode Activated 🤫”\nIt seems like you’re speaking. Kindly maintain complete silence during the exam.\nThis isn’t a podcast recording session — let’s keep it exam-focused!" },
-  { title: "Multiple Faces Detected", content: "“You +1? Not Allowed 🚫”\nMore than one person is visible on camera. Only the registered student must be present.\nPlease ensure you're alone, or the session may be flagged." },
-  { title: "Unauthorized Device Usage", content: "“Extra Gadgets Detected 📱⚠️”\nAnother device appears to be in use. Please remove any phones, tablets, or secondary screens.\nThis is a single-player game — no external help allowed." },
-  { title: "Looking Away Frequently", content: "“Stay With Us 👁️”\nYou’ve been looking away from the screen repeatedly.\nKindly keep your attention on the exam window — distractions can wait!" },
-  { title: "Looking Left for Long Time", content: "“Left Side Seems Interesting 🤔”\nYou’ve been looking left for an extended period.\nPlease keep your focus centered — answers won’t magically appear on the side wall." },
-  { title: "Looking Right for Long Time", content: "“Right Side Exploration Detected 👉”\nExtended right-side viewing detected.\nLet’s bring your attention back to the screen — that’s where the real action is." },
-  { title: "Looking Down for Long Time", content: "“Desk Checking? 📄”\nYou’ve been looking down for quite a while.\nEnsure no notes or materials are being used. Keep your eyes on the screen." },
-  { title: "Face Not Clearly Visible", content: "“Camera Needs You 😊”\nYour face is not clearly visible. Please adjust your position or lighting.\nWe can’t mark what we can’t see!" },
-  { title: "Suspicious Behavior Warning", content: "“Careful Now ⚠️”\nYour recent activity may violate exam rules.\nPlease follow guidelines strictly to avoid disqualification." },
-  { title: "Final Warning", content: "“Last Reminder 🚨”\nThis is your final warning. Continued violations may lead to exam termination.\nStay focused, stay fair." },
-  { title: "Positive Reinforcement", content: "“Good Focus 👍”\nGreat job maintaining proper exam behavior. Keep going — you’re doing well!" }
+  { title: 'Look at the screen', content: 'Please keep your face towards the screen. Looking away is counted as a warning.' },
+  { title: 'Eyes down for long', content: 'You have been looking down for a long time. Notes and books are not allowed. Please look at the screen.' },
+  { title: 'Face not visible', content: 'Your face is not clearly visible. Please sit in front of the camera with light on your face.' },
+  { title: 'Another person', content: 'Another person is visible on your camera. Only you may be in the room during the exam.' },
+  { title: 'Phone or other device', content: 'A phone or another device is visible. Please remove it from your desk now.' },
+  { title: 'Talking', content: 'We can hear talking. Please stay silent until the exam is over.' },
+  { title: 'Last warning', content: 'This is your last warning. If it happens again, your exam will be ended.' },
 ];
 
 const SessionManagement = () => {
@@ -121,8 +105,6 @@ const SessionManagement = () => {
   const fetchData = async () => {
     if (!examId) return;
 
-    setIsLoading(true);
-    console.log('[SessionManagement] Fetching data for exam:', examId);
 
     try {
       // 1. Load exam details
@@ -134,129 +116,9 @@ const SessionManagement = () => {
 
       if (examData) {
         setExam(examData);
-      } else {
-        const { data: extExamData } = await supabase
-          .from('exams')
-          .select('id, exam_name, exam_code, max_violations, auto_submit_on_violations')
-          .eq('id', examId)
-          .maybeSingle();
-        if (extExamData) setExam(extExamData);
       }
 
-      // 2. Fetch registrations from both DBs
-      const fetchRegsAndProfiles = async (client: any, dbName: string) => {
-        try {
-          const { data: regs, error: regErr } = await client
-            .from('registrations')
-            .select('id, registration_number, student_id, exam_id')
-            .eq('exam_id', examId);
-
-          if (regErr || !regs) {
-            console.error(`[SessionManagement] Error fetching registrations from ${dbName}:`, regErr);
-            return { regs: [], profiles: [] };
-          }
-
-          const studentIds = Array.from(new Set(regs.map((r: any) => r.student_id)));
-          const { data: profiles, error: profErr } = await client
-            .from('profiles')
-            .select('id, full_name, email')
-            .in('id', studentIds);
-
-          return { regs, profiles: profiles || [] };
-        } catch (err) {
-          console.error(`[SessionManagement] Unexpected error in ${dbName}:`, err);
-          return { regs: [], profiles: [] };
-        }
-      };
-
-      const [internalData, externalData] = await Promise.all([
-        fetchRegsAndProfiles(supabase, 'INTERNAL'),
-        fetchRegsAndProfiles(supabase, 'EXTERNAL')
-      ]);
-
-      const regMap = new Map<string, any>();
-      const profileMap = new Map<string, any>();
-
-      [...internalData.regs, ...externalData.regs].forEach(r => {
-        if (!regMap.has(r.id)) regMap.set(r.id, r);
-      });
-
-      [...internalData.profiles, ...externalData.profiles].forEach(p => {
-        if (!profileMap.has(p.id)) profileMap.set(p.id, p);
-      });
-
-      const regIds = Array.from(regMap.keys());
-      console.log(`[SessionManagement] Found ${regIds.length} total registrations.`);
-
-      if (regIds.length === 0) {
-        setSessions([]);
-        setIsLoading(false);
-        return;
-      }
-
-      // 3. Fetch sessions from both DBs
-      const fetchSessions = async (client: any, dbName: string) => {
-        try {
-          const { data, error } = await client
-            .from('exam_sessions')
-            .select('id, registration_id, start_time, end_time, is_completed, is_auto_submitted, violation_count, proctoring_violations, exam_status, submitted_at')
-            .in('registration_id', regIds);
-
-          if (error) {
-            console.error(`[SessionManagement] Error fetching sessions from ${dbName}:`, error);
-            return [];
-          }
-          return data || [];
-        } catch (err) {
-          console.error(`[SessionManagement] Unexpected error fetching sessions from ${dbName}:`, err);
-          return [];
-        }
-      };
-
-      const [internalSessions, externalSessions] = await Promise.all([
-        fetchSessions(supabase, 'INTERNAL'),
-        fetchSessions(supabase, 'EXTERNAL')
-      ]);
-
-      console.log(`[SessionManagement] Sessions found: Internal=${internalSessions.length}, External=${externalSessions.length}`);
-
-      // 4. Merge sessions
-      const mergedSessionsMap = new Map<string, any>();
-      
-      const processSession = (s: any) => {
-        const reg = regMap.get(s.registration_id);
-        const profile = reg ? profileMap.get(reg.student_id) : null;
-        
-        const session: ExamSession = {
-          ...s,
-          registration: {
-            registration_number: reg?.registration_number || 'N/A',
-            student: {
-              full_name: profile?.full_name || 'Unknown Student',
-              email: profile?.email || 'N/A',
-            }
-          }
-        };
-
-        const existing = mergedSessionsMap.get(s.id);
-        if (!existing || (s.violation_count || 0) >= (existing.violation_count || 0)) {
-          mergedSessionsMap.set(s.id, session);
-        }
-      };
-
-      internalSessions.forEach(processSession);
-      externalSessions.forEach(processSession);
-
-      console.log(`[SessionManagement] Merged sessions map size: ${mergedSessionsMap.size}`);
-
-      const finalSessions = Array.from(mergedSessionsMap.values())
-        .sort((a, b) => {
-          const at = a.start_time ? new Date(a.start_time).getTime() : 0;
-          const bt = b.start_time ? new Date(b.start_time).getTime() : 0;
-          return bt - at;
-        });
-
-      setSessions(finalSessions);
+      setSessions((await examSessions(examId, 'id, registration_id, start_time, end_time, is_completed, is_auto_submitted, violation_count, proctoring_violations, exam_status, submitted_at')) as ExamSession[]);
     } catch (error) {
       console.error('[SessionManagement] Fatal error in fetchData:', error);
       toast.error('Failed to load exam sessions');
@@ -274,14 +136,8 @@ const SessionManagement = () => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_sessions' }, () => fetchData())
       .subscribe();
 
-    const externalChannel = supabase
-      .channel('session-mgmt-realtime-ext')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_sessions' }, () => fetchData())
-      .subscribe();
-
     return () => {
       supabase.removeChannel(channel);
-      supabase.removeChannel(externalChannel);
     };
   }, [examId, navigate]);
 
@@ -301,37 +157,15 @@ const SessionManagement = () => {
       // Keep violation_count for tracking
     };
 
-    // Update both internal and external to guarantee the student can resume.
-    const [internalSessionRes, externalSessionRes] = await Promise.all([
-      supabase
-        .from('exam_sessions')
-        .update(resumePayload)
-        .eq('id', selectedSession.id),
-      supabase
-        .from('exam_sessions')
-        .update(resumePayload)
-        .eq('id', selectedSession.id),
-    ]);
+    const { error: resetError } = await supabase.from('exam_sessions').update(resumePayload).eq('id', selectedSession.id);
 
-    if (internalSessionRes.error || externalSessionRes.error) {
-      console.error('Failed to reset session:', internalSessionRes.error, externalSessionRes.error);
+    if (resetError) {
+      console.error('Failed to reset session:', resetError);
       toast.error('Failed to reset session');
     } else {
       await Promise.all([
-        // Re-enable exam login for the student (both DBs)
-        supabase
-          .from('registrations')
-          .update({ exam_login_enabled: true })
-          .eq('id', selectedSession.registration_id),
-        supabase
-          .from('registrations')
-          .update({ exam_login_enabled: true })
-          .eq('id', selectedSession.registration_id),
-      ]);
-
-      // Also delete old result if exists (for resumed exams)
-      await Promise.all([
-        supabase.from('results').delete().eq('session_id', selectedSession.id),
+        supabase.from('registrations').update({ exam_login_enabled: true }).eq('id', selectedSession.registration_id),
+        // The result of the first attempt no longer counts
         supabase.from('results').delete().eq('session_id', selectedSession.id),
       ]);
 
@@ -485,18 +319,18 @@ const SessionManagement = () => {
 
   const getStatusBadge = (session: ExamSession) => {
     if (session.exam_status === 'terminated_by_admin') {
-      return <Badge variant="destructive">Terminated by Admin</Badge>;
+      return <Badge variant="destructive">Ended by admin</Badge>;
     }
     if (session.is_auto_submitted) {
-      return <Badge variant="destructive">Auto-Submitted (Violations)</Badge>;
+      return <Badge variant="destructive">Submitted for violations</Badge>;
     }
     if (session.is_completed) {
-      return <Badge className="bg-green-100 text-green-800">Completed</Badge>;
+      return <Badge className="bg-success/10 text-success">Completed</Badge>;
     }
     if (session.start_time) {
-      return <Badge className="bg-blue-100 text-blue-800">In Progress</Badge>;
+      return <Badge className="bg-muted text-foreground">Writing</Badge>;
     }
-    return <Badge variant="secondary">Not Started</Badge>;
+    return <Badge variant="secondary">Not started</Badge>;
   };
   
   const SessionActions = ({ session, isMobile = false }: { session: ExamSession, isMobile?: boolean }) => {
@@ -527,7 +361,7 @@ const SessionManagement = () => {
             className={isMobile ? "flex-1 text-xs px-2" : ""}
           >
             <MessageSquare className="w-4 h-4 mr-1" />
-            Msg
+            Message
           </Button>
         )}
 
@@ -535,7 +369,7 @@ const SessionManagement = () => {
           <Button
             size="sm"
             variant="default"
-            className={cn("bg-orange-500 hover:bg-orange-600", isMobile ? "flex-1 text-xs px-2" : "")}
+            className={cn("bg-warning hover:bg-warning/90", isMobile ? "flex-1 text-xs px-2" : "")}
             onClick={() => {
               setSelectedSession(session);
               setShowAllowContinueDialog(true);
@@ -582,78 +416,24 @@ const SessionManagement = () => {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Session Management" description="Loading...">
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
-      </AdminLayout>
+      <AdminLayout title="Students writing"><Loading /></AdminLayout>
     );
   }
 
   return (
     <AdminLayout 
-      title="Session Management" 
-      description={`Manage exam sessions for ${exam?.exam_name || 'Exam'}`}
+      title="Students writing"
+      description={exam?.exam_name}
     >
 
 
       <div className="space-y-6">
-        {/* Back Button */}
-        <Button variant="ghost" onClick={() => navigate('/admin/exams')}>
-          <ArrowLeft className="w-4 h-4 mr-2" />
-          Back to Exams
-        </Button>
-
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Sessions</p>
-                  <p className="text-2xl font-bold">{sessions.length}</p>
-                </div>
-                <User className="w-8 h-8 text-primary" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Active Now</p>
-                  <p className="text-2xl font-bold text-blue-600">{activeSessions.length}</p>
-                </div>
-                <Clock className="w-8 h-8 text-blue-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Auto-Submitted</p>
-                  <p className="text-2xl font-bold text-destructive">{autoSubmittedSessions.length}</p>
-                </div>
-                <AlertTriangle className="w-8 h-8 text-destructive" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm text-muted-foreground">Max Violations</p>
-                  <p className="text-2xl font-bold">{exam?.max_violations || 3}</p>
-                </div>
-                <Shield className="w-8 h-8 text-amber-500" />
-              </div>
-            </CardContent>
-          </Card>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}`}><ArrowLeft className="mr-1.5 h-4 w-4" />Exam details</Link></Button>
+          <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}/monitoring`}>Live cameras</Link></Button>
         </div>
+
+        <Figures items={[['Started', sessions.length], ['Writing now', activeSessions.length], ['Submitted for violations', autoSubmittedSessions.length], ['Violations allowed', exam?.max_violations || 3]]} />
 
         {/* Auto-Submitted Sessions Alert */}
         {autoSubmittedSessions.length > 0 && (
@@ -661,11 +441,10 @@ const SessionManagement = () => {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-destructive">
                 <AlertTriangle className="w-5 h-5" />
-                Students Auto-Submitted Due to Violations
+                Submitted because of violations
               </CardTitle>
               <CardDescription>
-                These students exceeded the maximum violations ({exam?.max_violations || 3}) and their exams were auto-submitted. 
-                You can allow them to continue or keep the exam ended.
+                These students crossed {exam?.max_violations || 3} violations. You can let them continue or leave the exam ended.
               </CardDescription>
             </CardHeader>
             <CardContent className="p-0 sm:p-6">
@@ -711,7 +490,7 @@ const SessionManagement = () => {
                           <Button
                             size="sm"
                             variant="default"
-                            className="bg-orange-500 hover:bg-orange-600"
+                            className="bg-warning hover:bg-warning/90"
                             onClick={() => {
                               setSelectedSession(session);
                               setShowAllowContinueDialog(true);
@@ -735,8 +514,7 @@ const SessionManagement = () => {
         <Card>
           <CardHeader className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div>
-              <CardTitle>All Exam Sessions</CardTitle>
-              <CardDescription>View and manage all student exam sessions</CardDescription>
+              <CardTitle>All students</CardTitle>
             </div>
             <div className="flex flex-wrap gap-2 w-full sm:w-auto">
               <Button 
@@ -749,7 +527,7 @@ const SessionManagement = () => {
                 className="gap-2 flex-1 sm:flex-none"
               >
                 <MessageSquare className="w-4 h-4" />
-                Send Msg ({selectedSessions.length})
+                Send message ({selectedSessions.length})
               </Button>
               <Button
                 variant="outline"
@@ -852,8 +630,8 @@ const SessionManagement = () => {
                   {sessions.map((session) => (
                     <Card key={session.id} className={cn(
                       "overflow-hidden border-l-4",
-                      session.is_completed ? "border-l-green-500" : 
-                      session.start_time ? "border-l-blue-500" : "border-l-gray-300"
+                      session.is_completed ? "border-l-success" : 
+                      session.start_time ? "border-l-foreground" : "border-l-border"
                     )}>
                       <CardContent className="p-4">
                         <div className="flex justify-between items-start mb-3">
@@ -974,7 +752,7 @@ const SessionManagement = () => {
                         <span className="font-medium">
                           {violation.type || 'Violation'}
                           {violation.counted === false && (
-                            <span className="ml-2 text-xs font-normal text-amber-600">auto-warning · not counted</span>
+                            <span className="ml-2 text-xs font-normal text-warning">auto-warning · not counted</span>
                           )}
                         </span>
                         <span className="text-muted-foreground">

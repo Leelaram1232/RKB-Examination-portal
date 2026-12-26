@@ -1,197 +1,76 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { requireAdmin, escapeHtml } from '../_shared/auth.ts';
-import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
+import { requireAdmin } from '../_shared/auth.ts';
+import { sendEach, sendEmail } from '../_shared/mailer.ts';
+import { resultPublished } from '../_shared/mails.ts';
+
+/**
+ * send-result-emails (admin): emails marks and rank.
+ * Body: { exam_id }                                             everyone who has a result
+ *       { exam_id, student_id, pdf_attachment?, pdf_filename? } one student, with the scorecard
+ */
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Max-Age': '86400',
 };
-
-interface RequestBody {
-  exam_id: string;
-  student_id?: string;
-  pdf_attachment?: string; // base64 string
-  pdf_filename?: string;
-}
-
-async function sendSmtpEmail(to: string, subject: string, htmlBody: string, attachment?: { content: string, filename: string }) {
-  const smtpHostRaw = Deno.env.get('SMTP_HOST') || '';
-  const smtpHost = smtpHostRaw.replace(/^(smtp|smtps):\/\//, '');
-  const smtpPort = Deno.env.get('SMTP_PORT') || '587';
-  const smtpUser = Deno.env.get('SMTP_USER');
-  const smtpPassword = Deno.env.get('SMTP_PASSWORD');
-  const smtpFromRaw = Deno.env.get('SMTP_FROM_EMAIL') || smtpUser;
-  
-  const smtpFrom = smtpFromRaw?.includes('<') 
-    ? smtpFromRaw 
-    : `RKB Exam Portal <${smtpFromRaw}>`;
-
-  if (!smtpHost || !smtpUser || !smtpPassword) {
-    throw new Error('SMTP credentials not configured');
-  }
-
-  const client = new SMTPClient({
-    connection: {
-      hostname: smtpHost,
-      port: parseInt(smtpPort),
-      tls: smtpPort === '465',
-      auth: {
-        username: smtpUser,
-        password: smtpPassword,
-      },
-    },
-  });
-
-  try {
-    const sendOptions: any = {
-      from: smtpFrom!,
-      to: to,
-      subject: subject,
-      html: htmlBody,
-    };
-
-    if (attachment) {
-      sendOptions.attachments = [
-        {
-          filename: attachment.filename,
-          content: attachment.content,
-          encoding: 'base64',
-        },
-      ];
-    }
-
-    await client.send(sendOptions);
-    await client.close();
-    return true;
-  } catch (error) {
-    console.error(`[SMTP] Error sending to ${to}:`, error);
-    try { await client.close(); } catch { /* ignore */ }
-    return false;
-  }
-}
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response(null, { headers: corsHeaders });
-  }
-
+  if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   const denied = await requireAdmin(req, corsHeaders);
   if (denied) return denied;
 
   try {
-    const { exam_id, student_id, pdf_attachment, pdf_filename } = await req.json() as RequestBody;
+    const { exam_id, student_id, pdf_attachment, pdf_filename } = await req.json();
+    if (!exam_id) return json({ success: false, error: 'Missing exam_id' }, 400);
+    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
 
-    if (!exam_id) {
-      throw new Error('Missing exam_id');
-    }
+    const { data: exam } = await supabase.from('exams').select('id, exam_name, exam_code, total_marks, app_test_id').eq('id', exam_id).maybeSingle();
+    if (!exam) return json({ success: false, error: 'Exam not found' }, 404);
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
-
-    // 1. Fetch Exam Details
-    const { data: exam, error: examError } = await supabase
-      .from('exams')
-      .select('exam_name, exam_code, total_marks')
-      .eq('id', exam_id)
-      .single();
-
-    if (examError || !exam) {
-      throw new Error('Exam not found');
-    }
-
-    // 2. Fetch registered student(s)
-    let query = supabase
-      .from('registrations')
-      .select('student_id, registration_number')
-      .eq('exam_id', exam_id);
-    
+    let regQuery = supabase.from('registrations').select('student_id, registration_number, app_student_id').eq('exam_id', exam_id);
+    let resultQuery = supabase.from('results').select('student_id, obtained_marks, rank, is_pass').eq('exam_id', exam_id);
     if (student_id) {
-      query = query.eq('student_id', student_id);
+      regQuery = regQuery.eq('student_id', student_id);
+      resultQuery = resultQuery.eq('student_id', student_id);
+    }
+    const [{ data: regs, error: regError }, { data: results, error: resultError }] = await Promise.all([regQuery, resultQuery]);
+    if (regError || resultError) throw new Error((regError || resultError)!.message);
+
+    const resultOf = new Map((results || []).map((r) => [r.student_id, r]));
+    // The RKB app emails its own students, so they are left out unless the admin picks one.
+    const due = (regs || []).filter((r) => resultOf.has(r.student_id) && (student_id || !(exam.app_test_id && r.app_student_id)));
+
+    const profileOf = new Map<string, { id: string; full_name: string; email: string | null }>();
+    for (let i = 0; i < due.length; i += 100) {
+      const { data, error } = await supabase.from('profiles').select('id, full_name, email').in('id', due.slice(i, i + 100).map((r) => r.student_id));
+      if (error) throw new Error(error.message);
+      for (const p of data || []) profileOf.set(p.id, p);
     }
 
-    const { data: registrations, error: regError } = await query;
+    const list = due.filter((r) => profileOf.get(r.student_id)?.email);
+    if (student_id && !list.length) return json({ success: false, error: due.length ? 'This student has no email address' : 'This student has no result yet' }, 400);
 
-    if (regError || !registrations || registrations.length === 0) {
-      return new Response(JSON.stringify({ success: true, message: 'No students found for the given criteria' }), {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const studentIds = registrations.map(r => r.student_id);
-
-    // Fetch profiles
-    const { data: profiles, error: profileError } = await supabase
-      .from('profiles')
-      .select('id, full_name, email')
-      .in('id', studentIds);
-
-    if (profileError || !profiles) {
-      throw new Error('Failed to fetch student profiles');
-    }
-
-    const profileMap = new Map(profiles.map(p => [p.id, p]));
-
-    // 2.5 Fetch results
-    let resultsQuery = supabase
-      .from('results')
-      .select('student_id, obtained_marks, rank, is_pass')
-      .eq('exam_id', exam_id);
-    
-    if (student_id) {
-      resultsQuery = resultsQuery.eq('student_id', student_id);
-    }
-
-    const { data: results, error: resultsError } = await resultsQuery;
-
-    const resultMap = new Map(results?.map(r => [r.student_id, r]) || []);
-    
-    let sentCount = 0;
-    let failCount = 0;
-
-    const institutionName = "RKB Teja Coaching Center";
-    const supportContact = "9640140444";
-
-    // 3. Send emails
-    for (const reg of registrations) {
-      const profile = profileMap.get(reg.student_id);
-      if (!profile || !profile.email) continue;
-
-      const studentResult = resultMap.get(reg.student_id);
-
-      const subject = `Results Published: ${exam.exam_name}`;
-      const htmlBody = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:'Segoe UI',Tahoma,Geneva,Verdana,sans-serif;line-height:1.6;color:#333}.container{max-width:600px;margin:0 auto;padding:20px;border:1px solid #eee;border-radius:8px}.header{background:#f8f9fa;padding:20px;text-align:center;border-bottom:3px solid #1a73e8;border-radius:8px 8px 0 0}.content{padding:20px}.footer{font-size:12px;color:#777;margin-top:20px;border-top:1px solid #eee;padding-top:10px}.details-box{background:#f1f8ff;padding:20px;border-radius:8px;margin:20px 0;border:1px solid #cce5ff}.result-value{font-weight:bold;color:#1a73e8}.rank-value{font-weight:bold;color:#e67e22;font-size:18px}.status-pass{color:#28a745;font-weight:bold}.status-fail{color:#dc3545;font-weight:bold}</style></head><body><div class="container"><div class="header"><h2 style="margin:0;color:#1a73e8">Results Published</h2></div><div class="content"><p>Dear <strong>${escapeHtml(profile.full_name)}</strong>,</p><p>The results for <strong>${escapeHtml(exam.exam_name)}</strong> have been successfully <strong>published</strong>. You can now view your detailed performance report.</p><div class="details-box"><h3 style="margin-top:0;font-size:16px;color:#1a73e8;border-bottom:1px solid #cce5ff;padding-bottom:8px">Result Summary:</h3><table style="width:100%;border-collapse:collapse;margin-top:10px"><tr><td style="padding:8px 0;color:#555;width:40%">Student Name:</td><td style="padding:8px 0;font-weight:bold">${escapeHtml(profile.full_name)}</td></tr><tr><td style="padding:8px 0;color:#555">Registration No:</td><td style="padding:8px 0;font-weight:bold">${escapeHtml(reg.registration_number || 'N/A')}</td></tr><tr><td style="padding:8px 0;color:#555">Marks Obtained:</td><td style="padding:8px 0;font-weight:bold;font-size:18px;color:#28a745">${studentResult?.obtained_marks ?? 'N/A'} / ${exam.total_marks || 'N/A'}</td></tr><tr><td style="padding:8px 0;color:#555">Rank Achieved:</td><td style="padding:8px 0"><span class="rank-value">${studentResult?.rank ? '#' + studentResult.rank : 'N/A'}</span></td></tr><tr><td style="padding:8px 0;color:#555">Result Status:</td><td style="padding:8px 0">${studentResult ? (studentResult.is_pass ? '<span class="status-pass">PASSED</span>' : '<span class="status-fail">FAILED</span>') : 'N/A'}</td></tr></table></div><p>${pdf_attachment ? 'Please find your detailed scorecard attached to this email.' : 'You can now log in to the portal to download your complete marksheet and view section-wise analysis.'}</p><p>Congratulations on your performance and wishing you continued success in your future endeavors.</p><p>Regards,<br/><strong>${institutionName}</strong><br/>Support Contact: ${supportContact}</p></div><div class="footer"><p>This is an automated message from RKB Education Management System. Please do not reply to this email.</p></div></div></body></html>`.trim();
-
-      const attachment = (pdf_attachment && student_id === reg.student_id) ? {
-        content: pdf_attachment,
-        filename: pdf_filename || `${exam.exam_code}_Scorecard.pdf`
-      } : undefined;
-
-      const success = await sendSmtpEmail(profile.email, subject, htmlBody, attachment);
-      if (success) sentCount++;
-      else failCount++;
-      
-      // Small delay to avoid overwhelming SMTP server
-      await new Promise(r => setTimeout(r, 100));
-    }
-
-    return new Response(JSON.stringify({ 
-      success: true, 
-      message: `Emails processed: ${sentCount} sent, ${failCount} failed`,
-      sent_count: sentCount,
-      fail_count: failCount
-    }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    const { sent, failed } = await sendEach(list, async (reg) => {
+      const profile = profileOf.get(reg.student_id)!;
+      const result = resultOf.get(reg.student_id)!;
+      const attachment = student_id && pdf_attachment
+        ? { content: pdf_attachment, filename: pdf_filename || `${exam.exam_code}_Scorecard.pdf` }
+        : undefined;
+      const mail = resultPublished(
+        { name: profile.full_name, email: profile.email!, registrationNumber: reg.registration_number },
+        exam,
+        { marks: result.obtained_marks ?? 0, total: exam.total_marks, rank: result.rank, passed: result.is_pass, attached: !!attachment },
+      );
+      return await sendEmail(profile.email!, mail.subject, mail.html, attachment);
     });
 
-  } catch (error: any) {
-    console.error('[ERROR]', error);
-    return new Response(JSON.stringify({ success: false, error: error.message }), {
-      status: 400,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    if (student_id && !sent) return json({ success: false, error: 'The email could not be sent' }, 502);
+    return json({ success: true, message: `${sent} sent, ${failed} failed`, sent_count: sent, fail_count: failed });
+  } catch (error) {
+    console.error('[send-result-emails]', error instanceof Error ? error.message : error);
+    return json({ success: false, error: 'Internal error' }, 500);
   }
 });
-

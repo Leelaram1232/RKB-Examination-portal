@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, CheckCircle, Home } from 'lucide-react';
+import { BarePanel } from '@/components/layout/Panel';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { cameFromApp } from '@/lib/examSession';
 import { invokeExternalFunction } from '@/lib/supabase';
 
@@ -43,59 +42,35 @@ export default function ExamSubmitted() {
 
   if (unconfirmed) {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-4">
-        <Card className="max-w-lg w-full">
-          <CardContent className="pt-8 pb-8 text-center space-y-6">
-            <AlertTriangle className="w-14 h-14 text-warning mx-auto" />
-            <div className="space-y-2">
-              <h1 className="text-2xl font-bold text-foreground">Your exam is not submitted yet</h1>
-              <p className="text-muted-foreground">
-                We could not reach the server. Check the internet and press Try again. If it still does not work, tell your teacher before you leave.
-              </p>
-              {problem && <p className="text-sm text-destructive" role="alert">{problem}</p>}
-            </div>
-            <Button size="lg" onClick={tryAgain} disabled={trying}>{trying ? 'Submitting...' : 'Try again'}</Button>
-          </CardContent>
-        </Card>
-      </div>
+      <BarePanel title="Your exam is not submitted yet">
+        <p>
+          We could not reach the server. Check the internet and press Try again. If it still does not work, tell your teacher before you leave.
+        </p>
+        {problem && <p className="text-sm font-medium text-destructive" role="alert">{problem}</p>}
+        <Button size="lg" onClick={tryAgain} disabled={trying}>{trying ? 'Submitting...' : 'Try again'}</Button>
+      </BarePanel>
     );
   }
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center p-4">
-      <Card className="max-w-lg w-full">
-        <CardContent className="pt-8 pb-8 text-center space-y-6">
-          <CheckCircle className="w-14 h-14 text-success mx-auto" />
-          <div className="space-y-2">
-            <h1 className="text-2xl font-bold text-foreground">Thank you. Your exam is submitted.</h1>
-            <p className="text-muted-foreground">Your answers are saved. You cannot change them now.</p>
-          </div>
-
-          <div className="rounded-lg border p-4 text-left space-y-1">
-            <p className="font-medium">Results will be published 15 to 20 minutes after the exam time is over.</p>
-            <p className="text-sm text-muted-foreground">
-              {appSite
-                ? 'Your marks and rank will be in Results in the RKB app. We also email them if your email address is in the app.'
-                : 'Open Results on this website to see your marks and rank.'}
-            </p>
-          </div>
-
-          {appSite ? (
-            <div className="space-y-3">
-              <Button size="lg" className="gap-2" onClick={() => window.location.replace(backToApp)}>
-                <ArrowLeft className="w-5 h-5" />
-                Back to the RKB app
-              </Button>
-              <p className="text-sm text-muted-foreground">You will be taken back in {Math.max(seconds, 0)} seconds.</p>
-            </div>
-          ) : (
-            <Button size="lg" className="gap-2" onClick={() => navigate('/')}>
-              <Home className="w-5 h-5" />
-              Back to Home
-            </Button>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+    <BarePanel title="Thank you. Your exam is submitted.">
+      <p>Your answers are saved. You cannot change them now.</p>
+      <div className="border-l-2 border-gold pl-4">
+        <p className="font-medium">Results will be published 15 to 20 minutes after the exam time is over.</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {appSite
+            ? 'Your marks and rank will be in Results in the RKB app. We also email them if your email address is in the app.'
+            : 'Open Results on this website to see your marks and rank. We also email them to you.'}
+        </p>
+      </div>
+      {appSite ? (
+        <div className="space-y-2">
+          <Button size="lg" onClick={() => window.location.replace(backToApp)}>Back to the RKB app</Button>
+          <p className="text-sm text-muted-foreground">You will be taken back in {Math.max(seconds, 0)} seconds.</p>
+        </div>
+      ) : (
+        <Button size="lg" onClick={() => navigate('/')}>Back to the website</Button>
+      )}
+    </BarePanel>
   );
 }

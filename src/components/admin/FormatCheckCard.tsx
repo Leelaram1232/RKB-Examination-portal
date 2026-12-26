@@ -33,8 +33,8 @@ export function FormatCheckCard({ examId, formatId, total, passing, fromApp, onC
     if (fromApp) void tellAppExamChanged(examId);
   };
   const totalWarning = questions.length > 0 && sum !== Number(total) && (
-    <div className="flex flex-wrap items-center gap-3 rounded border border-amber-500 p-3 text-sm" role="alert">
-      <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+    <div className="flex flex-wrap items-center gap-3 rounded border border-warning p-3 text-sm" role="alert">
+      <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
       <span className="flex-1">The questions add up to {sum} marks, but the exam's total is {total}. Percentages will be wrong. When all questions are in, set the total.</span>
       <Button size="sm" variant="outline" onClick={setTotal}>Set total to {sum}, passing {newPassing}</Button>
     </div>
@@ -45,7 +45,7 @@ export function FormatCheckCard({ examId, formatId, total, passing, fromApp, onC
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          {complete ? <CheckCircle className="w-5 h-5 text-green-600" /> : <ListChecks className="w-5 h-5" />}
+          {complete ? <CheckCircle className="w-5 h-5 text-success" /> : <ListChecks className="w-5 h-5" />}
           {format.name}
         </CardTitle>
         <CardDescription>
@@ -66,7 +66,7 @@ export function FormatCheckCard({ examId, formatId, total, passing, fromApp, onC
                 <TableCell>{r.subject}</TableCell>
                 <TableCell>{TYPE_NAMES[r.type]}</TableCell>
                 <TableCell>{r.marks}</TableCell>
-                <TableCell className={r.have === r.need ? 'text-green-700 dark:text-green-400' : r.have > r.need ? 'text-amber-700 dark:text-amber-400' : ''}>
+                <TableCell className={r.have === r.need ? 'text-success ' : r.have > r.need ? 'text-warning ' : ''}>
                   {r.have} of {r.need}
                 </TableCell>
               </TableRow>
@@ -74,7 +74,7 @@ export function FormatCheckCard({ examId, formatId, total, passing, fromApp, onC
           </TableBody>
         </Table>
         {other > 0 && (
-          <p className="mt-3 text-sm text-amber-700 dark:text-amber-400">
+          <p className="mt-3 text-sm text-warning ">
             {other} question(s) do not fit this format. Check that their section is one of {format.subjects.map((s) => s.name).join(', ')}, and check their type and marks.
           </p>
         )}

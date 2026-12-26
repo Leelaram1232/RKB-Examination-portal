@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, AlertTriangle, Users } from 'lucide-react';
+import { Camera, AlertTriangle } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -76,7 +76,6 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
       if (retryCount < maxRetries) {
         // Exponential backoff
         const delay = Math.pow(2, retryCount) * 1000;
-        console.log(`Retrying camera access in ${delay}ms...`);
         setTimeout(() => requestCameraAccess(retryCount + 1), delay);
       } else {
         setHasPermission(false);
@@ -121,8 +120,6 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
 
       // Update session with latest snapshot URL
       await sendProctoringEvent(sessionId, 'snapshot', { path: filePath });
-
-      console.log('Snapshot captured and uploaded:', filePath);
     } catch (error) {
       console.error('Error capturing snapshot:', error);
     }
@@ -376,7 +373,6 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
     const checkStreamHealth = () => {
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack && videoTrack.readyState === 'ended') {
-        console.log('Camera stream ended, attempting reconnection...');
         requestCameraAccess(1);
       }
     };
@@ -429,10 +425,10 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
   if (hasPermission === false) {
     return (
       <div className="fixed bottom-4 right-4 z-50">
-        <div className="bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded-lg p-3 text-sm">
+        <div className="rounded-md border border-warning bg-card p-3 text-sm">
           <div className="flex items-center gap-2">
-            <Camera className="w-4 h-4 text-amber-600" />
-            <span className="text-amber-800 dark:text-amber-200">Camera access denied</span>
+            <Camera className="w-4 h-4 text-warning" />
+            <span className="font-medium">The camera is off</span>
           </div>
         </div>
       </div>
@@ -443,7 +439,7 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
     <>
       {/* Camera Preview */}
       <div className={`fixed bottom-4 right-4 z-50 rounded-lg overflow-hidden shadow-lg transition-all ${
-        isWarning ? 'ring-4 ring-red-500 animate-pulse' : 'ring-2 ring-border'
+        isWarning ? 'ring-4 ring-destructive' : 'ring-2 ring-border'
       }`}>
         <div className="relative">
           <video
@@ -465,17 +461,17 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
             </div>
           )}
           {isWarning && (
-            <div className="absolute inset-0 bg-red-500/30 flex items-center justify-center">
-              <AlertTriangle className="w-8 h-8 text-white animate-bounce" />
+            <div className="absolute inset-0 bg-destructive/30 flex items-center justify-center">
+              <AlertTriangle className="w-8 h-8 text-white " />
             </div>
           )}
           <div className="absolute top-1 left-1 bg-black/50 rounded px-1.5 py-0.5 text-[10px] text-white flex items-center gap-1">
-            <div className={`w-1.5 h-1.5 rounded-full ${hasPermission ? 'bg-green-500' : 'bg-red-500'}`} />
+            <div className={`w-1.5 h-1.5 rounded-full ${hasPermission ? 'bg-success' : 'bg-destructive'}`} />
             LIVE
           </div>
           {localStatus === 'ready' && calibrating && (
             <div className="absolute bottom-0 inset-x-0 bg-black/60 text-[10px] text-white text-center py-0.5">
-              Calibrating – look at the screen
+              Look at the screen
             </div>
           )}
         </div>
@@ -486,31 +482,30 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
         <div
           role="alert"
           aria-live="assertive"
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] rounded-lg border-2 border-amber-500 bg-amber-50 text-amber-900 shadow-lg px-4 py-3 flex items-start gap-3"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] max-w-md w-[calc(100%-2rem)] rounded-lg border-2 border-warning bg-card shadow-lg px-4 py-3 flex items-start gap-3"
         >
-          <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0 text-amber-600" />
+          <AlertTriangle className="w-5 h-5 mt-0.5 shrink-0 text-warning" />
           <div className="text-sm">
             <p className="font-semibold">{nudge.message}</p>
-            <p className="text-xs mt-0.5">If this continues it will be recorded as a violation.</p>
+            <p className="text-xs mt-0.5">If this goes on, it is counted as a warning.</p>
           </div>
         </div>
       )}
 
       {/* Warning Dialog - White with red border */}
       <AlertDialog open={showWarningDialog} onOpenChange={setShowWarningDialog}>
-        <AlertDialogContent className="border-2 border-red-500 bg-white">
+        <AlertDialogContent className="border-destructive">
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-red-600">
-              <AlertTriangle className="w-6 h-6" />
-              Warning!
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
+              Warning
             </AlertDialogTitle>
-            <AlertDialogDescription className="text-lg font-medium text-black">
+            <AlertDialogDescription className="text-base text-foreground">
               {warningMessage}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogAction onClick={() => setShowWarningDialog(false)}>
-              I Understand
+              Continue
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -518,19 +513,18 @@ export const CameraMonitor = ({ onViolation, onAutoSubmit, isEnabled, sessionId,
 
       {/* Multi-Face Detection Warning - Critical */}
       <AlertDialog open={showMultiFaceWarning}>
-        <AlertDialogContent className="border-4 border-red-600 bg-red-50">
+        <AlertDialogContent className="border-destructive">
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-red-700 text-xl">
-              <Users className="w-8 h-8" />
-              CRITICAL VIOLATION
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive text-xl">
+                            More than one person
             </AlertDialogTitle>
-            <AlertDialogDescription className="text-lg font-bold text-red-600">
-              Multiple faces detected in the camera frame.
+            <AlertDialogDescription className="text-base text-foreground">
+              Another person is visible on your camera.
               <br />
               <span className="text-base font-normal mt-2 block">
                 {allowAutoSubmit
-                  ? 'Your exam will be auto-submitted due to this violation.'
-                  : 'This has been recorded as a violation. Only you may be in the camera view.'}
+                  ? 'Your exam is submitted because of this.'
+                  : 'This is counted as a warning. Only you may be in the camera picture.'}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>

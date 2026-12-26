@@ -26,6 +26,11 @@ For a paid exam, **Edit Exam** asks what RKB app students pay: no fee (the defau
 - If the app cannot be reached, the student is asked to try again. Nobody is charged the full fee by mistake.
 - Anyone who knows a student's email and mobile number could register as that student, so look over the registrations of a paid exam.
 
+## Registering on the website
+
+- The student gets an email from the portal as soon as they register: received, waiting for payment, or waiting for approval.
+- When **I approve each registration myself** is off in **Edit Exam**, a registration is approved by itself: right after the payment, or at once for a free exam. The login details are emailed then.
+
 ## Good to know
 
 - After submitting, students read that results come 15 to 20 minutes after the exam time. Results do not publish themselves: press **Publish Results** in that time. App students are taken back to the app after 15 seconds.

@@ -41,7 +41,7 @@ supabase/
   functions/             edge functions (one folder each)
   functions/_shared/     auth.ts (admin checks), rateLimit.ts, scoring.ts
 tests/                   Deno unit tests
-docs/                    LOCAL_TESTING.md
+docs/                    DEPLOY.md, APP_CONNECTION.md, LOCAL_TESTING.md
 ocr/                     optional self-hosted OCR service (Python)
 ```
 

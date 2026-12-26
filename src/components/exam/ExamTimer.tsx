@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Clock, AlertTriangle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface ExamTimerProps {
@@ -59,19 +58,15 @@ export function ExamTimer({ endTime, onTimeUp }: ExamTimerProps) {
 
   return (
     <div
+      role="timer"
       className={cn(
-        'flex items-center gap-2 px-4 py-2 rounded-lg font-mono text-lg font-bold transition-all',
-        isCritical && 'bg-destructive text-destructive-foreground animate-pulse',
-        isWarning && !isCritical && 'bg-warning text-warning-foreground',
-        !isWarning && !isCritical && 'bg-secondary text-secondary-foreground'
+        'rounded-md border px-3 py-1.5 text-right leading-tight',
+        isCritical && 'border-destructive bg-destructive text-destructive-foreground',
+        isWarning && !isCritical && 'border-warning bg-warning/10 text-warning'
       )}
     >
-      {isCritical ? (
-        <AlertTriangle className="h-5 w-5" />
-      ) : (
-        <Clock className="h-5 w-5" />
-      )}
-      <span>{formatTime(timeLeft)}</span>
+      <span className="block text-[11px]">Time left</span>
+      <span className="block text-lg font-semibold tabular-nums">{formatTime(timeLeft)}</span>
     </div>
   );
 }

@@ -65,11 +65,11 @@ async function callGenerator<T>(body: Record<string, unknown>, stopped: () => bo
 function CheckBadge({ check, writer }: { check: Check; writer: string }) {
   switch (check.status) {
     case 'checking': return <Badge variant="outline"><Loader2 className="mr-1 h-3 w-3 animate-spin" />Second AI is solving it</Badge>;
-    case 'agrees': return <Badge className="bg-green-700"><CheckCircle2 className="mr-1 h-3 w-3" />{check.independent ? 'Second AI got the same answer' : 'Same AI solved it again: same answer'}</Badge>;
+    case 'agrees': return <Badge className="bg-success"><CheckCircle2 className="mr-1 h-3 w-3" />{check.independent ? 'Second AI got the same answer' : 'Same AI solved it again: same answer'}</Badge>;
     case 'differs': return <Badge variant="destructive"><AlertTriangle className="mr-1 h-3 w-3" />Second AI got {check.answer}</Badge>;
-    case 'unsure': return <Badge variant="outline" className="border-amber-500"><AlertTriangle className="mr-1 h-3 w-3" />Second AI is not sure</Badge>;
+    case 'unsure': return <Badge variant="outline" className="border-warning"><AlertTriangle className="mr-1 h-3 w-3" />Second AI is not sure</Badge>;
     case 'edited': return <Badge variant="secondary">Edited by you</Badge>;
-    default: return writer ? <Badge variant="outline" className="border-amber-500">Answer not checked</Badge> : null;
+    default: return writer ? <Badge variant="outline" className="border-warning">Answer not checked</Badge> : null;
   }
 }
 
@@ -297,7 +297,7 @@ export default function QuestionGenerator() {
   const sum = (list: Part[]) => list.reduce((n, p) => n + p.count, 0);
 
   return (
-    <AdminLayout title="Question Generator" description="Write JEE and EAPCET questions, or reuse past papers">
+    <AdminLayout title="Questions">
       <div className="space-y-6">
         <Card>
           <CardContent className="grid gap-4 pt-6 md:grid-cols-2">
@@ -475,7 +475,7 @@ export default function QuestionGenerator() {
                     <Button size="sm" variant="ghost" aria-label="Remove this question" onClick={() => setCandidates((l) => l.filter((x) => x.id !== c.id))}><Trash2 className="h-4 w-4" /></Button>
                   </div>
                 </div>
-                {'note' in c.check && c.check.status !== 'agrees' && c.check.note && <p className="text-sm text-amber-800 dark:text-amber-300">Second AI: {c.check.note}</p>}
+                {'note' in c.check && c.check.status !== 'agrees' && c.check.note && <p className="text-sm text-warning ">Second AI: {c.check.note}</p>}
                 {c.figure && !c.imageUrl && (
                   <div className="relative mx-auto w-fit">
                     <img className="max-h-64 rounded border bg-white" alt="Diagram for this question" src={`data:image/svg+xml;utf8,${encodeURIComponent(drawFigure(c.figure))}`} />

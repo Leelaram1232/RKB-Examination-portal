@@ -8,22 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
-import {
-  Loader2,
-  Send,
-  Upload,
-  Sparkles,
-  Save,
-  ArrowLeft,
-  FileText,
-  Trash2,
-  CheckCircle2,
-  AlertCircle,
-  BrainCircuit,
-  Pencil,
-  ListChecks,
-} from 'lucide-react';
+import { Loader2, Send, Upload, Sparkles, Save, FileText, Trash2, AlertCircle, BrainCircuit, Pencil, ListChecks } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import type { ParsedQuestion } from '@/lib/questionParser';
@@ -78,7 +63,7 @@ export default function AIQuestionAssistant() {
   const navigate = useNavigate();
   const [exams, setExams] = useState<Exam[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [selectedExam, setSelectedExam] = useState<string>('');
+  const [selectedExam, setSelectedExam] = useState<string>(() => new URLSearchParams(window.location.search).get('exam') || '');
   const examMarks = useExamMarks(selectedExam);
   const lastExamMarks = useRef(examMarks);
   const [selectedSubject, setSelectedSubject] = useState<string>('');
@@ -504,10 +489,7 @@ export default function AIQuestionAssistant() {
         }
         return data;
       })();
-
-      console.log('AI Response Data:', responseData);
       if ((responseData as any)?.meta?.build) {
-        console.log('[AI Assistant] Edge build:', (responseData as any).meta);
       }
 
       // Don't show raw `<questions_json>...</questions_json>` in the chat UI.
@@ -577,7 +559,6 @@ export default function AIQuestionAssistant() {
         const inner = tagMatch?.[1] ?? '';
         const parsedFromTag = inner ? safeParseQuestionsJson(inner) : [];
         if (Array.isArray(parsedFromTag) && parsedFromTag.length > 0) {
-          console.log('[AI Assistant] Parsed questions from questions_json block on client:', parsedFromTag.length);
           questionsToProcess = parsedFromTag;
         } else {
           console.warn('[AI Assistant] questions_json present in content but client parse returned 0 items.');
@@ -656,7 +637,6 @@ export default function AIQuestionAssistant() {
       if (error?.context?.response) {
         try {
           // This is often not possible directly as context.response is a Response object
-          console.log('Error Context Response:', error.context.response);
         } catch { /* ignore malformed entry */ }
       }
       
@@ -807,16 +787,11 @@ export default function AIQuestionAssistant() {
 
   return (
     <AdminLayout
-      title="AI Question Assistant"
-      description="Generate and extract exam questions with AI"
+      title="Questions"
       mainClassName="flex flex-col min-h-0"
     >
       <div className="flex flex-col h-full min-h-0 gap-4">
         <div className="flex items-center justify-between">
-          <Button variant="outline" size="sm" onClick={() => navigate('/admin/questions')}>
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Questions
-          </Button>
           <div className="flex flex-wrap gap-2 items-center">
             <div className="w-64 min-w-[12rem]">
               <select
@@ -850,9 +825,6 @@ export default function AIQuestionAssistant() {
                 ))}
               </select>
             </div>
-            <Badge variant="outline" className="font-mono text-[10px] shrink-0" title="Frontend bundle marker — if this never changes after deploy, the browser or host is serving an old build.">
-              UI {UI_ASSISTANT_REV}
-            </Badge>
             <Button
               type="button"
               variant="secondary"
@@ -872,10 +844,10 @@ export default function AIQuestionAssistant() {
         </div>
 
         {auditReport && (
-          <Card className="border-amber-200/80 bg-amber-50/40 dark:bg-amber-950/20 dark:border-amber-900/50">
+          <Card className="border-warning/40 bg-warning/10 ">
             <CardHeader className="py-3 px-4">
               <CardTitle className="text-sm flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 text-amber-600" />
+                <AlertCircle className="h-4 w-4 text-warning" />
                 Exam quality report
                 <Badge variant="outline" className="font-normal">
                   {auditReport.total_questions} total
@@ -929,8 +901,8 @@ export default function AIQuestionAssistant() {
                         : [];
                   if (partial.length === 0) return null;
                   return (
-                    <div className="rounded-md border border-amber-300/80 bg-amber-100/50 dark:bg-amber-950/40 dark:border-amber-800 p-2 text-xs">
-                      <p className="font-medium text-amber-900 dark:text-amber-100 mb-1">Partial audit (some AI batches failed)</p>
+                    <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs">
+                      <p className="font-medium text-warning mb-1">Partial audit (some AI batches failed)</p>
                       <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
                         {partial.map((w, i) => (
                           <li key={i}>{w}</li>

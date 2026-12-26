@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
-import { MonitorCheck } from 'lucide-react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
-import { DesktopAppGate, GateCard } from '@/components/exam/DesktopAppGate';
+import { BarePanel } from '@/components/layout/Panel';
+import { DesktopAppGate } from '@/components/exam/DesktopAppGate';
 import { Button } from '@/components/ui/button';
 import { EXAM_NEEDS_INSTALLED_APP, pageForDesktopLink } from '@/lib/desktopApp';
 import { RKB_APP_URL } from '@/lib/rkbApp';
@@ -20,7 +20,7 @@ export default function OpenDesktopApp() {
 
   return (
     <DesktopAppGate>
-      <GateCard icon={<MonitorCheck className="w-6 h-6 text-green-600" />} title="This computer is ready">
+      <BarePanel title="This computer is ready">
         <p className="text-muted-foreground">
           At the exam time, sign in to the RKB app in your browser on this computer and press Start Exam. The exam then opens in this app.
         </p>
@@ -30,7 +30,7 @@ export default function OpenDesktopApp() {
         <p className="text-sm text-muted-foreground">
           Registered for the exam on this website, not in the RKB app? <Link to="/" className="underline">Find your exam here</Link> and log in.
         </p>
-      </GateCard>
+      </BarePanel>
     </DesktopAppGate>
   );
 }

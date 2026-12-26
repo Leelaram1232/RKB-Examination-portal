@@ -1,34 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, Edit, Trash2, Eye, Calendar, Clock, Users } from 'lucide-react';
+import { MoreHorizontal, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { ExamStatus } from '@/components/admin/ExamStatus';
+import { Loading } from '@/components/Loading';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { tellAppExamDeleted } from '@/lib/appSync';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from '@/components/ui/alert-dialog';
-import { format } from 'date-fns';
-import { cn } from '@/lib/utils';
+import { clock, duration, shortDate } from '@/lib/dates';
 
 interface Exam {
   id: string;
@@ -40,36 +24,20 @@ interface Exam {
   duration_minutes: number;
   total_marks: number;
   status: string;
-  is_active: boolean;
-  registration_start: string;
-  registration_end: string;
 }
 
-const statusColors: Record<string, string> = {
-  draft: 'bg-muted text-muted-foreground',
-  registration_open: 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200',
-  registration_closed: 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200',
-  in_progress: 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200',
-  completed: 'bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200',
-};
-
 const ExamList = () => {
-  const [exams, setExams] = useState<Exam[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [exams, setExams] = useState<Exam[] | null>(null);
+  const [search, setSearch] = useState('');
+  const [toDelete, setToDelete] = useState<Exam | null>(null);
 
   const fetchExams = async () => {
-    const { data, error } = await supabase
-      .from('exams')
-      .select('*')
-      .order('created_at', { ascending: false });
-
+    const { data, error } = await supabase.from('exams').select('*').order('exam_date', { ascending: false });
     if (error) {
-      toast.error('Failed to fetch exams');
+      toast.error('The exams could not be loaded');
       console.error(error);
-    } else {
-      setExams(data || []);
     }
-    setIsLoading(false);
+    setExams(data || []);
   };
 
   useEffect(() => {
@@ -78,241 +46,94 @@ const ExamList = () => {
 
   const handleDelete = async ({ id, app_test_id }: Exam) => {
     const { error } = await supabase.from('exams').delete().eq('id', id);
-    
     if (error) {
-      toast.error('Failed to delete exam');
+      toast.error('The exam could not be deleted');
       console.error(error);
-    } else {
-      toast.success('Exam deleted successfully');
-      if (app_test_id) void tellAppExamDeleted(app_test_id);
-      fetchExams();
+      return;
     }
+    toast.success('Exam deleted');
+    if (app_test_id) void tellAppExamDeleted(app_test_id);
+    fetchExams();
   };
 
-  const formatStatus = (status: string) => {
-    return status.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-  };
+  if (!exams) return <AdminLayout title="Exams"><Loading /></AdminLayout>;
 
-  if (isLoading) {
-    return (
-      <AdminLayout title="Examinations" description="Manage all examinations">
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
-      </AdminLayout>
-    );
-  }
+  const words = search.trim().toLowerCase();
+  const shown = exams.filter((e) => !words || `${e.exam_name} ${e.exam_code}`.toLowerCase().includes(words));
 
   return (
-    <AdminLayout title="Examinations" description="Manage all examinations">
-      <div className="space-y-6">
-        {/* Actions */}
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <p className="text-muted-foreground">
-              {exams.length} examination{exams.length !== 1 ? 's' : ''} found
-            </p>
-          </div>
-          <Button asChild className="w-full sm:w-auto">
-            <Link to="/admin/exams/new">
-              <Plus className="w-4 h-4 mr-2" />
-              Create New Exam
-            </Link>
-          </Button>
+    <AdminLayout title="Exams">
+      <div className="mx-auto max-w-6xl space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name or code" aria-label="Search exams" className="max-w-xs" />
+          <Button asChild><Link to="/admin/exams/new"><Plus className="mr-1.5 h-4 w-4" />New exam</Link></Button>
         </div>
 
-        {/* Exams Table */}
-        {exams.length === 0 ? (
-          <Card>
-            <CardContent className="flex flex-col items-center justify-center py-12">
-              <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mb-4">
-                <Calendar className="w-8 h-8 text-muted-foreground" />
-              </div>
-              <h3 className="text-lg font-medium text-foreground mb-2">No Examinations Yet</h3>
-              <p className="text-muted-foreground text-center mb-4">
-                Get started by creating your first examination.
-              </p>
-              <Button asChild>
-                <Link to="/admin/exams/new">
-                  <Plus className="w-4 h-4 mr-2" />
-                  Create Exam
-                </Link>
-              </Button>
-            </CardContent>
-          </Card>
-        ) : (
-          <>
-            {/* Desktop View */}
-            <Card className="hidden md:block">
-              <CardHeader>
-                <CardTitle>All Examinations</CardTitle>
-                <CardDescription>View and manage all examination records</CardDescription>
-              </CardHeader>
-              <CardContent className="p-0 sm:p-6">
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Exam Details</TableHead>
-                        <TableHead>Date & Time</TableHead>
-                        <TableHead>Duration</TableHead>
-                        <TableHead>Marks</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {exams.map((exam) => (
-                        <TableRow key={exam.id}>
-                          <TableCell>
-                            <div>
-                              <p className="font-medium">{exam.exam_name}</p>
-                              <code className="text-xs text-muted-foreground bg-muted px-1 rounded">{exam.exam_code}</code>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2">
-                              <Calendar className="w-4 h-4 text-muted-foreground" />
-                              <div>
-                                <p className="text-sm">{format(new Date(exam.exam_date), 'MMM dd, yyyy')}</p>
-                                <p className="text-xs text-muted-foreground">{exam.exam_time}</p>
-                              </div>
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-1">
-                              <Clock className="w-4 h-4 text-muted-foreground" />
-                              <span>{exam.duration_minutes} min</span>
-                            </div>
-                          </TableCell>
-                          <TableCell>{exam.total_marks}</TableCell>
-                          <TableCell>
-                            <Badge className={cn("capitalize", statusColors[exam.status] || 'bg-muted')}>
-                              {formatStatus(exam.status)}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <div className="flex justify-end gap-2">
-                              <Button variant="outline" size="sm" asChild>
-                                <Link to={`/admin/exams/${exam.id}/sessions`}>
-                                  <Users className="w-4 h-4 mr-1.5" />
-                                  Sessions
-                                </Link>
-                              </Button>
-                              <Button variant="ghost" size="icon" asChild>
-                                <Link to={`/admin/exams/${exam.id}/edit`}>
-                                  <Edit className="w-4 h-4" />
-                                </Link>
-                              </Button>
-                              <Button variant="ghost" size="icon" asChild>
-                                <Link to={`/admin/exams/${exam.id}`}>
-                                  <Eye className="w-4 h-4" />
-                                </Link>
-                              </Button>
-                              <AlertDialog>
-                                <AlertDialogTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="text-destructive">
-                                    <Trash2 className="w-4 h-4" />
-                                  </Button>
-                                </AlertDialogTrigger>
-                                <AlertDialogContent>
-                                  <AlertDialogHeader>
-                                    <AlertDialogTitle>Delete Examination</AlertDialogTitle>
-                                    <AlertDialogDescription>
-                                      Are you sure you want to delete "{exam.exam_name}"? This action cannot be undone.
-                                    </AlertDialogDescription>
-                                  </AlertDialogHeader>
-                                  <AlertDialogFooter>
-                                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                    <AlertDialogAction onClick={() => handleDelete(exam)}>
-                                      Delete
-                                    </AlertDialogAction>
-                                  </AlertDialogFooter>
-                                </AlertDialogContent>
-                              </AlertDialog>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </CardContent>
-            </Card>
-
-            {/* Mobile View */}
-            <div className="md:hidden space-y-4">
-              {exams.map((exam) => (
-                <Card key={exam.id} className="overflow-hidden border-l-4 border-l-primary">
-                  <CardContent className="p-4">
-                    <div className="flex justify-between items-start mb-3">
-                      <div>
-                        <h3 className="font-bold text-lg">{exam.exam_name}</h3>
-                        <code className="text-xs bg-muted px-2 py-0.5 rounded text-muted-foreground">
-                          {exam.exam_code}
-                        </code>
-                      </div>
-                      <Badge className={cn("capitalize", statusColors[exam.status] || 'bg-secondary')}>
-                        {formatStatus(exam.status)}
-                      </Badge>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-3 mb-4 text-sm">
-                      <div className="flex items-center gap-2">
-                        <Calendar className="w-4 h-4 text-muted-foreground" />
-                        <span>{format(new Date(exam.exam_date), 'MMM dd')}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-muted-foreground" />
-                        <span>{exam.exam_time}</span>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2 pt-3 border-t border-dashed">
-                      <Button variant="outline" size="sm" className="flex-1" asChild>
-                        <Link to={`/admin/exams/${exam.id}/sessions`}>
-                          <Users className="w-4 h-4 mr-1.5" />
-                          Sessions
-                        </Link>
-                      </Button>
-                      <div className="flex gap-2 w-full">
-                        <Button variant="secondary" size="sm" className="flex-1" asChild>
-                          <Link to={`/admin/exams/${exam.id}/edit`}>
-                            <Edit className="w-4 h-4 mr-1.5" />
-                            Edit
-                          </Link>
-                        </Button>
-                        <Button variant="ghost" size="icon" asChild title="View Details">
-                          <Link to={`/admin/exams/${exam.id}`}>
-                            <Eye className="w-4 h-4" />
-                          </Link>
-                        </Button>
-                        <AlertDialog>
-                          <AlertDialogTrigger asChild>
-                            <Button variant="ghost" size="icon" className="text-destructive">
-                              <Trash2 className="w-4 h-4" />
-                            </Button>
-                          </AlertDialogTrigger>
-                          <AlertDialogContent>
-                            <AlertDialogHeader>
-                              <AlertDialogTitle>Delete Exam</AlertDialogTitle>
-                              <AlertDialogDescription>Delete "{exam.exam_name}"?</AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                              <AlertDialogCancel>Cancel</AlertDialogCancel>
-                              <AlertDialogAction onClick={() => handleDelete(exam)}>Delete</AlertDialogAction>
-                            </AlertDialogFooter>
-                          </AlertDialogContent>
-                        </AlertDialog>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          </>
-        )}
+        <div className="rounded border bg-card">
+          {shown.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Exam</TableHead>
+                  <TableHead className="hidden sm:table-cell">Date</TableHead>
+                  <TableHead className="hidden lg:table-cell">Duration</TableHead>
+                  <TableHead className="hidden text-right lg:table-cell">Marks</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="w-12"><span className="sr-only">Actions</span></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shown.map((exam) => (
+                  <TableRow key={exam.id}>
+                    <TableCell>
+                      <Link to={`/admin/exams/${exam.id}`} className="font-medium underline-offset-4 hover:underline">{exam.exam_name}</Link>
+                      <p className="text-xs text-muted-foreground">
+                        {exam.exam_code}
+                        <span className="sm:hidden"> · {shortDate(exam.exam_date)}, {clock(exam.exam_time)}</span>
+                      </p>
+                    </TableCell>
+                    <TableCell className="hidden whitespace-nowrap sm:table-cell">{shortDate(exam.exam_date)}<p className="text-xs text-muted-foreground">{clock(exam.exam_time)}</p></TableCell>
+                    <TableCell className="hidden whitespace-nowrap lg:table-cell">{duration(exam.duration_minutes)}</TableCell>
+                    <TableCell className="hidden text-right tabular-nums lg:table-cell">{exam.total_marks}</TableCell>
+                    <TableCell><ExamStatus status={exam.status} /></TableCell>
+                    <TableCell>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon" aria-label={`Actions for ${exam.exam_name}`}><MoreHorizontal className="h-4 w-4" /></Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}`}>Open</Link></DropdownMenuItem>
+                          <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/edit`}>Edit</Link></DropdownMenuItem>
+                          <DropdownMenuItem asChild><Link to={`/admin/questions?exam=${exam.id}`}>Questions</Link></DropdownMenuItem>
+                          <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/sessions`}>Students writing</Link></DropdownMenuItem>
+                          <DropdownMenuItem asChild><Link to={`/admin/results/${exam.id}`}>Results</Link></DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setToDelete(exam)}>Delete</DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <p className="px-4 py-10 text-center text-sm text-muted-foreground">{exams.length ? 'No exam has this name or code.' : 'No exams yet. Create the first one with New exam.'}</p>
+          )}
+        </div>
       </div>
+
+      <AlertDialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {toDelete?.exam_name}?</AlertDialogTitle>
+            <AlertDialogDescription>Its questions, registrations and results are deleted too. This cannot be undone.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => toDelete && handleDelete(toDelete)}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AdminLayout>
   );
 };

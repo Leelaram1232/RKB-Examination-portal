@@ -17,20 +17,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  AlertCircle,
-  CheckCircle2,
-  ClipboardPaste,
-  FileText,
-  Loader2,
-  Save,
-  Sparkles,
-  Trash2,
-  ArrowLeft,
-} from 'lucide-react';
+import { AlertCircle, CheckCircle2, ClipboardPaste, FileText, Loader2, Save, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
-import { parseQuestionText, type ParseResult, type ParsedQuestion, type ParsedSection } from '@/lib/questionParser';
+import { parseQuestionText, type ParseResult, type ParsedQuestion } from '@/lib/questionParser';
 import { QuestionPreviewCard } from '@/components/admin/QuestionPreviewCard';
 import { useEffect } from 'react';
 
@@ -49,7 +39,7 @@ export default function SmartQuestionPaste() {
   const navigate = useNavigate();
   const [exams, setExams] = useState<Exam[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [selectedExam, setSelectedExam] = useState<string>('');
+  const [selectedExam, setSelectedExam] = useState<string>(() => new URLSearchParams(window.location.search).get('exam') || '');
   const [selectedSubject, setSelectedSubject] = useState<string>('');
   const [rawText, setRawText] = useState('');
   const examMarks = useExamMarks(selectedExam);
@@ -298,7 +288,7 @@ export default function SmartQuestionPaste() {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Add Questions (Smart Paste)" description="Paste and parse exam questions">
+      <AdminLayout title="Questions">
         <div className="flex items-center justify-center h-64">
           <Loader2 className="h-8 w-8 animate-spin text-primary" />
         </div>
@@ -307,16 +297,8 @@ export default function SmartQuestionPaste() {
   }
 
   return (
-    <AdminLayout title="Add Questions (Smart Paste)" description="Paste and parse exam questions automatically">
+    <AdminLayout title="Questions">
       <div className="space-y-6">
-        {/* Back button and header */}
-        <div className="flex items-center gap-4">
-          <Button variant="outline" size="sm" onClick={() => navigate('/admin/questions')}>
-            <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Questions
-          </Button>
-        </div>
-
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Input Section */}
           <div className="space-y-4">
@@ -478,7 +460,7 @@ Ans: C`}
                   {parseResult && (
                     <div className="flex items-center gap-2">
                       <Badge variant="outline">{parseResult.totalQuestions} total</Badge>
-                      <Badge variant="secondary" className="bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">
+                      <Badge variant="secondary" className="bg-success/10 text-success ">
                         {parseResult.validQuestions} valid
                       </Badge>
                       {parseResult.invalidQuestions > 0 && (
@@ -546,7 +528,7 @@ Ans: C`}
                           <span>Fix {parseResult.invalidQuestions} error(s) before saving</span>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2 text-green-600 dark:text-green-400">
+                        <div className="flex items-center gap-2 text-success ">
                           <CheckCircle2 className="h-5 w-5" />
                           <span>All {parseResult.totalQuestions} questions are valid</span>
                         </div>

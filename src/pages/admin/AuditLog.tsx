@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, Loader2, RefreshCw } from 'lucide-react';
-import { format } from 'date-fns';
+import { dateTime } from '@/lib/dates';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { downloadCsv } from '@/lib/csv';
@@ -43,7 +43,7 @@ export default function AuditLog() {
       .select('*')
       .order('created_at', { ascending: false })
       .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
-    if (err) setError(err.message.includes('admin_audit_log') ? 'Audit log table not found — apply migration 20261118000003.' : err.message);
+    if (err) setError(err.message.includes('admin_audit_log') ? 'The activity log is not set up in the database yet.' : err.message);
     setRows((data as unknown as AuditRow[]) || []);
     setLoading(false);
   }, [page]);
@@ -59,12 +59,9 @@ export default function AuditLog() {
     : rows;
 
   return (
-    <AdminLayout title="Audit Log">
+    <AdminLayout title="Activity log" description="Who changed answer keys, approvals, exams in progress and results">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <div>
-          <h1 className="text-2xl font-bold">Audit Log</h1>
-          <p className="text-muted-foreground">Who changed answer keys, approvals, sessions and results — entries cannot be edited.</p>
-        </div>
+        <Input placeholder="Search by action, person or exam" value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-sm" aria-label="Search the activity log" />
         <div className="flex gap-2">
           <Button variant="outline" onClick={load} disabled={loading}><RefreshCw className="w-4 h-4 mr-2" /> Refresh</Button>
           <Button
@@ -79,28 +76,23 @@ export default function AuditLog() {
               { header: 'Details', value: (r) => describe(r.details) },
             ])}
           >
-            <Download className="w-4 h-4 mr-2" /> Export CSV
+            <Download className="w-4 h-4 mr-2" /> Download
           </Button>
         </div>
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Recent activity</CardTitle>
-          <CardDescription>"system" = automatic action or an edge function without a signed-in admin.</CardDescription>
-          <Input placeholder="Filter by action, admin, exam…" value={filter} onChange={(e) => setFilter(e.target.value)} className="max-w-sm mt-2" aria-label="Filter audit log" />
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
+        <CardContent className="overflow-x-auto p-0">
           {loading ? (
-            <div className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
+            <div className="flex items-center gap-2 p-4 text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
           ) : error ? (
-            <p className="text-destructive">{error}</p>
+            <p className="p-4 text-destructive">{error}</p>
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Time</TableHead>
-                  <TableHead>Admin</TableHead>
+                  <TableHead>Person</TableHead>
                   <TableHead>Action</TableHead>
                   <TableHead>Exam</TableHead>
                   <TableHead>Details</TableHead>
@@ -109,20 +101,20 @@ export default function AuditLog() {
               <TableBody>
                 {shown.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="whitespace-nowrap text-sm">{format(new Date(r.created_at), 'dd MMM yyyy, HH:mm:ss')}</TableCell>
-                    <TableCell className="text-sm">{r.actor_email || 'system'}</TableCell>
+                    <TableCell className="whitespace-nowrap text-sm">{dateTime(r.created_at)}</TableCell>
+                    <TableCell className="text-sm">{r.actor_email || 'Automatic'}</TableCell>
                     <TableCell className="text-sm font-medium">{r.action.replace(/_/g, ' ')}</TableCell>
                     <TableCell className="text-sm">{exams[r.exam_id || ''] || '—'}</TableCell>
                     <TableCell className="text-xs text-muted-foreground max-w-md break-words">{describe(r.details)}</TableCell>
                   </TableRow>
                 ))}
                 {!shown.length && (
-                  <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-6">No entries</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-6">Nothing here yet</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
           )}
-          <div className="flex justify-end gap-2 mt-4">
+          <div className="flex justify-end gap-2 border-t p-3">
             <Button size="sm" variant="outline" disabled={page === 0 || loading} onClick={() => setPage((p) => p - 1)}>Newer</Button>
             <Button size="sm" variant="outline" disabled={rows.length < PAGE_SIZE || loading} onClick={() => setPage((p) => p + 1)}>Older</Button>
           </div>

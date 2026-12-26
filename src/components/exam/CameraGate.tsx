@@ -1,8 +1,5 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { Camera, AlertTriangle, RefreshCw } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 
 interface CameraGateProps {
   onCameraReady: (stream: MediaStream) => void;
@@ -15,7 +12,6 @@ export const CameraGate = ({ onCameraReady, onCameraDenied, isRequired = true }:
   const [isRequesting, setIsRequesting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const maxAttempts = 5;
 
   const requestCamera = useCallback(async () => {
@@ -33,23 +29,19 @@ export const CameraGate = ({ onCameraReady, onCameraDenied, isRequired = true }:
       
       setStream(mediaStream);
       
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-      }
-      
       onCameraReady(mediaStream);
     } catch (err: any) {
       console.error('Camera access error:', err);
       setAttempts(prev => prev + 1);
       
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        setError('Camera access was denied. Please allow camera access to continue.');
+        setError('The camera is not allowed yet.');
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setError('No camera found. Please connect a camera and try again.');
+        setError('No camera was found. Connect one and try again.');
       } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-        setError('Camera is in use by another application. Please close other apps using the camera.');
+        setError('Another program is using the camera. Close it and try again.');
       } else {
-        setError('Failed to access camera. Please check your camera permissions.');
+        setError('The camera could not be started. Try again.');
       }
 
       if (attempts + 1 >= maxAttempts) {
@@ -87,97 +79,23 @@ export const CameraGate = ({ onCameraReady, onCameraDenied, isRequired = true }:
 
   return (
     <div className="fixed inset-0 bg-background/95 backdrop-blur-sm z-[100] flex items-center justify-center p-4">
-      <Card className="max-w-md w-full">
-        <CardContent className="pt-6 text-center space-y-6">
-          {/* Camera Icon */}
-          <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
-            <Camera className="w-10 h-10 text-primary" />
-          </div>
-
-          {/* Title */}
-          <div>
-            <h2 className="text-2xl font-bold mb-2">Camera Access Required</h2>
-            <p className="text-muted-foreground">
-              This exam requires camera monitoring. You cannot proceed without allowing camera access.
-            </p>
-          </div>
-
-          {/* Camera Preview (hidden until granted) */}
-          <div className="aspect-video bg-muted rounded-lg overflow-hidden relative">
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="w-full h-full object-cover"
-              style={{ transform: 'scaleX(-1)' }}
-            />
-            {!stream && (
-              <div className="absolute inset-0 flex items-center justify-center">
-                <Camera className="w-12 h-12 text-muted-foreground/50" />
-              </div>
-            )}
-          </div>
-
-          {/* Error Alert */}
-          {error && (
-            <Alert variant="destructive">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          {/* Attempt Counter */}
-          {attempts > 0 && attempts < maxAttempts && (
-            <p className="text-sm text-muted-foreground">
-              Attempt {attempts} of {maxAttempts}
-            </p>
-          )}
-
-          {/* Max Attempts Warning */}
-          {attempts >= maxAttempts && (
-            <Alert variant="destructive">
-              <AlertTriangle className="h-4 w-4" />
-              <AlertDescription>
-                Maximum attempts reached. Please enable camera access in your browser settings and refresh the page.
-              </AlertDescription>
-            </Alert>
-          )}
-
-          {/* Action Button */}
-          <Button 
-            onClick={requestCamera} 
-            disabled={isRequesting || attempts >= maxAttempts}
-            className="w-full"
-            size="lg"
-          >
-            {isRequesting ? (
-              <>
-                <RefreshCw className="w-4 h-4 mr-2 animate-spin" />
-                Requesting Access...
-              </>
-            ) : attempts > 0 ? (
-              <>
-                <RefreshCw className="w-4 h-4 mr-2" />
-                Try Again
-              </>
-            ) : (
-              <>
-                <Camera className="w-4 h-4 mr-2" />
-                Allow Camera Access
-              </>
-            )}
+      <section role="dialog" aria-modal="true" aria-labelledby="camera-title" className="w-full max-w-md space-y-5 rounded-md border bg-card p-6 sm:p-8">
+        <div>
+          <h2 id="camera-title" className="text-xl font-semibold">Turn on your camera</h2>
+          <p className="mt-2 text-muted-foreground">This exam is watched by camera. Choose Allow when the browser asks.</p>
+        </div>
+        {error && <p className="text-sm font-medium text-destructive" role="alert">{error}</p>}
+        {attempts >= maxAttempts ? (
+          <Button size="lg" className="w-full" onClick={() => window.location.reload()}>Reload this page</Button>
+        ) : (
+          <Button size="lg" className="w-full" onClick={requestCamera} disabled={isRequesting}>
+            {isRequesting ? 'Waiting for the camera...' : attempts > 0 ? 'Try again' : 'Turn on camera'}
           </Button>
-
-          {/* Instructions */}
-          <div className="text-xs text-muted-foreground space-y-1">
-            <p><strong>How to enable camera:</strong></p>
-            <p>1. Click the camera icon in your browser's address bar</p>
-            <p>2. Select "Allow" for camera access</p>
-            <p>3. Refresh the page if needed</p>
-          </div>
-        </CardContent>
-      </Card>
+        )}
+        <p className="text-sm text-muted-foreground">
+          The browser does not ask? Click the icon at the left end of the address bar, allow the camera and reload this page.
+        </p>
+      </section>
     </div>
   );
 };

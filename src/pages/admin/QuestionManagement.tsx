@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { Sparkles, Plus, Edit, Trash2, ArrowLeft, Save, Loader2, Upload, CheckSquare, Settings2, BrainCircuit, Image, ListOrdered, GripVertical } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Plus, Edit, Trash2, Save, Loader2, Settings2, BrainCircuit, Image, ListOrdered, GripVertical } from 'lucide-react';
 import { Reorder, useDragControls } from 'framer-motion';
 
 import { Button } from '@/components/ui/button';
@@ -14,14 +14,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { QuestionToolsPanel } from '@/components/admin/QuestionToolsPanel';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+import { Table, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import {
   Dialog,
   DialogContent,
@@ -59,7 +52,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { MathRenderer, containsLatex } from '@/components/exam/MathRenderer';
+import { MathRenderer } from '@/components/exam/MathRenderer';
 import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
 
@@ -117,7 +110,8 @@ const defaultQuestion = {
 };
 
 const QuestionManagement = () => {
-  const { examId } = useParams();
+  const [params, setParams] = useSearchParams();
+  const examId = params.get('exam') || undefined;
   const navigate = useNavigate();
   const [exam, setExam] = useState<Exam | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -163,7 +157,7 @@ const QuestionManagement = () => {
     const { data, error } = await supabase
       .from('exams')
       .select('id, exam_name, exam_code')
-      .order('exam_name');
+      .order('exam_date', { ascending: false });
 
     if (!error && data) {
       setExams(data);
@@ -248,6 +242,8 @@ const QuestionManagement = () => {
     } else {
       setIsLoading(false);
     }
+    // The other question pages open with the same exam
+    if (selectedExamId) setParams({ exam: selectedExamId }, { replace: true });
   }, [selectedExamId]);
 
   const uploadImageToQuestionUploads = async (file: File) => {
@@ -858,7 +854,7 @@ const QuestionManagement = () => {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Question Bank" description="Manage exam questions">
+      <AdminLayout title="Questions">
         <div className="flex items-center justify-center h-64">
           <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
         </div>
@@ -867,7 +863,7 @@ const QuestionManagement = () => {
   }
 
   return (
-    <AdminLayout title="Question Bank" description="Manage exam questions">
+    <AdminLayout title="Questions">
       <div className="space-y-6">
         {/* Exam Selector */}
         <Card>
@@ -897,32 +893,11 @@ const QuestionManagement = () => {
           <Tabs defaultValue="questions" className="space-y-4">
             <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
               <TabsList className="w-full lg:w-auto">
-                <TabsTrigger value="questions" className="flex-1 lg:flex-none">Question List</TabsTrigger>
+                <TabsTrigger value="questions" className="flex-1 lg:flex-none">Questions</TabsTrigger>
                 <TabsTrigger value="upload" className="flex-1 lg:flex-none">
-                  <Upload className="w-4 h-4 mr-2" />
-                  Upload
+                  Upload a paper
                 </TabsTrigger>
               </TabsList>
-              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-                <Button asChild className="flex-1 lg:flex-none">
-                  <Link to={`/admin/questions/generate?exam=${selectedExamId}`}>
-                    <Sparkles className="w-4 h-4 mr-2" />
-                    Generate Questions
-                  </Link>
-                </Button>
-                <Button variant="outline" asChild className="flex-1 lg:flex-none">
-                  <Link to="/admin/questions/ai-assistant">
-                    <BrainCircuit className="w-4 h-4 mr-2 text-primary" />
-                    AI Assistant
-                  </Link>
-                </Button>
-                <Button variant="outline" asChild className="flex-1 lg:flex-none">
-                  <Link to="/admin/questions/smart-paste">
-                    <Plus className="w-4 h-4 mr-2" />
-                    Smart Paste
-                  </Link>
-                </Button>
-              </div>
             </div>
 
             <TabsContent value="upload">
@@ -1006,7 +981,7 @@ const QuestionManagement = () => {
                       </Button>
                     )}
                     {hasOrderChanged && (
-                      <Button onClick={handleSaveNewOrder} disabled={isReordering} className="flex-1 xl:flex-none bg-green-600 hover:bg-green-700">
+                      <Button onClick={handleSaveNewOrder} disabled={isReordering} className="flex-1 xl:flex-none bg-success hover:bg-success/90">
                         {isReordering ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
                         Save Order
                       </Button>
@@ -1687,21 +1662,21 @@ const QuestionManagement = () => {
 
                       {q.question_type !== 'NUMERICAL' ? (
                         <div className="grid grid-cols-2 gap-2 text-sm mt-2">
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('A') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('A') && "border-success bg-success/10 ")}>
                             <span className="font-semibold mr-2">A.</span> <MathRenderer content={q.option_a} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('B') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('B') && "border-success bg-success/10 ")}>
                             <span className="font-semibold mr-2">B.</span> <MathRenderer content={q.option_b} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('C') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('C') && "border-success bg-success/10 ")}>
                             <span className="font-semibold mr-2">C.</span> <MathRenderer content={q.option_c} />
                           </div>
-                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('D') && "border-green-500 bg-green-50 dark:bg-green-950/20")}>
+                          <div className={cn("p-2 border rounded-md", answerKey(q)?.includes('D') && "border-success bg-success/10 ")}>
                             <span className="font-semibold mr-2">D.</span> <MathRenderer content={q.option_d} />
                           </div>
                         </div>
                       ) : (
-                        <div className="text-sm mt-2 p-2 border rounded-md border-green-500 bg-green-50 dark:bg-green-950/20">
+                        <div className="text-sm mt-2 p-2 border rounded-md border-success bg-success/10 ">
                           <span className="font-semibold mr-2">Correct Answer:</span> <MathRenderer content={q.correct_answer || ''} />
                         </div>
                       )}
@@ -1718,7 +1693,7 @@ const QuestionManagement = () => {
                     variant="default" 
                     onClick={handleApplyAIFixes} 
                     disabled={isApplyingFixes}
-                    className="bg-green-600 hover:bg-green-700 text-white"
+                    className="bg-success hover:bg-success/90 text-white"
                   >
                     {isApplyingFixes ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
                     Allow & Apply Fixes

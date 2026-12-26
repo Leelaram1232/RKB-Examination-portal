@@ -1,98 +1,65 @@
 import { cn } from '@/lib/utils';
 
-import { Image } from 'lucide-react';
-
-export type QuestionStatus = 
-  | 'not_visited' 
-  | 'not_answered' 
-  | 'answered' 
-  | 'marked_for_review' 
+export type QuestionStatus =
+  | 'not_visited'
+  | 'not_answered'
+  | 'answered'
+  | 'marked_for_review'
   | 'answered_marked';
 
 interface NavigationGridProps {
   totalQuestions: number;
   currentQuestion: number;
   questionStatuses: Map<number, QuestionStatus>;
-  questionsWithImages?: Set<number>; // Track which questions have images
   onNavigate: (questionNumber: number) => void;
 }
 
-// CBT-style question palette colors
-const statusStyles: Record<QuestionStatus, string> = {
-  not_visited: 'bg-gray-300 text-gray-700 border-gray-400',           // Grey - Not Visited
-  not_answered: 'bg-red-500 text-white border-red-600',               // Red - Not Answered
-  answered: 'bg-green-500 text-white border-green-600',               // Green - Answered
-  marked_for_review: 'bg-purple-500 text-white border-purple-600',    // Purple - Marked for Review
-  answered_marked: 'bg-purple-500 text-white border-green-400 ring-2 ring-green-400', // Purple with Green border
+// The colours students know from the real entrance exams.
+const STATUS: Record<QuestionStatus, { label: string; style: string }> = {
+  answered: { label: 'Answered', style: 'bg-green-700 text-white border-green-700' },
+  not_answered: { label: 'Not answered', style: 'bg-red-600 text-white border-red-600' },
+  not_visited: { label: 'Not visited', style: 'bg-white text-foreground border-input' },
+  marked_for_review: { label: 'Marked for review', style: 'bg-purple-700 text-white border-purple-700' },
+  answered_marked: { label: 'Answered and marked', style: 'bg-purple-700 text-white border-purple-700' },
 };
 
-export function NavigationGrid({
-  totalQuestions,
-  currentQuestion,
-  questionStatuses,
-  questionsWithImages,
-  onNavigate,
-}: NavigationGridProps) {
-  const questions = Array.from({ length: totalQuestions }, (_, i) => i + 1);
+const Dot = () => <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-white bg-green-500" />;
+
+export function NavigationGrid({ totalQuestions, currentQuestion, questionStatuses, onNavigate }: NavigationGridProps) {
+  const statuses = Array.from({ length: totalQuestions }, (_, i) => questionStatuses.get(i + 1) || 'not_visited');
 
   return (
-    <div className="space-y-4">
-      {/* Legend */}
-      <div className="space-y-2 text-xs">
-        <div className="flex items-center gap-2">
-          <div className={cn('w-5 h-5 rounded border', statusStyles.not_visited)} />
-          <span>Not Visited</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={cn('w-5 h-5 rounded border', statusStyles.not_answered)} />
-          <span>Not Answered</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={cn('w-5 h-5 rounded border', statusStyles.answered)} />
-          <span>Answered</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={cn('w-5 h-5 rounded border', statusStyles.marked_for_review)} />
-          <span>Marked for Review</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className={cn('w-5 h-5 rounded border', statusStyles.answered_marked)} />
-          <span>Answered & Marked</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-5 h-5 rounded border bg-gray-200 flex items-center justify-center">
-            <Image className="w-3 h-3 text-blue-600" />
-          </div>
-          <span>Has Image</span>
-        </div>
+    <>
+      <ul className="space-y-1.5 border-b p-4 text-sm">
+        {(Object.keys(STATUS) as QuestionStatus[]).map((key) => (
+          <li key={key} className="flex items-center gap-2.5">
+            <span className={cn('relative flex h-6 w-7 items-center justify-center rounded-sm border text-xs font-medium tabular-nums', STATUS[key].style)}>
+              {statuses.filter((s) => s === key).length}
+              {key === 'answered_marked' && <Dot />}
+            </span>
+            {STATUS[key].label}
+          </li>
+        ))}
+      </ul>
+      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,2.5rem)] gap-2 overflow-y-auto p-4">
+        {statuses.map((status, i) => (
+          <button
+            key={i}
+            type="button"
+            onClick={() => onNavigate(i + 1)}
+            aria-label={`Question ${i + 1}, ${STATUS[status].label.toLowerCase()}`}
+            aria-current={i + 1 === currentQuestion || undefined}
+            className={cn(
+              'relative h-9 w-10 rounded-sm border text-sm font-medium tabular-nums hover:opacity-85',
+              STATUS[status].style,
+              i + 1 === currentQuestion && 'outline outline-2 outline-offset-2 outline-foreground'
+            )}
+          >
+            {i + 1}
+            {status === 'answered_marked' && <Dot />}
+          </button>
+        ))}
       </div>
-
-      {/* Grid */}
-      <div className="grid grid-cols-5 gap-2">
-        {questions.map((qNum) => {
-          const status = questionStatuses.get(qNum) || 'not_visited';
-          const isCurrent = qNum === currentQuestion;
-          const hasImage = questionsWithImages?.has(qNum);
-
-          return (
-            <button
-              key={qNum}
-              onClick={() => onNavigate(qNum)}
-              className={cn(
-                'w-9 h-9 rounded border-2 font-medium text-sm transition-all relative',
-                statusStyles[status],
-                isCurrent && 'ring-2 ring-primary ring-offset-2',
-                'hover:opacity-80'
-              )}
-            >
-              {qNum}
-              {hasImage && (
-                <Image className="absolute -top-1 -right-1 w-3 h-3 text-blue-600 bg-white rounded-full" />
-              )}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+    </>
   );
 }

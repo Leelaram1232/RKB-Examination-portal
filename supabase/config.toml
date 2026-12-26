@@ -9,9 +9,6 @@ verify_jwt = false
 [functions.submit-exam]
 verify_jwt = false
 
-[functions.extract-questions]
-verify_jwt = false
-
 [functions.result-login]
 verify_jwt = false
 
@@ -40,9 +37,6 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.analyze-faces]
-verify_jwt = false
-
-[functions.extract-pdf-images]
 verify_jwt = false
 
 [functions.admin-fix-missing-profiles]

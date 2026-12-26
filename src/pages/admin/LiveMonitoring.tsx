@@ -1,23 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { format } from 'date-fns';
-import { 
-  ArrowLeft, 
-  RefreshCw, 
-  AlertTriangle,
-  Video,
-  VideoOff,
-  User,
-  Clock,
-  Shield,
-  Eye,
-  Wifi,
-  WifiOff,
-  Maximize2
-} from 'lucide-react';
+import { ArrowLeft, RefreshCw, AlertTriangle, User, Clock, Eye, Wifi, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
+import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { toast } from 'sonner';
@@ -25,6 +10,9 @@ import { supabase } from '@/lib/supabase';
 import { Room, RemoteParticipant, RemoteTrackPublication } from 'livekit-client';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
+import { examSessions } from '@/lib/rows';
+import { Loading } from '@/components/Loading';
+import { Figures } from '@/components/admin/Figures';
 
 interface ActiveSession {
   id: string;
@@ -72,8 +60,6 @@ const LiveMonitoring = () => {
   const fetchData = async () => {
     if (!examId) return;
 
-    setIsLoading(true);
-    console.log('[LiveMonitoring] Starting robust data fetch for exam:', examId);
 
     try {
       // 1. Fetch exam details first
@@ -85,156 +71,14 @@ const LiveMonitoring = () => {
 
       if (examData) {
         setExam(examData);
-      } else {
-        // Try external
-        const { data: extExamData } = await supabase
-          .from('exams')
-          .select('id, exam_name, exam_code, max_violations, proctoring_enabled, duration_minutes')
-          .eq('id', examId)
-          .maybeSingle();
-        if (extExamData) setExam(extExamData);
       }
 
-      // 2. Load registrations and profiles from both databases
-      const fetchRegsAndProfiles = async (client: any, dbName: string) => {
-        try {
-          const { data: regs, error: regErr } = await client
-            .from('registrations')
-            .select('id, registration_number, student_id, exam_id')
-            .eq('exam_id', examId);
+      const all = await examSessions(examId, 'id, registration_id, start_time, is_completed, is_auto_submitted, violation_count, latest_snapshot_url, snapshot_updated_at, latest_screen_url, camera_status, camera_heartbeat_at');
+      const finalSessions = all
+        .filter((s) => !s.is_completed || s.is_auto_submitted)
+        .map((s) => ({ ...s, violation_count: s.violation_count || 0, camera_status: s.camera_status || 'offline' }));
 
-          if (regErr) {
-            console.error(`[LiveMonitoring] Error fetching registrations from ${dbName}:`, regErr);
-            return { regs: [], profiles: [] };
-          }
-
-          if (!regs || regs.length === 0) {
-            console.log(`[LiveMonitoring] No registrations found in ${dbName}`);
-            return { regs: [], profiles: [] };
-          }
-
-          const studentIds = Array.from(new Set(regs.map((r: any) => r.student_id)));
-          const { data: profiles, error: profErr } = await client
-            .from('profiles')
-            .select('id, full_name, photo_url, email')
-            .in('id', studentIds);
-
-          if (profErr) {
-            console.error(`[LiveMonitoring] Error fetching profiles from ${dbName}:`, profErr);
-            return { regs, profiles: [] };
-          }
-
-          return { regs, profiles };
-        } catch (err) {
-          console.error(`[LiveMonitoring] Unexpected error fetching from ${dbName}:`, err);
-          return { regs: [], profiles: [] };
-        }
-      };
-
-      const [internalData, externalData] = await Promise.all([
-        fetchRegsAndProfiles(supabase, 'INTERNAL'),
-        fetchRegsAndProfiles(supabase, 'EXTERNAL')
-      ]);
-
-      // Merge registrations and profiles
-      const regMap = new Map<string, any>();
-      const profileMap = new Map<string, any>();
-
-      [...internalData.regs, ...externalData.regs].forEach(r => {
-        if (!regMap.has(r.id)) regMap.set(r.id, r);
-      });
-      console.log(`[LiveMonitoring] Unified registrations map size: ${regMap.size}`);
-
-      [...internalData.profiles, ...externalData.profiles].forEach(p => {
-        if (!profileMap.has(p.id)) profileMap.set(p.id, p);
-      });
-
-      const allRegIds = Array.from(regMap.keys());
-      console.log(`[LiveMonitoring] Found ${allRegIds.length} total registrations for this exam across both databases.`);
-
-      if (allRegIds.length === 0) {
-        setSessions([]);
-        setIsLoading(false);
-        return;
-      }
-
-      // 2. Fetch sessions for these registrations from both databases
-      const fetchSessions = async (client: any, dbName: string) => {
-        try {
-          const { data, error } = await client
-            .from('exam_sessions')
-            .select('id, registration_id, start_time, is_completed, is_auto_submitted, violation_count, latest_snapshot_url, snapshot_updated_at, latest_screen_url, camera_status, camera_heartbeat_at')
-            .in('registration_id', allRegIds);
-
-          if (error) {
-            console.error(`[LiveMonitoring] Error fetching sessions from ${dbName}:`, error);
-            return [];
-          }
-
-          // Filter for active/recent sessions
-          return (data || []).filter((s: any) => !s.is_completed || s.is_auto_submitted === true);
-        } catch (err) {
-          console.error(`[LiveMonitoring] Unexpected error fetching sessions from ${dbName}:`, err);
-          return [];
-        }
-      };
-
-      const [internalSessions, externalSessions] = await Promise.all([
-        fetchSessions(supabase, 'INTERNAL'),
-        fetchSessions(supabase, 'EXTERNAL')
-      ]);
-
-      console.log(`[LiveMonitoring] Sessions found: Internal=${internalSessions.length}, External=${externalSessions.length}`);
-
-      // 3. Merge and map sessions to final format
-      const mergedSessionsMap = new Map<string, any>();
-      
-      const processSession = (s: any) => {
-        const reg = regMap.get(s.registration_id);
-        const profile = reg ? profileMap.get(reg.student_id) : null;
-        
-        const session: ActiveSession = {
-          id: s.id,
-          registration_id: s.registration_id,
-          registration: {
-            registration_number: reg?.registration_number || 'N/A',
-            student: {
-              id: reg?.student_id || '',
-              full_name: profile?.full_name || 'Unknown Student',
-              email: profile?.email || 'N/A',
-            }
-          },
-          start_time: s.start_time,
-          is_completed: s.is_completed,
-          is_auto_submitted: s.is_auto_submitted,
-          violation_count: s.violation_count || 0,
-          latest_snapshot_url: s.latest_snapshot_url,
-          snapshot_updated_at: s.snapshot_updated_at,
-          latest_screen_url: s.latest_screen_url,
-          camera_status: s.camera_status || 'offline',
-          camera_heartbeat_at: s.camera_heartbeat_at
-        };
-
-        // If duplicate (same session ID in both DBs), prefer the one with more information
-        const existing = mergedSessionsMap.get(s.id);
-        if (!existing || (s.violation_count || 0) >= (existing.violation_count || 0)) {
-          mergedSessionsMap.set(s.id, session);
-        }
-      };
-
-      internalSessions.forEach(processSession);
-      externalSessions.forEach(processSession);
-
-      const finalSessions = Array.from(mergedSessionsMap.values())
-        .sort((a, b) => {
-          const at = a.start_time ? new Date(a.start_time).getTime() : 0;
-          const bt = b.start_time ? new Date(b.start_time).getTime() : 0;
-          return bt - at; // Latest first
-        });
-
-      console.log(`[LiveMonitoring] Final merged active sessions: ${finalSessions.length}`);
-      
-      // 4. Get signed URLs for snapshots/screens
+      // Get signed URLs for snapshots/screens
       const sessionsWithSignedUrls = await Promise.all(finalSessions.map(async (s) => {
         try {
           const snapshotUrl = s.latest_snapshot_url ? await getSignedUrl(supabase as any, s.latest_snapshot_url) : null;
@@ -302,8 +146,6 @@ const LiveMonitoring = () => {
 
         room.remoteParticipants.forEach(handleParticipant);
         room.on('participantConnected', handleParticipant);
-
-        console.log('[LiveKit] Admin connected to room for exam', examId);
       } catch (e) {
         console.error('[LiveKit] Admin connect failed:', e);
       }
@@ -330,12 +172,10 @@ const LiveMonitoring = () => {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'exam_sessions' },
         (payload) => {
-          console.log('Internal Realtime update:', payload);
           fetchData();
         }
       )
       .subscribe((status) => {
-        console.log('Internal subscription status:', status);
         if (status === 'SUBSCRIBED') setIsConnected(true);
       });
 
@@ -345,12 +185,10 @@ const LiveMonitoring = () => {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'exam_sessions' },
         (payload) => {
-          console.log('External Realtime update:', payload);
           fetchData();
         }
       )
       .subscribe((status) => {
-        console.log('External subscription status:', status);
         if (status === 'SUBSCRIBED') setIsConnected(true);
       });
 
@@ -416,10 +254,10 @@ const LiveMonitoring = () => {
 
   const getViolationColor = (count: number, max: number) => {
     const ratio = count / max;
-    if (ratio >= 1) return 'bg-red-500';
-    if (ratio >= 0.66) return 'bg-orange-500';
-    if (ratio >= 0.33) return 'bg-yellow-500';
-    return 'bg-green-500';
+    if (ratio >= 1) return 'bg-destructive';
+    if (ratio >= 0.66) return 'bg-warning';
+    if (ratio >= 0.33) return 'bg-warning';
+    return 'bg-success';
   };
 
   const calculateTimeRemaining = (startTime: string, durationMinutes: number) => {
@@ -437,31 +275,15 @@ const LiveMonitoring = () => {
 
   if (isLoading) {
     return (
-      <AdminLayout title="Live Monitoring" description="Loading...">
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
-      </AdminLayout>
+      <AdminLayout title="Live cameras"><Loading /></AdminLayout>
     );
   }
 
   return (
     <AdminLayout 
-      title="Live Monitoring" 
-      description={`Real-time monitoring for ${exam?.exam_name || 'Exam'}`}
+      title="Live cameras"
+      description={exam?.exam_name}
     >
-      {/* Debug Overlay (Admin Only) */}
-      <div className="fixed bottom-4 right-4 z-50 bg-black/80 text-white p-3 rounded-lg text-xs font-mono shadow-xl border border-white/20">
-        <p className="font-bold border-b border-white/20 mb-1 pb-1">Data Debugger</p>
-        <p>Exam ID: {examId?.substring(0, 8)}...</p>
-        <p>Active Sessions: {sessions.length}</p>
-        <button 
-          onClick={() => fetchData()} 
-          className="mt-2 w-full bg-blue-600 hover:bg-blue-500 py-1 rounded transition-colors"
-        >
-          Force Reload
-        </button>
-      </div>
 
       <div className="space-y-6">
         {/* Header Actions */}
@@ -474,13 +296,13 @@ const LiveMonitoring = () => {
             <div className="flex items-center gap-2 bg-muted px-3 py-1.5 rounded-full">
               {isConnected ? (
                 <>
-                  <Wifi className="w-4 h-4 text-green-500" />
-                  <span className="text-sm font-medium text-green-600">Live Connection</span>
+                  <Wifi className="w-4 h-4 text-success" />
+                  <span className="text-sm font-medium text-success">Live</span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="w-4 h-4 text-red-500" />
-                  <span className="text-sm font-medium text-red-600">Disconnected</span>
+                  <WifiOff className="w-4 h-4 text-muted-foreground" />
+                  <span className="text-sm font-medium text-muted-foreground">Live video is off</span>
                 </>
               )}
             </div>
@@ -491,69 +313,16 @@ const LiveMonitoring = () => {
           </div>
         </div>
 
-        {/* Stats */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card>
-            <CardContent className="p-4 sm:p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs sm:text-sm text-muted-foreground">Active</p>
-                  <p className="text-xl sm:text-2xl font-bold text-blue-600">{sessions.length}</p>
-                </div>
-                <User className="w-6 h-6 sm:w-8 h-8 text-blue-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4 sm:p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs sm:text-sm text-muted-foreground">Alerts</p>
-                  <p className="text-xl sm:text-2xl font-bold text-amber-600">
-                    {sessions.filter(s => s.violation_count > 0).length}
-                  </p>
-                </div>
-                <AlertTriangle className="w-6 h-6 sm:w-8 h-8 text-amber-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4 sm:p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs sm:text-sm text-muted-foreground">Video</p>
-                  <p className="text-xl sm:text-2xl font-bold text-green-600">
-                    {sessions.filter(s => s.latest_snapshot_url).length}
-                  </p>
-                </div>
-                <Video className="w-6 h-6 sm:w-8 h-8 text-green-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4 sm:p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs sm:text-sm text-muted-foreground">Max Viol.</p>
-                  <p className="text-xl sm:text-2xl font-bold">{exam?.max_violations || 3}</p>
-                </div>
-                <Shield className="w-6 h-6 sm:w-8 h-8 text-primary" />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <Figures items={[['Writing now', sessions.filter((s) => !s.is_completed).length], ['With violations', sessions.filter((s) => s.violation_count > 0).length], ['Camera pictures', sessions.filter((s) => s.latest_snapshot_url).length], ['Violations allowed', exam?.max_violations || 3]]} />
 
         {/* Student Grid */}
         {sessions.length === 0 ? (
           <Card>
             <CardContent className="py-12 text-center">
               <User className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-              <p className="text-lg font-medium">No Active Sessions</p>
+              <p className="text-lg font-medium">No one is writing now</p>
               <p className="text-muted-foreground">
-                There are currently no students taking this exam
+                Students appear here when they start the exam.
               </p>
             </CardContent>
           </Card>
@@ -567,7 +336,7 @@ const LiveMonitoring = () => {
                   session.violation_count >= (exam?.max_violations || 3) 
                     ? "border-2 border-destructive animate-pulse shadow-destructive/20" 
                     : session.violation_count > 0 
-                    ? "border-2 border-amber-500 shadow-amber-500/10" 
+                    ? "border-2 border-warning shadow-amber-500/10" 
                     : "border-border hover:border-primary/50"
                 )}
               >
@@ -611,7 +380,7 @@ const LiveMonitoring = () => {
                     
                     return (
                       <div className="absolute top-2 left-2 flex items-center gap-1 bg-black/50 px-2 py-1 rounded">
-                        <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+                        <div className={`w-2 h-2 rounded-full ${isOnline ? 'bg-success animate-pulse' : 'bg-destructive'}`} />
                         <span className="text-white text-xs">
                           {isOnline ? 'ONLINE' : 'OFFLINE'}
                         </span>
@@ -648,12 +417,12 @@ const LiveMonitoring = () => {
                       <AlertTriangle className={cn(
                         "w-4 h-4",
                         session.violation_count >= (exam?.max_violations || 3) ? "text-destructive" :
-                        session.violation_count > 0 ? "text-amber-500" : "text-muted-foreground"
+                        session.violation_count > 0 ? "text-warning" : "text-muted-foreground"
                       )} />
                       <span className={cn(
                         "font-bold",
                         session.violation_count >= (exam?.max_violations || 3) ? "text-destructive" :
-                        session.violation_count > 0 ? "text-amber-600" : "text-muted-foreground"
+                        session.violation_count > 0 ? "text-warning" : "text-muted-foreground"
                       )}>
                         {session.violation_count}/{exam?.max_violations || 3}
                       </span>
