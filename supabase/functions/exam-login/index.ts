@@ -396,6 +396,9 @@ Deno.serve(async (req) => {
           is_resume: true,
           start_time: new Date().toISOString(),
           remaining_minutes: remainingMinutes,
+          seconds_left: existingSession.exam_status === 'resumed'
+            ? exam.duration_minutes * 60
+            : Math.max(0, Math.floor((originalEndTime.getTime() - now.getTime()) / 1000)),
           registration_id: registration.id,
           registration_number: registration.registration_number,
           student_name: registration.student_name,
@@ -416,6 +419,7 @@ Deno.serve(async (req) => {
             screen_recording_enabled: exam.screen_recording_enabled,
             liberty_level: exam.liberty_level,
             calculator_enabled: exam.calculator_enabled ?? false,
+            submit_only_at_end: exam.submit_only_at_end ?? false,
             shuffle_questions: exam.shuffle_questions ?? false,
             shuffle_options: exam.shuffle_options ?? false,
             secondary_language: exam.secondary_language ?? null,
@@ -458,6 +462,7 @@ Deno.serve(async (req) => {
         session_id: newSession.id,
         is_resume: false,
         start_time: newSession.start_time,
+        seconds_left: exam.duration_minutes * 60,
         registration_id: registration.id,
         registration_number: registration.registration_number,
         student_name: registration.student_name,
@@ -478,6 +483,7 @@ Deno.serve(async (req) => {
           screen_recording_enabled: exam.screen_recording_enabled,
           liberty_level: exam.liberty_level,
             calculator_enabled: exam.calculator_enabled ?? false,
+            submit_only_at_end: exam.submit_only_at_end ?? false,
             shuffle_questions: exam.shuffle_questions ?? false,
             shuffle_options: exam.shuffle_options ?? false,
             secondary_language: exam.secondary_language ?? null,

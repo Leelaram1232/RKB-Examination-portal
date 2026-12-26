@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { appEnv } from '../_shared/appConnection.ts';
 import { callBridge } from '../_shared/bridge.ts';
+import { returnOrigins, siteUrl } from '../_shared/site.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -95,20 +96,14 @@ Deno.serve(async (req) => {
     const environment = Deno.env.get('CASHFREE_ENVIRONMENT') || 'sandbox';
 
     // Where Cashfree sends the student back. Only allow-listed origins (no open redirect).
-    // PUBLIC_SITE_URL: production site (default https://rkbems.site)
-    // ALLOWED_RETURN_ORIGINS: optional extra comma-separated origins
     // localhost is accepted only in sandbox mode, for local testing.
     const trimSlash = (u: string) => u.trim().replace(/\/+$/, '');
-    const siteUrl = trimSlash(Deno.env.get('PUBLIC_SITE_URL') || 'https://rkbems.site');
-    const allowedOrigins = new Set([
-      siteUrl,
-      ...(Deno.env.get('ALLOWED_RETURN_ORIGINS') || '').split(',').map(trimSlash).filter(Boolean),
-    ]);
+    const allowedOrigins = returnOrigins();
     const requestedOrigin = typeof return_origin === 'string' ? trimSlash(return_origin) : '';
     const isLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(requestedOrigin);
     const returnBase = allowedOrigins.has(requestedOrigin) || (environment !== 'production' && isLocal)
       ? requestedOrigin
-      : siteUrl;
+      : siteUrl();
     
     if (!appId || !secretKey) {
       throw new Error('Cashfree credentials not configured');

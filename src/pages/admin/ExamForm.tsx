@@ -85,6 +85,7 @@ const examSchema = z.object({
   rank_tie_break: z.enum(['maths_then_wrong', 'fewer_wrong', 'none']).default('maths_then_wrong'),
   show_answers_after_results: z.boolean().default(false),
   calculator_enabled: z.boolean().default(false),
+  submit_only_at_end: z.boolean().default(false),
   shuffle_questions: z.boolean().default(false),
   shuffle_options: z.boolean().default(false),
   reminders_enabled: z.boolean().default(true),
@@ -152,6 +153,7 @@ const ExamForm = () => {
       rank_tie_break: 'maths_then_wrong',
       show_answers_after_results: false,
       calculator_enabled: false,
+      submit_only_at_end: false,
       shuffle_questions: false,
       shuffle_options: false,
       reminders_enabled: true,
@@ -286,6 +288,7 @@ const ExamForm = () => {
             rank_tie_break: ((data as any).rank_tie_break as 'maths_then_wrong' | 'fewer_wrong' | 'none') || 'maths_then_wrong',
             show_answers_after_results: !!(data as any).show_answers_after_results,
             calculator_enabled: !!(data as any).calculator_enabled,
+            submit_only_at_end: !!data.submit_only_at_end,
             shuffle_questions: !!(data as any).shuffle_questions,
             shuffle_options: !!(data as any).shuffle_options,
             reminders_enabled: (data as any).reminders_enabled ?? true,
@@ -367,6 +370,7 @@ const ExamForm = () => {
       rank_tie_break: data.rank_tie_break,
       show_answers_after_results: data.show_answers_after_results,
       calculator_enabled: data.calculator_enabled,
+      submit_only_at_end: data.submit_only_at_end,
       shuffle_questions: data.shuffle_questions,
       shuffle_options: data.shuffle_options,
       reminders_enabled: data.reminders_enabled,
@@ -1248,6 +1252,22 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel className="text-base">Show answers & solutions after results</FormLabel>
                           <FormDescription>Students see each question with their answer, the correct answer and the solution on their scorecard</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={!!field.value} onCheckedChange={field.onChange} />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="submit_only_at_end"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Submit only when the time is over</FormLabel>
+                          <FormDescription>Submit stays off until the student's time ends, and then the exam is submitted by itself. Off: students can submit any time.</FormDescription>
                         </div>
                         <FormControl>
                           <Switch checked={!!field.value} onCheckedChange={field.onChange} />

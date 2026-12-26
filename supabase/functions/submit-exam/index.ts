@@ -66,15 +66,7 @@ Deno.serve(async (req) => {
           id,
           student_id,
           exam_id,
-          exams (
-            id,
-            total_marks,
-            passing_marks,
-            negative_marking,
-            negative_mark_value,
-            marks_per_question,
-            marks_per_wrong
-          )
+          exams (*)
         )
       `)
       .eq('id', data.session_id)
@@ -131,6 +123,18 @@ Deno.serve(async (req) => {
 
     const registration = session.registrations as any;
     const exam = registration.exams;
+
+    // "Submit only when the time is over": violations and the end of the time still submit, and so can an admin.
+    if (exam.submit_only_at_end && !data.is_auto_submit && !data.is_terminated_by_admin && session.start_time) {
+      const endsAt = new Date(session.start_time).getTime() + Number(exam.duration_minutes || 0) * 60_000;
+      if (Date.now() < endsAt - 30_000 && !(await isPrivilegedCaller(req))) {
+        return new Response(
+          JSON.stringify({ success: false, too_early: true, error: 'You can submit only when the exam time is over.' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
     const defaultMarksPerQuestion = exam.marks_per_question || 4;
     const negativeMarksValue = exam.marks_per_wrong || exam.negative_mark_value || 1;
 

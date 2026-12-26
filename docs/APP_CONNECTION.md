@@ -7,7 +7,7 @@ The app and the portal stay on their own Supabase projects. Their servers talk t
 1. **App → Admin → Tests → Create Test**, choose who writes it (one or more batches, chosen students, or all students) and tick **Online exam in the exam portal**. A draft exam appears in the portal with those students already added, and they get an invitation email with the details and link.
 2. **Portal:** in **Edit Exam**, choose the **Exam Format** (JEE Main, JEE Advanced, AP or TG EAPCET), or set your own marks. Then add the questions, with the Question Generator or by hand, and press **Open exam to students** on the exam page.
 3. **Student, on the exam day:** opens the link in the email on a laptop or desktop, signs in to the app's website and presses **Start Exam**. The exam opens in the browser with no email or password. The link works once, for 10 minutes. After a closed browser or lost connection, pressing Start Exam again continues the same exam.
-4. **Portal:** press **Publish Results**. Marks and ranks go to the app, students who never started are marked absent, and families get a notification.
+4. **Portal:** press **Publish Results**. Marks and ranks go to the app, students who never started are marked absent, and families get a notification. Each student with a real email address also gets their marks and rank by email.
 
 ## Exams already in the portal
 
@@ -28,6 +28,9 @@ For a paid exam, **Edit Exam** asks what RKB app students pay: no fee (the defau
 
 ## Good to know
 
+- After submitting, students read that results come 15 to 20 minutes after the exam time. Results do not publish themselves: press **Publish Results** in that time. App students are taken back to the app after 15 seconds.
+- **Edit Exam → Submit only when the time is over** keeps Submit off until the student's time ends. The exam is then submitted by itself.
+- A result is emailed once per student, and again only if you unpublish and publish again. Students whose time is over but who never submitted are submitted when you publish, with the answers they had saved. **Email results** on the test in the app sends the ones that are missing, for example after the email account's daily limit.
 - Exams do not open on phones or tablets. Registration, hall tickets and results still do.
 - Installing the exam as a desktop app (**RKB Exam**, its own window with no address bar) is built but switched off: `EXAM_NEEDS_INSTALLED_APP` in `src/lib/desktopApp.ts`.
 - An invitation goes out once per student. After an edit, only newly added students get one, or everyone if the date, time or duration changed. **Email invitations** on the test sends the missing ones, and can send to everyone again.

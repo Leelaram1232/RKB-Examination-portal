@@ -238,6 +238,7 @@ export type Database = {
           app_test_id: string | null
           app_student_fee: number
           public_registration: boolean
+          submit_only_at_end: boolean
           approval_required: boolean | null
           auto_submit_on_violations: boolean | null
           created_at: string | null
@@ -282,6 +283,7 @@ export type Database = {
           app_test_id?: string | null
           app_student_fee?: number
           public_registration?: boolean
+          submit_only_at_end?: boolean
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null
@@ -326,6 +328,7 @@ export type Database = {
           app_test_id?: string | null
           app_student_fee?: number
           public_registration?: boolean
+          submit_only_at_end?: boolean
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null

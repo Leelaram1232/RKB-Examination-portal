@@ -58,7 +58,7 @@ async function byIds(ids: string[], run: (part: string[]) => any, what: string):
   return out;
 }
 
-async function examRegistrations(db: any, examId: string): Promise<any[]> {
+export async function examRegistrations(db: any, examId: string): Promise<any[]> {
   const out: any[] = [];
   for (let from = 0; ; from += 1000) {
     const rows = must(
@@ -70,8 +70,8 @@ async function examRegistrations(db: any, examId: string): Promise<any[]> {
   }
 }
 
-const sessionsOf = (db: any, registrationIds: string[]) =>
-  byIds(registrationIds, (part) => db.from('exam_sessions').select('id, registration_id, is_completed, exam_status').in('registration_id', part), 'read sessions');
+export const sessionsOf = (db: any, registrationIds: string[]) =>
+  byIds(registrationIds, (part) => db.from('exam_sessions').select('id, registration_id, is_completed, is_blocked, exam_status, start_time').in('registration_id', part), 'read sessions');
 
 export function examWindow(exam: { exam_date: string; exam_time: string; duration_minutes: number }) {
   const [y, m, d] = String(exam.exam_date).slice(0, 10).split('-').map(Number);

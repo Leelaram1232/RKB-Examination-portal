@@ -26,4 +26,4 @@ export async function sendEmail(to: string, subject: string, html: string): Prom
   }
 }
 
-export const siteUrl = () => (Deno.env.get('PUBLIC_SITE_URL') || 'https://rkbems.site').replace(/\/+$/, '');
+export { siteUrl } from './site.ts';

@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SMTPClient } from 'https://deno.land/x/denomailer@1.6.0/mod.ts';
 import { isPrivilegedCaller, escapeHtml } from '../_shared/auth.ts';
+import { siteUrl } from '../_shared/site.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -178,7 +179,7 @@ Deno.serve(async (req) => {
     const rawExam = exam || { exam_name: 'Examination', exam_date: 'TBA', exam_time: 'TBA' };
     // Escape every user/admin-entered value placed into the HTML templates
     const examData = { exam_name: escapeHtml(rawExam.exam_name), exam_date: rawExam.exam_date, exam_time: escapeHtml(rawExam.exam_time) };
-    const hallTicketUrl = `${(Deno.env.get('PUBLIC_SITE_URL') || 'https://rkbems.site').replace(/\/+$/, '')}/exam/${registration.exam_id}/hall-ticket`;
+    const hallTicketUrl = `${siteUrl()}/exam/${registration.exam_id}/hall-ticket`;
     registration.full_name = escapeHtml(registration.full_name);
     registration.registration_number = escapeHtml(registration.registration_number);
     registration.transaction_id = registration.transaction_id ? escapeHtml(registration.transaction_id) : registration.transaction_id;

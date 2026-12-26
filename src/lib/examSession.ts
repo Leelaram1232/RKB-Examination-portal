@@ -10,6 +10,8 @@ export function storeExamSession(
     student_name: result.student_name,
     start_time: result.start_time,
     is_resume: result.is_resume,
+    // The server says how much time is left, also after closing the browser and coming back.
+    ends_at: typeof result.seconds_left === 'number' ? Date.now() + result.seconds_left * 1000 : undefined,
     exam: result.exam,
     questions: result.questions,
     existing_answers: result.existing_answers,
@@ -17,6 +19,6 @@ export function storeExamSession(
 }
 
 const FROM_APP = 'examFromApp';
-/** Set when the student came from Start Exam in the RKB app, so the last page can send them back there. */
-export const markFromApp = (yes: boolean) => yes ? sessionStorage.setItem(FROM_APP, '1') : sessionStorage.removeItem(FROM_APP);
-export const isFromApp = () => sessionStorage.getItem(FROM_APP) === '1';
+/** The RKB app address the student pressed Start Exam on, so the last page can send them back there. */
+export const markFromApp = (appSite: string | null) => appSite ? sessionStorage.setItem(FROM_APP, appSite) : sessionStorage.removeItem(FROM_APP);
+export const cameFromApp = () => sessionStorage.getItem(FROM_APP);

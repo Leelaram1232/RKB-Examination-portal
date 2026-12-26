@@ -26,6 +26,7 @@ Open the **portal** project in Supabase → SQL Editor. For each file: open it i
    6. `20261226000001_app_connection.sql`
    7. `20261226000002_exam_formats.sql`
    8. `20261226000003_app_fees_and_public.sql` (not in the check; safe to run twice)
+   9. `20261226000004_submit_at_end.sql` (not in the check; safe to run twice)
 4. Run part 1 again. Every row must say **true**.
 5. Run **part 2**. It must return no rows.
 
@@ -36,6 +37,7 @@ Open the **app** project in Supabase → SQL Editor and run these files from the
 1. `supabase/migrations/20261226200000_exam_portal_link.sql`
 2. `supabase/migrations/20261226210000_exam_invites.sql`
 3. `supabase/migrations/20261226220000_exam_fee.sql`
+4. `supabase/migrations/20261226230000_exam_result_emails.sql`
 
 ## 3. Secrets
 
@@ -62,7 +64,7 @@ Add these in Supabase → Edge Functions → Secrets.
 |---|---|
 | `EXAM_BRIDGE_SECRET` | the same shared secret |
 | `EXAM_PORTAL_BRIDGE_URL` | `https://hwhhgprivdgdbnlqruln.supabase.co/functions/v1/app-bridge` |
-| `EXAM_PORTAL_SITE_URL` | `https://www.rkbems.site` |
+| `EXAM_PORTAL_SITE_URL` | `https://www.rkbexamination.online` |
 
 Invitation emails use the app's existing `SMTP_*` secrets.
 

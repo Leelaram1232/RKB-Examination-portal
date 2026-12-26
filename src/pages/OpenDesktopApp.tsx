@@ -4,8 +4,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import { DesktopAppGate, GateCard } from '@/components/exam/DesktopAppGate';
 import { Button } from '@/components/ui/button';
 import { EXAM_NEEDS_INSTALLED_APP, pageForDesktopLink } from '@/lib/desktopApp';
-
-const RKB_APP_URL = (import.meta.env.VITE_RKB_APP_URL as string | undefined) || 'https://rkbtejacoachingcenter.vercel.app';
+import { RKB_APP_URL } from '@/lib/rkbApp';
 
 /** The student's tests in the RKB app, where Start Exam is. */
 function GoToMyTests() {

@@ -64,7 +64,7 @@ interface ExamSession {
   student_name: string;
   start_time: string;
   is_resume: boolean;
-  remaining_minutes?: number; // For resumed sessions
+  ends_at?: number; // from the server's time left
   questions: Question[];
   existing_answers: { question_id: string; selected_option: string | null; text_answer?: string | null; is_marked_for_review: boolean }[];
   exam: {
@@ -82,6 +82,7 @@ interface ExamSession {
     screen_recording_enabled: boolean | null;
     liberty_level: string | null;
     calculator_enabled?: boolean;
+    submit_only_at_end?: boolean;
     shuffle_questions?: boolean;
     shuffle_options?: boolean;
     secondary_language?: string | null;
@@ -133,6 +134,9 @@ export default function ExamInterface() {
 
   const hasInitialized = useRef(false);
   const violationRef = useRef(0);
+  const submittingRef = useRef(false);
+  const savesInFlight = useRef(new Set<Promise<unknown>>());
+  const saveEverythingRef = useRef<() => Promise<unknown>>(async () => {});
   const violationsRef = useRef<ViolationRecord[]>([]);
   const livekitRoomRef = useRef<Room | null>(null);
   const screenPickerOpenRef = useRef(false);
@@ -160,6 +164,10 @@ export default function ExamInterface() {
   );
 
   const currentQuestion = sectionQuestions[currentQuestionIndex];
+  const lastInSection = currentQuestionIndex >= sectionQuestions.length - 1;
+  const nextSection = sections[sections.indexOf(activeSection) + 1];
+  // The exam's setting. The timer submits by itself at the end.
+  const submitLocked = !!session?.exam?.submit_only_at_end;
   const [showCalculator, setShowCalculator] = useState(false);
   const [showAltLanguage, setShowAltLanguage] = useState(false);
   const secondaryLanguage = session?.exam?.secondary_language || null;
@@ -220,27 +228,8 @@ export default function ExamInterface() {
       const parsedSession: ExamSession = JSON.parse(sessionData);
       setSession(parsedSession);
 
-      // Calculate end time - handle resumed sessions properly
-      const startTime = new Date(parsedSession.start_time);
-      const originalEndTime = new Date(startTime.getTime() + parsedSession.exam.duration_minutes * 60 * 1000);
-      const now = new Date();
-      
-      let end = originalEndTime;
-      
-      // For resumed sessions, check if original end time has passed
-      if (parsedSession.is_resume) {
-        if (parsedSession.remaining_minutes !== undefined && parsedSession.remaining_minutes > 0) {
-          // Use remaining_minutes from server if provided
-          end = new Date(now.getTime() + parsedSession.remaining_minutes * 60 * 1000);
-          console.log('[EXAM] Resumed session with remaining_minutes:', parsedSession.remaining_minutes);
-        } else if (originalEndTime <= now) {
-          // Original time expired but admin allowed resume - grant full duration from now
-          end = new Date(now.getTime() + parsedSession.exam.duration_minutes * 60 * 1000);
-          console.log('[EXAM] Resumed session with expired time - granting full duration from now');
-        }
-      }
-      
-      console.log('[EXAM] End time set to:', end.toISOString());
+      // ends_at keeps the real end after closing the browser and coming back.
+      const end = new Date(parsedSession.ends_at ?? new Date(parsedSession.start_time).getTime() + parsedSession.exam.duration_minutes * 60 * 1000);
       setEndTime(end);
 
       // Use questions from session (fetched during login via edge function)
@@ -537,7 +526,9 @@ export default function ExamInterface() {
           is_marked_for_review: !!isMarkedForReview,
         };
         
-        const { data: result, error: invocationError } = await invokeExternalFunction<any>('save-answer', payload);
+        const saving = invokeExternalFunction<any>('save-answer', payload);
+        savesInFlight.current.add(saving);
+        const { data: result, error: invocationError } = await saving.finally(() => savesInFlight.current.delete(saving));
 
         if (invocationError || !result?.success) {
           throw new Error(invocationError?.message || result?.error || 'Save failed');
@@ -582,6 +573,24 @@ export default function ExamInterface() {
       }
     }
   }, [currentQuestion, tempNumericalAnswer, answers, saveAnswer]);
+
+  /** Before submitting: the number still in the box and every answer the server does not have yet. */
+  saveEverythingRef.current = async () => {
+    const waiting = new Map([...unsyncedAnswers].flatMap((id) => {
+      const answer = answers.get(id);
+      return answer ? [[id, answer] as const] : [];
+    }));
+    if (currentQuestion?.question_type === 'NUMERICAL') {
+      const saved = answers.get(currentQuestion.id);
+      if (tempNumericalAnswer !== (saved?.text_answer || '')) {
+        waiting.set(currentQuestion.id, {
+          question_id: currentQuestion.id, selected_option: null, text_answer: tempNumericalAnswer, is_marked_for_review: saved?.is_marked_for_review || false,
+        });
+      }
+    }
+    await Promise.allSettled([...savesInFlight.current]); // an older save must not arrive last
+    await Promise.all([...waiting.values()].map((a) => saveAnswer(a.question_id, a.selected_option, a.text_answer || null, a.is_marked_for_review, 0, true)));
+  };
 
   // Handle option selection
   const handleSelectOption = useCallback(
@@ -643,8 +652,16 @@ export default function ExamInterface() {
     saveCurrentNumericalAnswer();
     if (currentQuestionIndex < sectionQuestions.length - 1) {
       setCurrentQuestionIndex((prev) => prev + 1);
+    } else if (nextSection) {
+      setActiveSection(nextSection);
+      setCurrentQuestionIndex(0);
     }
-  }, [currentQuestionIndex, sectionQuestions.length, saveCurrentNumericalAnswer]);
+  }, [currentQuestionIndex, sectionQuestions.length, nextSection, saveCurrentNumericalAnswer]);
+
+  const askToSubmit = useCallback(() => {
+    saveCurrentNumericalAnswer();
+    setShowSubmitDialog(true);
+  }, [saveCurrentNumericalAnswer]);
 
   const handlePrevious = useCallback(() => {
     saveCurrentNumericalAnswer();
@@ -656,19 +673,22 @@ export default function ExamInterface() {
   // Submit exam
   const handleSubmit = useCallback(
     async (isAutoSubmit = false, isTerminatedByAdmin = false) => {
-      if (!session) return;
-      
-      if (currentQuestion?.question_type === 'NUMERICAL') {
-        saveCurrentNumericalAnswer();
-      }
+      // The timer asks every second once the time is over.
+      if (!session || submittingRef.current) return;
+      submittingRef.current = true;
 
       setIsSubmitting(true);
+      let tooEarly = false;
+      let confirmed = false;
+      // The server marks what it has, so the last answers go first. A dead connection must not hold the student.
+      await Promise.race([saveEverythingRef.current().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
 
       try {
         console.log('[SUBMIT] Invoking submit-exam via external backend...');
         const { data: result, error: invocationError } = await invokeExternalFunction<any>('submit-exam', {
           session_id: session.session_id,
-          is_auto_submit: isAutoSubmit,
+          // Only an admin's own call counts as terminated, so ending an exam early must not look like the student's choice.
+          is_auto_submit: isAutoSubmit || isTerminatedByAdmin,
           is_terminated_by_admin: isTerminatedByAdmin,
         });
 
@@ -677,11 +697,18 @@ export default function ExamInterface() {
           throw invocationError;
         }
 
+        if (result?.too_early) {
+          tooEarly = true;
+          toast({ title: 'Not yet', description: result.error });
+          return;
+        }
+
         if (!result || !result.success) {
           console.error('[SUBMIT] Submission rejected by server:', result?.error);
           throw new Error(result?.error || 'Submission failed');
         }
 
+        confirmed = true;
         console.log('[SUBMIT] Success! Redirecting...');
       } catch (error: any) {
         console.error('[SUBMIT] Main submission failed:', error);
@@ -689,13 +716,12 @@ export default function ExamInterface() {
         // Retry the real submission a couple of times. (The old fallback wrote
         // exam_sessions directly, which RLS blocks for anonymous students, and it
         // told students their exam was saved even when no result was created.)
-        let confirmed = false;
         for (let attempt = 1; attempt <= 2 && !confirmed; attempt++) {
           await new Promise((r) => setTimeout(r, attempt * 1500));
           try {
             const { data: retry, error: retryErr } = await invokeExternalFunction<any>('submit-exam', {
               session_id: session.session_id,
-              is_auto_submit: isAutoSubmit,
+              is_auto_submit: isAutoSubmit || isTerminatedByAdmin,
               is_terminated_by_admin: isTerminatedByAdmin,
             });
             confirmed = !retryErr && !!retry?.success;
@@ -703,20 +729,16 @@ export default function ExamInterface() {
             console.error('[SUBMIT] Retry failed:', retryError);
           }
         }
-
-        if (!confirmed) {
-          toast({
-            title: 'Submission not confirmed',
-            description: 'Your saved answers are on the server, but final submission could not be confirmed. Please inform the invigilator so it can be finalised.',
-            variant: 'destructive',
-          });
-        }
       } finally {
-        // ALWAYS let the student out of the interface if they clicked submit
-        // This prevents them from being held "hostage" by a server error
-        sessionStorage.removeItem('examSession');
-        navigate(`/exam/${examId}/submitted`);
+        submittingRef.current = false;
         setIsSubmitting(false);
+        setShowSubmitDialog(false);
+        // Except when it was too early: ALWAYS let the student out of the interface if they clicked submit
+        // This prevents them from being held "hostage" by a server error
+        if (!tooEarly) {
+          sessionStorage.removeItem('examSession');
+          navigate(`/exam/${examId}/submitted`, confirmed ? undefined : { state: { unconfirmed: session.session_id } });
+        }
       }
     },
     [session, examId, navigate, toast]
@@ -1130,13 +1152,17 @@ export default function ExamInterface() {
                     <ChevronLeft className="h-4 w-4 mr-1" />
                     Previous
                   </Button>
-                  <Button
-                    onClick={handleNext}
-                    disabled={currentQuestionIndex === sectionQuestions.length - 1}
-                  >
-                    Next
-                    <ChevronRight className="h-4 w-4 ml-1" />
-                  </Button>
+                  {lastInSection && !nextSection ? (
+                    <Button onClick={askToSubmit} disabled={submitLocked || isSubmitting}>
+                      Submit Exam
+                      <Send className="h-4 w-4 ml-2" />
+                    </Button>
+                  ) : (
+                    <Button onClick={handleNext}>
+                      {lastInSection ? `Next: ${nextSection}` : 'Next'}
+                      <ChevronRight className="h-4 w-4 ml-1" />
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1180,11 +1206,17 @@ export default function ExamInterface() {
                 <Button
                   className="w-full gap-2"
                   size="lg"
-                  onClick={() => setShowSubmitDialog(true)}
+                  onClick={askToSubmit}
+                  disabled={submitLocked || isSubmitting}
                 >
                   <Send className="h-4 w-4" />
                   Submit Exam
                 </Button>
+                {submitLocked && (
+                  <p className="text-sm text-muted-foreground" role="status">
+                    You can't submit before the time is over. Your exam is then submitted by itself.
+                  </p>
+                )}
               </div>
             </div>
           </div>

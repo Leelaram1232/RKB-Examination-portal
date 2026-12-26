@@ -1,6 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { requireAdmin } from '../_shared/auth.ts';
 import { rankExam } from '../_shared/ranking.ts';
+import { submitTimeOver } from '../_shared/timeOver.ts';
 import { appEnv, pushDetails, pushResults, tellAppDeleted } from '../_shared/appConnection.ts';
 
 /**
@@ -8,6 +9,7 @@ import { appEnv, pushDetails, pushResults, tellAppDeleted } from '../_shared/app
  * Body: { exam_id, action?: 'publish' (default) | 'unpublish' | 'resend' | 'details' }
  *       { app_test_id, action: 'deleted' }
  *
+ * First submits the exams of students whose time is over but who never pressed Submit.
  * Ranks every result first, then publishes. If any rank cannot be saved, nothing is published,
  * so students never see missing or old ranks.
  * Exams from the RKB app also have their results sent to the app (or withdrawn). If the app cannot be
@@ -59,12 +61,14 @@ Deno.serve(async (req) => {
       return json({ success: true, app_sync: await pushResults(service, examId, appEnv()) });
     }
     if (action === 'resend') {
+      await submitTimeOver(service, examId, url, serviceKey);
       await rankExam(service, examId);
       const app_sync = await pushResults(service, examId, appEnv());
       return json({ success: !!app_sync.ok, error: app_sync.ok ? undefined : app_sync.message || 'This exam is not from the RKB app.', app_sync });
     }
     if (action !== 'publish') return json({ success: false, error: 'Unknown action' }, 400);
 
+    await submitTimeOver(service, examId, url, serviceKey);
     const ranking = await rankExam(service, examId);
     if (ranking.total_results === 0) return json({ success: false, error: 'No student has a result for this exam yet.' });
     if (ranking.failed_updates > 0) {

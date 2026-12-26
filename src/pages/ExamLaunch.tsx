@@ -5,6 +5,7 @@ import { DesktopAppGate } from '@/components/exam/DesktopAppGate';
 import { Card, CardContent } from '@/components/ui/card';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { markFromApp, storeExamSession } from '@/lib/examSession';
+import { appSiteFrom } from '@/lib/rkbApp';
 
 /** Students land here from Start Exam in the RKB app: /exam/:examId/launch#t=<one-time code>. No email or password. */
 export default function ExamLaunch() {
@@ -43,7 +44,7 @@ function OpenExam({ examId, token }: { examId?: string; token: string | null }) 
         return;
       }
       storeExamSession(data);
-      markFromApp(true);
+      markFromApp(appSiteFrom(document.referrer));
       navigate(`/exam/${examId}/instructions`, { replace: true });
     };
     void start();

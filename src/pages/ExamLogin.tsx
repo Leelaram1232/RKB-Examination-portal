@@ -143,7 +143,7 @@ function LoginForm() {
 
       // Store session info in sessionStorage
       storeExamSession(result);
-      markFromApp(false);
+      markFromApp(null);
 
       toast({
         title: result.is_resume ? 'Session Resumed' : 'Login Successful',
