@@ -78,6 +78,7 @@ interface ExamInfo {
   marks_per_question: number | null;
   marks_per_wrong: number | null;
   app_test_id?: string | null;
+  public_registration?: boolean | null;
   status?: string;
 }
 
@@ -248,7 +249,7 @@ export default function ExamResults() {
     setRefreshKey((k) => k + 1); // show the new ranks
 
     // Students of the RKB app are told by the app; they have no email here.
-    if (examInfo?.app_test_id) return;
+    if (examInfo?.app_test_id && !examInfo.public_registration) return;
 
     // Trigger email notifications in background
     console.log('[Results] Triggering student email notifications...');

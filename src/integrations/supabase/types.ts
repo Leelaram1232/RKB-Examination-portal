@@ -236,6 +236,8 @@ export type Database = {
           marking: Json | null
           exam_format: string | null
           app_test_id: string | null
+          app_student_fee: number
+          public_registration: boolean
           approval_required: boolean | null
           auto_submit_on_violations: boolean | null
           created_at: string | null
@@ -278,6 +280,8 @@ export type Database = {
           marking?: Json | null
           exam_format?: string | null
           app_test_id?: string | null
+          app_student_fee?: number
+          public_registration?: boolean
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null
@@ -320,6 +324,8 @@ export type Database = {
           marking?: Json | null
           exam_format?: string | null
           app_test_id?: string | null
+          app_student_fee?: number
+          public_registration?: boolean
           approval_required?: boolean | null
           auto_submit_on_violations?: boolean | null
           created_at?: string | null
@@ -551,6 +557,7 @@ export type Database = {
           approval_status: Database["public"]["Enums"]["approval_status"] | null
           approved_at: string | null
           approved_by: string | null
+          app_student_id: string | null
           cashfree_order_id: string | null
           created_at: string | null
           email_sent_approval: boolean | null
@@ -577,6 +584,7 @@ export type Database = {
             | null
           approved_at?: string | null
           approved_by?: string | null
+          app_student_id?: string | null
           cashfree_order_id?: string | null
           created_at?: string | null
           email_sent_approval?: boolean | null
@@ -603,6 +611,7 @@ export type Database = {
             | null
           approved_at?: string | null
           approved_by?: string | null
+          app_student_id?: string | null
           cashfree_order_id?: string | null
           created_at?: string | null
           email_sent_approval?: boolean | null

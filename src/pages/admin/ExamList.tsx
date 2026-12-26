@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { tellAppExamDeleted } from '@/lib/appSync';
 import {
   Table,
   TableBody,
@@ -31,6 +32,7 @@ import { cn } from '@/lib/utils';
 
 interface Exam {
   id: string;
+  app_test_id?: string | null;
   exam_name: string;
   exam_code: string;
   exam_date: string;
@@ -74,7 +76,7 @@ const ExamList = () => {
     fetchExams();
   }, []);
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async ({ id, app_test_id }: Exam) => {
     const { error } = await supabase.from('exams').delete().eq('id', id);
     
     if (error) {
@@ -82,6 +84,7 @@ const ExamList = () => {
       console.error(error);
     } else {
       toast.success('Exam deleted successfully');
+      if (app_test_id) void tellAppExamDeleted(app_test_id);
       fetchExams();
     }
   };
@@ -221,7 +224,7 @@ const ExamList = () => {
                                   </AlertDialogHeader>
                                   <AlertDialogFooter>
                                     <AlertDialogCancel>Cancel</AlertDialogCancel>
-                                    <AlertDialogAction onClick={() => handleDelete(exam.id)}>
+                                    <AlertDialogAction onClick={() => handleDelete(exam)}>
                                       Delete
                                     </AlertDialogAction>
                                   </AlertDialogFooter>
@@ -297,7 +300,7 @@ const ExamList = () => {
                             </AlertDialogHeader>
                             <AlertDialogFooter>
                               <AlertDialogCancel>Cancel</AlertDialogCancel>
-                              <AlertDialogAction onClick={() => handleDelete(exam.id)}>Delete</AlertDialogAction>
+                              <AlertDialogAction onClick={() => handleDelete(exam)}>Delete</AlertDialogAction>
                             </AlertDialogFooter>
                           </AlertDialogContent>
                         </AlertDialog>

@@ -8,6 +8,8 @@ interface Exam {
   exam_name: string;
   exam_date: string;
   registration_amount: number;
+  /** What RKB app students pay, when it is less. */
+  app_student_fee?: number;
 }
 
 interface Step3PaymentInfoProps {
@@ -95,9 +97,18 @@ export const Step3PaymentInfo = ({
 
       <div className="p-4 bg-blue-50 dark:bg-blue-950/20 rounded-lg border border-blue-200 dark:border-blue-900">
         <p className="text-sm text-blue-700 dark:text-blue-300">
-          <strong>Note:</strong> Clicking "Pay Now" will save your registration and redirect you to the secure payment gateway. Your registration will be confirmed after successful payment.
+          <strong>Note:</strong> Continue saves your registration and opens the payment page, if there is a fee to pay. Your registration will be confirmed after successful payment.
         </p>
       </div>
+
+      {exam.app_student_fee !== undefined && exam.app_student_fee < exam.registration_amount && (
+        <div className="p-4 bg-green-50 dark:bg-green-950/20 rounded-lg border border-green-200 dark:border-green-900">
+          <p className="text-sm text-green-800 dark:text-green-300">
+            <strong>RKB app student?</strong> {exam.app_student_fee ? `You pay only ₹${exam.app_student_fee}.` : 'You pay nothing.'} Use the same
+            email and mobile number as in the RKB app. We check them when you continue.
+          </p>
+        </div>
+      )}
 
       <div className="flex justify-between pt-4">
         <Button type="button" variant="outline" onClick={onBack} disabled={isSubmitting}>
@@ -119,7 +130,7 @@ export const Step3PaymentInfo = ({
           ) : (
             <>
               <CreditCard className="mr-2 h-4 w-4" />
-              Pay ₹{exam.registration_amount}
+              Continue
             </>
           )}
         </Button>

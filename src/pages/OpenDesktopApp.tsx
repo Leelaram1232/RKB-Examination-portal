@@ -1,15 +1,23 @@
+import { useEffect } from 'react';
 import { MonitorCheck } from 'lucide-react';
 import { Link, Navigate, useLocation } from 'react-router-dom';
 import { DesktopAppGate, GateCard } from '@/components/exam/DesktopAppGate';
 import { Button } from '@/components/ui/button';
-import { pageForDesktopLink } from '@/lib/desktopApp';
+import { EXAM_NEEDS_INSTALLED_APP, pageForDesktopLink } from '@/lib/desktopApp';
 
 const RKB_APP_URL = (import.meta.env.VITE_RKB_APP_URL as string | undefined) || 'https://rkbtejacoachingcenter.vercel.app';
 
-/** /open: where the installed app starts, and where invitation emails send students to get a computer ready. */
+/** The student's tests in the RKB app, where Start Exam is. */
+function GoToMyTests() {
+  useEffect(() => window.location.replace(`${RKB_APP_URL}/#/tests`), []);
+  return <p className="p-8 text-center text-muted-foreground" role="status">Opening your tests…</p>;
+}
+
+/** /open: the link in invitation emails, and where the installed app starts. */
 export default function OpenDesktopApp() {
   const page = pageForDesktopLink(new URLSearchParams(useLocation().hash.slice(1)).get('u'));
   if (page) return <Navigate to={page} replace />;
+  if (!EXAM_NEEDS_INSTALLED_APP) return <DesktopAppGate><GoToMyTests /></DesktopAppGate>;
 
   return (
     <DesktopAppGate>

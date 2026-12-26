@@ -5,12 +5,13 @@ import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { tellAppExamChanged } from '@/lib/appSync';
 import { checkFormat, formatQuestions, getFormat, TYPE_NAMES, type CheckedQuestion } from '../../../supabase/functions/_shared/examFormats';
 
-interface Props { examId: string; formatId?: string | null; total: number; passing: number; onChanged: () => void }
+interface Props { examId: string; formatId?: string | null; total: number; passing: number; fromApp?: boolean; onChanged: () => void }
 
 /** Shows how far an exam's questions match its format, and warns when the exam's total is not what the questions add up to. */
-export function FormatCheckCard({ examId, formatId, total, passing, onChanged }: Props) {
+export function FormatCheckCard({ examId, formatId, total, passing, fromApp, onChanged }: Props) {
   const format = getFormat(formatId);
   const [questions, setQuestions] = useState<CheckedQuestion[] | null>(null);
 
@@ -29,6 +30,7 @@ export function FormatCheckCard({ examId, formatId, total, passing, onChanged }:
     if (error) return toast.error(error.message);
     toast.success(`Total ${sum}, passing ${newPassing}`);
     onChanged();
+    if (fromApp) void tellAppExamChanged(examId);
   };
   const totalWarning = questions.length > 0 && sum !== Number(total) && (
     <div className="flex flex-wrap items-center gap-3 rounded border border-amber-500 p-3 text-sm" role="alert">

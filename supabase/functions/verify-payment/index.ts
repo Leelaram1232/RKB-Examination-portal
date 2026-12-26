@@ -6,6 +6,13 @@ const corsHeaders = {
     "authorization, x-client-info, apikey, content-type",
 };
 
+/** The admin chose this student in the RKB app, so paying is all that is left. */
+async function addedByApp(supabase: any, regId: string): Promise<boolean> {
+  const { data: reg } = await supabase.from("registrations").select("student_id").eq("id", regId).maybeSingle();
+  const { data } = reg ? await supabase.from("profiles").select("app_student_id").eq("id", reg.student_id).maybeSingle() : { data: null };
+  return !!data?.app_student_id;
+}
+
 function extractRegistrationId(orderId: string): string | null {
   // Order format: REG-{uuid}-{timestamp}
   // UUID has format: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (36 chars)
@@ -278,7 +285,7 @@ Deno.serve(async (req) => {
         
         // Auto-approve if exam doesn't require manual approval (treating null as false/auto-approve)
         const regWithExam = await fetchRegistrationDetails(supabase, regId);
-        if (regWithExam?.exams?.approval_required !== true) {
+        if (regWithExam?.exams?.approval_required !== true || (await addedByApp(supabase, regId))) {
           console.log("Auto-approving registration", regId);
           updateData.approval_status = 'approved';
           updateData.exam_login_enabled = true;
@@ -365,7 +372,7 @@ async function fetchRegistrationDetails(supabase: any, regId: string) {
       .from("registrations")
       .select(
         `id, registration_number, payment_amount, payment_time, transaction_id, payment_status, cashfree_order_id, approval_status,
-         profiles:student_id(full_name, email, mobile),
+         profiles:student_id(full_name, email, mobile, app_student_id),
          exams:exam_id(exam_name, exam_code, exam_date, approval_required)`
       )
       .eq("id", regId)

@@ -45,6 +45,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar } from '@/components/ui/calendar';
 import { CalendarIcon } from 'lucide-react';
 import { format } from 'date-fns';
+import { AppStudentFee } from '@/components/admin/AppStudentFee';
+import { tellAppExamChanged } from '@/lib/appSync';
 import { EXAM_FORMATS, formatMarking, formatQuestions, formatTotal, getFormat } from '../../../supabase/functions/_shared/examFormats';
 
 interface Subject {
@@ -89,6 +91,8 @@ const examSchema = z.object({
   secondary_language: z.string().max(40).optional().nullable(),
   registration_type: z.enum(['free', 'paid']).default('free'),
   registration_amount: z.coerce.number().min(0).default(0),
+  app_student_fee: z.coerce.number().min(0).default(0),
+  public_registration: z.boolean().default(false),
   photo_required: z.boolean().default(false),
   signature_required: z.boolean().default(false),
   approval_required: z.boolean().default(true),
@@ -106,6 +110,7 @@ const ExamForm = () => {
   const isEditing = !!id;
   const [savedFormat, setSavedFormat] = useState('');
   const [fromApp, setFromApp] = useState(false);
+  const [hasAppFees, setHasAppFees] = useState(false); // the database has the fee and website columns
 
   // Subject management
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -153,6 +158,8 @@ const ExamForm = () => {
       secondary_language: '',
       registration_type: 'free',
       registration_amount: 0,
+      app_student_fee: 0,
+      public_registration: false,
       photo_required: false,
       signature_required: false,
       approval_required: true,
@@ -247,6 +254,7 @@ const ExamForm = () => {
         if (data) {
           setSavedFormat(data.exam_format || '');
           setFromApp(!!data.app_test_id);
+          setHasAppFees('app_student_fee' in data);
           form.reset({
             exam_format: data.exam_format || '',
             exam_name: data.exam_name,
@@ -284,6 +292,8 @@ const ExamForm = () => {
             secondary_language: (data as any).secondary_language || '',
             registration_type: (data as any).registration_type || 'free',
             registration_amount: (data as any).registration_amount || 0,
+            app_student_fee: data.app_student_fee || 0,
+            public_registration: data.public_registration || false,
             photo_required: (data as any).photo_required || false,
             signature_required: (data as any).signature_required || false,
             approval_required: (data as any).approval_required ?? true,
@@ -363,6 +373,11 @@ const ExamForm = () => {
       secondary_language: data.secondary_language?.trim() || null,
       registration_type: data.registration_type,
       registration_amount: data.registration_type === 'paid' ? data.registration_amount : 0,
+      // Only sent when used, so other exams still save before the fees migration is applied.
+      ...(hasAppFees || data.registration_type === 'paid'
+        ? { app_student_fee: data.registration_type === 'paid' ? Math.min(data.app_student_fee, data.registration_amount) : 0 }
+        : {}),
+      ...(hasAppFees && fromApp ? { public_registration: data.public_registration } : {}),
       photo_required: data.photo_required,
       signature_required: data.signature_required,
       approval_required: data.approval_required,
@@ -426,6 +441,7 @@ const ExamForm = () => {
 
     setIsLoading(false);
     toast.success(isEditing ? 'Exam updated successfully' : 'Exam created successfully');
+    if (fromApp && examId) void tellAppExamChanged(examId).then((ok) => ok && toast.success('The RKB app shows the changes too.'));
     navigate('/admin/exams');
   };
 
@@ -663,6 +679,41 @@ const ExamForm = () => {
                     />
                   )}
                 </div>
+                {form.watch('registration_type') === 'paid' && (
+                  <AppStudentFee
+                    amount={Number(form.watch('registration_amount')) || 0}
+                    fee={Number(form.watch('app_student_fee')) || 0}
+                    onChange={(fee) => form.setValue('app_student_fee', fee)}
+                  />
+                )}
+                {fromApp && hasAppFees && (
+                  <FormField
+                    control={form.control}
+                    name="public_registration"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                        <div className="space-y-0.5">
+                          <FormLabel className="text-base">Also open to everyone on this website</FormLabel>
+                          <FormDescription>
+                            Off: only the students chosen in the RKB app can write it, and it is not listed here. On: anyone can also register
+                            here during the registration dates, while the status is Registration Open.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={(on) => {
+                              field.onChange(on);
+                              // An exam already open to app students starts or stops taking registrations here.
+                              if (on && form.getValues('status') === 'registration_closed') form.setValue('status', 'registration_open');
+                              if (!on && form.getValues('status') === 'registration_open') form.setValue('status', 'registration_closed');
+                            }}
+                          />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <FormField
                     control={form.control}

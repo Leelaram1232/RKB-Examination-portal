@@ -25,6 +25,7 @@ Open the **portal** project in Supabase → SQL Editor. For each file: open it i
    5. `20261118000003_phase5_features.sql`
    6. `20261226000001_app_connection.sql`
    7. `20261226000002_exam_formats.sql`
+   8. `20261226000003_app_fees_and_public.sql` (not in the check; safe to run twice)
 4. Run part 1 again. Every row must say **true**.
 5. Run **part 2**. It must return no rows.
 
@@ -34,6 +35,7 @@ Open the **app** project in Supabase → SQL Editor and run these files from the
 
 1. `supabase/migrations/20261226200000_exam_portal_link.sql`
 2. `supabase/migrations/20261226210000_exam_invites.sql`
+3. `supabase/migrations/20261226220000_exam_fee.sql`
 
 ## 3. Secrets
 
@@ -126,12 +128,14 @@ Use a batch with two test students.
 - [ ] Portal → the exam → Edit Exam: choose **Exam Format**, for example JEE Main. Save.
 - [ ] Portal → Question Generator: choose the exam, write 3 questions, read them, save. Do this for Single correct and Numerical.
 - [ ] The exam page shows each question type with its marks. Press **Set total to …**, because this is a short test. Then press **Open exam to students**.
-- [ ] Both test students got the invitation email. Its link opens the install page.
+- [ ] Both test students got the invitation email. Its link opens the student's tests in the RKB app.
 - [ ] Phone: Start Exam says to use a laptop or desktop.
-- [ ] Laptop: Start Exam asks to install RKB Exam, then opens the exam in its own window under the right name. Answer, close the window, press Start Exam again and choose to open RKB Exam: the answers are still there. Submit. Leave the second student out.
+- [ ] Laptop: Start Exam opens the exam in the browser under the right name. Answer, close the browser, press Start Exam again: the answers are still there. Submit. Leave the second student out.
 - [ ] Portal → Results → **Publish Results**. The app shows marks and rank for the first student and Absent for the second.
 - [ ] **Unpublish**. The results disappear from the app.
 - [ ] Delete the test in the app. The portal exam is closed.
+- [ ] Paid exam of ₹1 on the website: register with an email that is not in the app and pay. The registration shows as paid.
+- [ ] Register for it again with a test student's email and mobile number: no fee is asked.
 
 ## 8. Old exams
 

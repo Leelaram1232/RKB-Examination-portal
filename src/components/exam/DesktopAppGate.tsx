@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Download, Laptop, MonitorCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { desktopLink, installDesktopApp, isLaptopOrDesktop, useDesktopApp } from '@/lib/desktopApp';
+import { EXAM_NEEDS_INSTALLED_APP, desktopLink, installDesktopApp, isLaptopOrDesktop, useDesktopApp } from '@/lib/desktopApp';
 
 export function GateCard({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
@@ -21,7 +21,7 @@ export function GateCard({ icon, title, children }: { icon: ReactNode; title: st
 interface Props {
   /** What to open in the installed window. Without it, this only gets the computer ready. */
   exam?: { id: string; token?: string };
-  /** Shown only in the installed window on a laptop or desktop. */
+  /** Shown only on a laptop or desktop, and only in the installed window while EXAM_NEEDS_INSTALLED_APP is on. */
   children: ReactNode;
 }
 
@@ -39,7 +39,7 @@ export function DesktopAppGate({ exam, children }: Props) {
       </GateCard>
     );
   }
-  if (inWindow) return <>{children}</>;
+  if (inWindow || !EXAM_NEEDS_INSTALLED_APP) return <>{children}</>;
 
   return (
     <GateCard icon={<Download className="w-6 h-6" />} title={exam ? 'Open your exam in RKB Exam' : 'Install RKB Exam'}>

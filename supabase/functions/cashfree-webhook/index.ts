@@ -77,7 +77,7 @@ Deno.serve(async (req) => {
 
     const { data: regData, error: regError } = await supabase
       .from('registrations')
-      .select('id, payment_amount, payment_status, cashfree_order_id, exams(approval_required)')
+      .select('id, student_id, payment_amount, payment_status, cashfree_order_id, exams(approval_required)')
       .eq('id', registrationId)
       .maybeSingle();
 
@@ -113,7 +113,9 @@ Deno.serve(async (req) => {
     if (paymentStatus === 'completed') {
       updateData.payment_time = new Date().toISOString();
       try {
-        if ((regData as any)?.exams?.approval_required !== true) {
+        // The admin chose app students in the RKB app, so paying is all that is left for them.
+        const { data: profile } = await supabase.from('profiles').select('app_student_id').eq('id', regData.student_id).maybeSingle();
+        if ((regData as any)?.exams?.approval_required !== true || profile?.app_student_id) {
           updateData.approval_status = 'approved';
           updateData.exam_login_enabled = true;
           updateData.approved_at = new Date().toISOString();

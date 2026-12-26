@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle, Loader2, Play, RefreshCw, Smartphone } from '
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import type { Tables } from '@/integrations/supabase/types';
+import { tellAppExamChanged } from '@/lib/appSync';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -11,7 +12,7 @@ import {
 } from '@/components/ui/alert-dialog';
 
 interface Props {
-  exam: { id: string; app_test_id?: string | null; status?: string; total_marks: number; passing_marks: number | null; results_published?: boolean | null };
+  exam: { id: string; app_test_id?: string | null; public_registration?: boolean | null; status?: string; total_marks: number; passing_marks: number | null; results_published?: boolean | null };
   /** Change this to read the sync state again (after publishing). */
   refreshKey?: number;
   /** Called after the exam is opened to students. */
@@ -48,22 +49,25 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
     setBusy(true);
     const total_marks = Math.round(toOpen.marks) || exam.total_marks;
     const passing_marks = exam.passing_marks === null ? null : Math.round((exam.passing_marks / (exam.total_marks || 1)) * total_marks);
+    const status = exam.public_registration ? 'registration_open' : 'registration_closed'; // closed: only the app's students
     const { data, error } = await supabase.from('exams')
-      .update({ status: 'registration_closed', total_marks, passing_marks }).eq('id', exam.id).select('id');
+      .update({ status, total_marks, passing_marks }).eq('id', exam.id).select('id');
     setBusy(false);
     setToOpen(null);
     if (error || !data?.length) return void toast.error('The exam could not be opened. Please try again.');
     toast.success('Exam opened. Students can start it from the RKB app at the start time.');
-    onOpened?.({ status: 'registration_closed', total_marks, passing_marks });
+    onOpened?.({ status, total_marks, passing_marks });
+    await tellAppExamChanged(exam.id);
+    void loadSync();
   };
 
   const resend = async () => {
     setBusy(true);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data, error } = await invokeExternalFunction<any>('publish-results', { exam_id: exam.id, action: 'resend' });
+    const { data, error } = await invokeExternalFunction<any>('publish-results', { exam_id: exam.id, action: exam.results_published ? 'resend' : 'details' });
     setBusy(false);
-    if (error || !data?.success) toast.error(data?.error || 'The results could not be sent.');
-    else toast.success('Results sent to the RKB app.');
+    if (error || !data?.success) toast.error(data?.error || 'The RKB app could not be updated.');
+    else toast.success('The RKB app is up to date.');
     void loadSync();
   };
 
@@ -79,14 +83,16 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
               <p className={sync.ok ? 'text-muted-foreground' : 'text-destructive'}>
                 {sync.ok
                   ? <><CheckCircle className="inline w-4 h-4 mr-1 text-green-600" />Results are in the app: {sync.sent} with marks, {sync.absent} absent.</>
-                  : <><AlertCircle className="inline w-4 h-4 mr-1" />The app does not have the latest results.</>}
+                  : <><AlertCircle className="inline w-4 h-4 mr-1" />The app does not have the latest changes.</>}
                 {sync.message ? ` ${sync.message}` : ''}
               </p>
             ) : (
               <p className="text-muted-foreground">
                 {exam.status === 'draft'
-                  ? 'First choose the exam format (JEE, EAPCET) or your own marks in Edit Exam. Then add the questions and open the exam. Change its name, date, time or students in the app.'
-                  : 'Students start this exam from the app. Publishing the results sends them to the app.'}
+                  ? 'First choose the exam format (JEE, EAPCET) or your own marks in Edit Exam. Then add the questions and open the exam. Choose its students in the app. Name, date and time can be changed in either place.'
+                  : exam.public_registration
+                    ? 'RKB app students start this exam from the app; everyone else registers and logs in on this website. Publishing the results sends the app students\' marks to the app.'
+                    : 'Only the students chosen in the app can write this exam, so it is not listed on this website. To list it, turn on "Also open to everyone on this website" in Edit Exam.'}
               </p>
             )}
             {showSync && sync.unfinished > 0 && (
@@ -102,12 +108,10 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
             Open exam to students
           </Button>
         )}
-        {(exam.results_published || (sync && !sync.ok)) && (
-          <Button variant="outline" onClick={resend} disabled={busy}>
-            <RefreshCw className={`w-4 h-4 mr-2 ${busy ? 'animate-spin' : ''}`} />
-            Send to app again
-          </Button>
-        )}
+        <Button variant="outline" onClick={resend} disabled={busy}>
+          <RefreshCw className={`w-4 h-4 mr-2 ${busy ? 'animate-spin' : ''}`} />
+          Send to app again
+        </Button>
       </CardContent>
       <AlertDialog open={!!toOpen} onOpenChange={(o) => !o && setToOpen(null)}>
         <AlertDialogContent>

@@ -29,8 +29,8 @@ export default function Results() {
         .order('results_published_at', { ascending: false });
 
       if (!error && data) {
-        // Results of exams from the RKB app are shown in the app.
-        setPublishedExams(data.filter((exam) => !exam.app_test_id));
+        // Results of exams only for the RKB app are shown in the app.
+        setPublishedExams(data.filter((exam) => !exam.app_test_id || exam.public_registration));
       }
       setIsLoading(false);
     };

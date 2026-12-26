@@ -20,6 +20,8 @@ interface RegistrationDetails {
     full_name: string;
     email: string | null;
     mobile: string | null;
+    /** Set when the RKB app added this student. */
+    app_student_id?: string | null;
   } | null;
   exams: {
     exam_name: string;
@@ -236,8 +238,14 @@ const PaymentStatus = () => {
           <h3 className="font-medium mb-2">What's Next?</h3>
           <ul className="text-sm text-muted-foreground space-y-1 list-disc list-inside">
             <li>Your registration is now complete</li>
-            <li>You will receive a confirmation email shortly</li>
-            <li>Login credentials will be shared before the exam</li>
+            {profile?.app_student_id ? (
+              <li>At the exam time, open Tests in the RKB app or its website on a laptop or desktop and press Start Exam</li>
+            ) : (
+              <>
+                <li>You will receive a confirmation email shortly</li>
+                <li>Login credentials will be shared before the exam</li>
+              </>
+            )}
           </ul>
         </div>
 

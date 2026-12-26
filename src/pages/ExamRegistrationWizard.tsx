@@ -20,6 +20,7 @@ interface Exam {
   exam_time: string;
   registration_type: string;
   registration_amount: number;
+  app_student_fee?: number;
   photo_required: boolean;
   signature_required: boolean;
   approval_required: boolean;
@@ -34,6 +35,26 @@ interface RegistrationSuccess {
   exam_name: string;
   approval_required: boolean;
   payment_required: boolean;
+  /** Already approved: nothing more to wait for. */
+  approved?: boolean;
+  rkb_student?: boolean;
+}
+
+interface RegisterReply {
+  success?: boolean;
+  registration_id?: string;
+  registration_number?: string;
+  payment_required?: boolean;
+  payment_amount?: number;
+  rkb_student?: boolean;
+  approved?: boolean;
+  error?: string;
+}
+
+/** The server's own reason, which is inside the reply when the call is refused. */
+async function whyFailed(error: { message?: string; context?: Response }): Promise<string> {
+  const reply = await error.context?.json?.().catch(() => null);
+  return reply?.error || error.message || 'Registration failed';
 }
 
 const ExamRegistrationWizard = () => {
@@ -121,6 +142,7 @@ const ExamRegistrationWizard = () => {
             exam_name: exam?.exam_name || '',
             exam_date: exam?.exam_date || '',
             registration_amount: exam?.registration_amount || 0,
+            app_student_fee: exam?.app_student_fee,
           }}
           onNext={() => {}} 
           onBack={() => setCurrentStep(currentStep - 1)}
@@ -191,6 +213,7 @@ const ExamRegistrationWizard = () => {
         exam_time: data.exam_time,
         registration_type: (data as any).registration_type || 'free',
         registration_amount: (data as any).registration_amount || 0,
+        app_student_fee: data.app_student_fee ?? undefined,
         photo_required: (data as any).photo_required || false,
         signature_required: (data as any).signature_required || false,
         approval_required: (data as any).approval_required ?? true,
@@ -210,12 +233,7 @@ const ExamRegistrationWizard = () => {
     const values = form.getValues();
 
     try {
-      const { data: response, error } = await invokeExternalFunction<{
-        success?: boolean;
-        registration_id?: string;
-        registration_number?: string;
-        error?: string;
-      }>('register-for-exam', {
+      const { data: response, error } = await invokeExternalFunction<RegisterReply>('register-for-exam', {
         exam_id: examId,
         full_name: values.full_name,
         email: values.email,
@@ -236,7 +254,7 @@ const ExamRegistrationWizard = () => {
       });
 
       if (error) {
-        throw new Error(error.message || 'Registration failed');
+        throw new Error(await whyFailed(error));
       }
 
       const data = response;
@@ -245,14 +263,28 @@ const ExamRegistrationWizard = () => {
         throw new Error('Registration creation failed');
       }
 
-      toast.success('Registration created! Redirecting to payment...');
+      if (data.payment_required === false) {
+        setRegistrationSuccess({
+          registration_id: data.registration_id,
+          registration_number: data.registration_number,
+          student_name: values.full_name,
+          exam_name: exam?.exam_name || '',
+          approval_required: !data.approved,
+          payment_required: false,
+          approved: data.approved,
+          rkb_student: data.rkb_student,
+        });
+        return;
+      }
+      const fee = data.payment_amount ?? exam?.registration_amount ?? 0;
+      toast.success(data.rkb_student ? `RKB student fee: ₹${fee}. Opening the payment page...` : 'Registration created! Redirecting to payment...');
       navigate(`/registration-payment/${data.registration_id}`, {
         state: {
           registration: {
             id: data.registration_id,
             registration_number: data.registration_number,
             payment_status: 'pending',
-            payment_amount: exam?.registration_amount || 0,
+            payment_amount: fee,
             exam: {
               exam_name: exam?.exam_name || '',
               exam_date: exam?.exam_date || '',
@@ -278,12 +310,7 @@ const ExamRegistrationWizard = () => {
 
     try {
       // Call register-for-exam on external Supabase
-      const { data: response, error } = await invokeExternalFunction<{
-        success?: boolean;
-        registration_id?: string;
-        registration_number?: string;
-        error?: string;
-      }>('register-for-exam', {
+      const { data: response, error } = await invokeExternalFunction<RegisterReply>('register-for-exam', {
         exam_id: examId,
         full_name: values.full_name,
         email: values.email,
@@ -304,7 +331,7 @@ const ExamRegistrationWizard = () => {
       });
 
       if (error) {
-        throw new Error(error.message || 'Registration failed');
+        throw new Error(await whyFailed(error));
       }
 
       const data = response;
@@ -352,7 +379,9 @@ const ExamRegistrationWizard = () => {
                   Registration Successful!
                 </h2>
                 <p className="text-muted-foreground">
-                  Your registration has been submitted successfully.
+                  {registrationSuccess.rkb_student
+                    ? 'You are an RKB student, so there is no fee for you.'
+                    : 'Your registration has been submitted successfully.'}
                 </p>
               </div>
 
@@ -380,8 +409,14 @@ const ExamRegistrationWizard = () => {
                   {registrationSuccess.approval_required && (
                     <li>Your registration is pending admin approval</li>
                   )}
-                  <li>You'll receive an email once your registration is approved</li>
-                  <li>Login credentials will be shared after approval</li>
+                  {registrationSuccess.approved ? (
+                    <li>At the exam time, log in on this website on a laptop or desktop with your email. Your password is your date of birth (DDMMYY)</li>
+                  ) : (
+                    <>
+                      <li>You'll receive an email once your registration is approved</li>
+                      <li>Login credentials will be shared after approval</li>
+                    </>
+                  )}
                 </ul>
               </div>
 

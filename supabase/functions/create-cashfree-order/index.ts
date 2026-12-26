@@ -1,4 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { appEnv } from '../_shared/appConnection.ts';
+import { callBridge } from '../_shared/bridge.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -11,7 +13,7 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { registration_id, return_origin } = await req.json();
+    const { registration_id, return_origin, details } = await req.json();
 
     console.log('=== CREATE CASHFREE ORDER START ===');
     console.log('Registration ID:', registration_id);
@@ -32,7 +34,7 @@ Deno.serve(async (req) => {
     console.log('Fetching registration...');
     const { data: registration, error: regError } = await supabase
       .from('registrations')
-      .select('id, payment_amount, exam_id, payment_status, student_id')
+      .select('id, registration_number, payment_amount, exam_id, payment_status, student_id')
       .eq('id', registration_id)
       .single();
 
@@ -46,7 +48,7 @@ Deno.serve(async (req) => {
     console.log('Fetching profile...');
     const { data: profile, error: profileError } = await supabase
       .from('profiles')
-      .select('full_name, email, mobile')
+      .select('*') // app_student_id: students added by the RKB app
       .eq('id', registration.student_id)
       .single();
 
@@ -56,16 +58,34 @@ Deno.serve(async (req) => {
     }
     console.log('Profile found for student:', registration.student_id);
 
+    // For the payment page of a student who comes from the RKB app: what is being paid, nothing private.
+    if (details) {
+      const { data: exam } = await supabase.from('exams').select('exam_name, exam_date').eq('id', registration.exam_id).maybeSingle();
+      return new Response(JSON.stringify({
+        success: true,
+        registration: {
+          id: registration.id, registration_number: registration.registration_number, payment_status: registration.payment_status,
+          payment_amount: registration.payment_amount, exam, profile: { full_name: profile.full_name, email: '' },
+        },
+      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 });
+    }
+    // App students have no phone here: the app gives it for this payment only.
+    if (profile.app_student_id && !profile.mobile) {
+      const contact = await callBridge({ ...appEnv(), audience: 'app', payload: { action: 'contact', student_id: profile.app_student_id } });
+      if (!contact.ok) throw new Error(contact.error || 'The RKB app could not be reached. Please try again.');
+      profile.mobile = contact.mobile;
+    }
+
     // Check if already paid
-    if (registration.payment_status === 'completed') {
-      throw new Error('Payment already completed for this registration');
+    if (registration.payment_status === 'completed' || registration.payment_status === 'not_required') {
+      throw new Error('There is nothing to pay for this registration');
     }
 
     // Validate required fields
     if (!profile.mobile) {
       throw new Error('Mobile number is required for payment');
     }
-    if (!profile.email) {
+    if (!profile.email && !profile.app_student_id) {
       throw new Error('Email is required for payment');
     }
 
@@ -122,7 +142,7 @@ Deno.serve(async (req) => {
       customer_details: {
         customer_id: registration.id.replace(/-/g, '').substring(0, 50),
         customer_name: profile.full_name?.substring(0, 100) || 'Student',
-        customer_email: profile.email?.substring(0, 100) || 'student@example.com',
+        ...(profile.email ? { customer_email: profile.email.substring(0, 100) } : {}),
         customer_phone: formattedPhone,
       },
       order_meta: {

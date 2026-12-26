@@ -1,4 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { appEnv, appFee } from '../_shared/appConnection.ts';
+import { callBridge } from '../_shared/bridge.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -93,7 +95,7 @@ Deno.serve(async (req) => {
         { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-    if (exam.app_test_id) {
+    if (exam.app_test_id && !exam.public_registration) {
       return new Response(
         JSON.stringify({ error: 'This exam is only for students of the RKB app. Open it from Tests in the app.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -198,6 +200,36 @@ Deno.serve(async (req) => {
       );
     }
 
+    // 2b) RKB app students have their own fee: same email and mobile as in the app. The app decides who is one.
+    const isPaid = examRow.registration_type === 'paid';
+    const fullFee = Number(examRow.registration_amount) || 0;
+    let appStudentId: string | null = null;
+    if (exam.app_test_id || (isPaid && appFee(exam) < fullFee)) {
+      const env = appEnv();
+      const refuse = (error: string) => new Response(JSON.stringify({ error }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+      if (env.url && env.secret) {
+        const known = await callBridge({
+          ...env, audience: 'app',
+          payload: { action: 'find_student', email: normalizedEmail, mobile: data.mobile, date_of_birth: data.date_of_birth, full_name: data.full_name },
+        });
+        // Never charge the full fee because of a connection problem.
+        if (!known.ok) return refuse('We could not check if you are an RKB student. Please try again in a few minutes.');
+        const ids: string[] = known.student_ids || [];
+        if (ids.length) {
+          const { data: byWebsite } = await supabase.from('registrations').select('app_student_id').eq('exam_id', data.exam_id).in('app_student_id', ids);
+          const { data: appProfiles } = await supabase.from('profiles').select('id, app_student_id').in('app_student_id', ids);
+          const { data: byApp } = appProfiles?.length
+            ? await supabase.from('registrations').select('student_id').eq('exam_id', data.exam_id).in('student_id', appProfiles.map((p) => p.id))
+            : { data: [] };
+          const inApp = new Set((byApp || []).map((r) => appProfiles?.find((p) => p.id === r.student_id)?.app_student_id));
+          const onWebsite = new Set((byWebsite || []).map((r) => r.app_student_id));
+          appStudentId = ids.find((id) => !inApp.has(id) && !onWebsite.has(id)) ?? null;
+          // Never charge someone who is already in.
+          if (!appStudentId) return refuse(inApp.size ? 'You are already in this exam. Open it from Tests in the RKB app.' : 'You have already registered for this exam');
+        }
+      }
+    }
+
     // 3) Registration number from an atomic per-exam DB counter (no duplicates under
     //    concurrent registrations, never reused after deletions). See migration 20261118000001.
     const { data: registrationNumber, error: regNoError } = await supabase.rpc('next_registration_number', {
@@ -214,8 +246,10 @@ Deno.serve(async (req) => {
     console.log('Generated registration number:', registrationNumber);
 
     // 4) Determine payment status based on exam type
-    const isPaid = examRow.registration_type === 'paid';
-    const paymentStatus = isPaid ? 'pending' : 'not_required';
+    const fee = !isPaid ? 0 : appStudentId ? appFee(exam) : fullFee;
+    const paymentStatus = isPaid && (fee > 0 || !appStudentId) ? 'pending' : 'not_required';
+    // Paying approves a registration unless the admin wants to check it. A free RKB student gets the same.
+    const approved = isPaid && paymentStatus === 'not_required' && examRow.approval_required !== true;
 
     // 5) Create registration row
     const registrationId = crypto.randomUUID();
@@ -226,11 +260,12 @@ Deno.serve(async (req) => {
         exam_id: data.exam_id,
         student_id: profileId,
         registration_date: new Date().toISOString(),
-        approval_status: 'pending',
+        approval_status: approved ? 'approved' : 'pending',
+        ...(appStudentId ? { app_student_id: appStudentId } : {}),
         registration_number: registrationNumber,
         payment_status: paymentStatus,
-        payment_amount: isPaid ? examRow.registration_amount : null,
-        exam_login_enabled: false,
+        payment_amount: paymentStatus === 'pending' ? fee : null,
+        exam_login_enabled: approved,
         photo_url: data.photo_url || null,
         signature_url: data.signature_url || null,
       })
@@ -263,7 +298,11 @@ Deno.serve(async (req) => {
         student_name: data.full_name,
         email: data.email,
         registration_date: (registration as any).registration_date,
-        message: 'Registration successful. Exam login will be enabled only after admin approval.',
+        payment_required: paymentStatus === 'pending',
+        payment_amount: paymentStatus === 'pending' ? fee : 0,
+        rkb_student: !!appStudentId,
+        approved,
+        message: approved ? 'Registration successful.' : 'Registration successful. Exam login will be enabled only after admin approval.',
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );

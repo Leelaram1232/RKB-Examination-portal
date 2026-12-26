@@ -1,16 +1,18 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { requireAdmin } from '../_shared/auth.ts';
 import { rankExam } from '../_shared/ranking.ts';
-import { appEnv, pushResults } from '../_shared/appConnection.ts';
+import { appEnv, pushDetails, pushResults, tellAppDeleted } from '../_shared/appConnection.ts';
 
 /**
  * publish-results (admin only)
- * Body: { exam_id, action?: 'publish' (default) | 'unpublish' | 'resend' }
+ * Body: { exam_id, action?: 'publish' (default) | 'unpublish' | 'resend' | 'details' }
+ *       { app_test_id, action: 'deleted' }
  *
  * Ranks every result first, then publishes. If any rank cannot be saved, nothing is published,
  * so students never see missing or old ranks.
  * Exams from the RKB app also have their results sent to the app (or withdrawn). If the app cannot be
  * reached, the portal's own publish still stands and app_sync says what went wrong; 'resend' tries again.
+ * 'details' tells the app about an edited exam, and 'deleted' about one that was deleted here.
  */
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -29,7 +31,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => null);
     const examId = String(body?.exam_id || '');
-    if (!examId) return json({ success: false, error: 'Missing exam_id' }, 400);
+    if (!examId && body?.action !== 'deleted') return json({ success: false, error: 'Missing exam_id' }, 400);
 
     const url = Deno.env.get('SUPABASE_URL')!;
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -41,6 +43,15 @@ Deno.serve(async (req) => {
       global: { headers: { Authorization: req.headers.get('Authorization') || '' } },
     });
 
+    if (action === 'deleted') {
+      if (!body.app_test_id) return json({ success: false, error: 'Missing app_test_id' }, 400);
+      const told = await tellAppDeleted(service, String(body.app_test_id), appEnv());
+      return json({ success: told.ok, error: told.ok ? undefined : told.error });
+    }
+    if (action === 'details') {
+      const app_sync = await pushDetails(service, examId, appEnv());
+      return json({ success: !app_sync.linked || !!app_sync.ok, error: app_sync.message || undefined, app_sync });
+    }
     if (action === 'unpublish') {
       const { data, error } = await asCaller.from('exams')
         .update({ results_published: false, results_published_at: null }).eq('id', examId).select('id');

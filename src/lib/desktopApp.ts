@@ -2,9 +2,12 @@ import { useSyncExternalStore } from 'react';
 import { isPhoneOrTablet } from '../../supabase/functions/_shared/device.ts';
 
 /**
- * The exam runs in the installed RKB Exam window (public/manifest.webmanifest), not in a browser tab.
- * Chrome and Edge on a computer can install it.
+ * true: exams run only in the installed RKB Exam window (public/manifest.webmanifest), and students are asked to install it.
+ * false: exams run in the browser on this website, and nothing is offered to install.
+ * When changing it, change the steps in the app's invitation email too (examInvites.ts).
  */
+export const EXAM_NEEDS_INSTALLED_APP = false;
+
 interface InstallPrompt extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
@@ -30,6 +33,11 @@ export function setUpDesktopApp() {
     window.location.replace(PORTAL_SITE + pathname + search + hash);
     return;
   }
+  if (!EXAM_NEEDS_INSTALLED_APP) return;
+  const manifest = document.createElement('link');
+  manifest.rel = 'manifest';
+  manifest.href = '/manifest.webmanifest';
+  document.head.append(manifest);
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     prompt = e as InstallPrompt;

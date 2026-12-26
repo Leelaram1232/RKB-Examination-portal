@@ -61,8 +61,9 @@ const Index = () => {
         // Explicitly check is_active (handle potential null/undefined)
         const isActive = exam.is_active === true;
         
-        // Exams from the RKB app are opened from the app, not registered for here.
-        return isWithinWindow && isActive && !exam.app_test_id;
+        // Exams from the RKB app are opened from the app, unless the admin also opened them to this website.
+        const isOpenHere = !exam.app_test_id || (exam.public_registration && exam.status === 'registration_open');
+        return isWithinWindow && isActive && isOpenHere;
       });
       
       setRegistrationExams(filteredRegExams);
@@ -81,7 +82,7 @@ const Index = () => {
         const availableNow = todayExams.filter(exam => {
           const examStart = parseExamDateTime(exam.exam_date, exam.exam_time);
           const examEnd = new Date(examStart.getTime() + exam.duration_minutes * 60000);
-          return now >= examStart && now <= examEnd && !exam.app_test_id;
+          return now >= examStart && now <= examEnd && (!exam.app_test_id || exam.public_registration);
         });
         setLiveExams(availableNow);
       }

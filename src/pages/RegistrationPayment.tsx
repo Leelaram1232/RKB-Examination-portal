@@ -62,10 +62,14 @@ const RegistrationPayment = () => {
             student_id
           `)
           .eq('id', registrationId)
-          .single();
+          .maybeSingle();
 
         if (error || !data) {
-          throw new Error('Registration not found');
+          // Opened from the RKB app: visitors cannot read registrations, so the server gives what this page shows.
+          const { data: reply } = await supabase.functions.invoke('create-cashfree-order', { body: { registration_id: registrationId, details: true } });
+          if (!reply?.registration) throw new Error('Registration not found');
+          setRegistration(reply.registration);
+          return;
         }
 
         // Check if already paid
@@ -180,7 +184,7 @@ const RegistrationPayment = () => {
   }
 
   // If payment is already completed
-  if (registration.payment_status === 'completed') {
+  if (['completed', 'success', 'not_required'].includes(registration.payment_status)) {
     return (
       <PublicLayout>
         <div className="max-w-2xl mx-auto py-8 px-4">

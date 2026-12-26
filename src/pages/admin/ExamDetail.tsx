@@ -49,6 +49,7 @@ interface Exam {
   max_violations: number | null;
   auto_submit_on_violations: boolean | null;
   app_test_id?: string | null;
+  public_registration?: boolean | null;
   exam_format?: string | null;
   results_published?: boolean | null;
 }
@@ -239,7 +240,7 @@ const ExamDetail = () => {
           </Card>
         </div>
 
-        <FormatCheckCard examId={exam.id} formatId={exam.exam_format} total={exam.total_marks} passing={exam.passing_marks} onChanged={() => setReload((n) => n + 1)} />
+        <FormatCheckCard examId={exam.id} formatId={exam.exam_format} total={exam.total_marks} passing={exam.passing_marks} fromApp={!!exam.app_test_id} onChanged={() => setReload((n) => n + 1)} />
 
         {/* Exam Details */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
