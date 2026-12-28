@@ -9,6 +9,7 @@ import { GoldBar } from '@/components/motion/GoldBar';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { useNewVersion } from '@/hooks/useNewVersion';
 import { loadAdminPagesQuietly } from '@/lib/adminPages';
 import { cn } from '@/lib/utils';
 
@@ -76,6 +77,7 @@ export function AdminShell() {
   const exam = new URLSearchParams(search).get('exam');
 
   useEffect(() => { void loadAdminPagesQuietly(); }, []);
+  useNewVersion(pathname);
 
   const menu = (kind: 'side' | 'menu') => {
     const side = kind === 'side';

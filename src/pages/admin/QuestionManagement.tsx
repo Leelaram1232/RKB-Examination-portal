@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { createContext, memo, useContext, useEffect, useMemo, useState, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Edit, Trash2, Save, Loader2, Settings2, Image, ListOrdered, GripVertical } from 'lucide-react';
@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { useExamMarks } from '@/hooks/useExamMarks';
+import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { QuestionToolsPanel } from '@/components/admin/QuestionToolsPanel';
 import { toast } from 'sonner';
@@ -47,6 +48,12 @@ import { Label } from '@/components/ui/label';
 import { QuestionUpload } from '@/components/admin/QuestionUpload';
 import { RepeatFinder } from '@/components/admin/RepeatFinder';
 import { SectionPlanner } from '@/components/admin/SectionPlanner';
+import { SectionTabs } from '@/components/admin/SectionTabs';
+import { ExtraQuestions } from '@/components/admin/ExtraQuestions';
+import { renumber } from '@/lib/changeQuestions';
+import { bankSections, compareBank, sectionOf } from '@/lib/questionBank';
+import { subjectIn } from '@/lib/sectionPlan';
+import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
@@ -57,7 +64,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
-import { TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
+import { getFormat, TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
 
 interface Question {
   id: string;
@@ -84,6 +91,8 @@ interface Exam {
   id: string;
   exam_name: string;
   exam_code: string;
+  exam_format?: string | null;
+  app_test_id?: string | null;
 }
 
 interface Subject {
@@ -149,6 +158,30 @@ const QuestionManagement = () => {
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const [hasOrderChanged, setHasOrderChanged] = useState(false);
 
+  // One section at a time: easier to look through, and much faster than the whole paper
+  const [chosenSection, setChosenSection] = useState<string | null | undefined>(undefined); // null = all, undefined = not chosen yet
+  const [compareWith, setCompareWith] = useState('');
+  const wantedExam = useRef('');
+  const format = getFormat(exam?.exam_format) ?? getFormat(compareWith);
+  const bank = useMemo(() => questions.map((q) => ({ ...q, subject: subjects.find((s) => s.id === q.subject_id)?.name ?? null })), [questions, subjects]);
+  const sections = useMemo(() => bankSections(bank, format), [bank, format]);
+  const compared = useMemo(() => (format ? compareBank(format, bank) : null), [format, bank]);
+  const extraIds = useMemo(() => new Set(compared?.extras.map((e) => e.id)), [compared]);
+  const section = sections.length < 2 ? null
+    : chosenSection === undefined ? sections.find((s) => s.count)?.name ?? null
+      : sections.some((s) => s.name === chosenSection) ? chosenSection : null;
+  const shown = useMemo(() => {
+    if (section === null) return questions;
+    const ids = new Set(bank.filter((q) => sectionOf(q) === section).map((q) => q.id));
+    return questions.filter((q) => ids.has(q.id));
+  }, [questions, bank, section]);
+  const showSection = (name: string | null) => {
+    setChosenSection(name);
+    // Nothing stays ticked that cannot be seen
+    setSelectedQuestionIds(new Set());
+    setLastSelectedIndex(null);
+  };
+
 
 
 
@@ -196,34 +229,22 @@ const QuestionManagement = () => {
   };
 
   const fetchExamAndQuestions = async (id: string) => {
-    // Fetch exam details
-    const { data: examData, error: examError } = await supabase
-      .from('exams')
-      .select('id, exam_name, exam_code')
-      .eq('id', id)
-      .single();
+    wantedExam.current = id;
+    const [{ data: examData, error: examError }, { data: questionsData, error: questionsError }] = await Promise.all([
+      supabase.from('exams').select('*').eq('id', id).single(),
+      supabase.from('questions').select('*, subjects(id, name, code)').eq('exam_id', id).order('question_number'),
+      fetchExamSubjects(id),
+    ]);
+    if (wantedExam.current !== id) return; // another exam was chosen in the meantime
 
-    if (examError) {
-      toast.error('Failed to fetch exam details');
-      return;
-    }
+    if (examError) toast.error('Failed to fetch exam details');
+    else setExam(examData as unknown as Exam);
 
-    setExam(examData);
-
-    // Fetch exam subjects
-    await fetchExamSubjects(id);
-
-    // Fetch questions with subject info
-    const { data: questionsData, error: questionsError } = await supabase
-      .from('questions')
-      .select('*, subjects(id, name, code)')
-      .eq('exam_id', id)
-      .order('question_number');
-
-    if (questionsError) {
-      toast.error('Failed to fetch questions');
-    } else {
-      setQuestions((questionsData as Question[]) || []);
+    if (questionsError) toast.error('Failed to fetch questions');
+    else {
+      const fresh = (questionsData as unknown as Question[]) || [];
+      setQuestions((old) => (JSON.stringify(old) === JSON.stringify(fresh) ? old : fresh)); // nothing new: nothing to draw
+      setHasOrderChanged(false);
     }
 
     setIsLoading(false);
@@ -237,6 +258,10 @@ const QuestionManagement = () => {
   useEffect(() => {
     if (selectedExamId) {
       setIsLoading(true);
+      setSelectedQuestionIds(new Set());
+      setLastSelectedIndex(null);
+      setChosenSection(undefined);
+      setCompareWith('');
       fetchExamAndQuestions(selectedExamId);
     } else {
       setIsLoading(false);
@@ -244,6 +269,11 @@ const QuestionManagement = () => {
     // The other question pages open with the same exam
     if (selectedExamId) setParams({ exam: selectedExamId }, { replace: true });
   }, [selectedExamId]);
+
+  // Not while something is ticked, moved or being edited
+  useOnReturn(() => {
+    if (selectedExamId && !isLoading && !hasOrderChanged && !isReordering && !isBulkUpdating && !showQuestionDialog && !selectedQuestionIds.size) fetchExamAndQuestions(selectedExamId);
+  });
 
   const uploadImageToQuestionUploads = async (file: File) => {
     if (!selectedExamId) throw new Error('No exam selected');
@@ -400,7 +430,6 @@ const QuestionManagement = () => {
   const handleEditQuestion = (question: Question) => {
     // Load existing option images so they can be edited/saved.
     const loadImages = async () => {
-      setIsLoading(true);
       try {
         const { data: optImgs, error: imgsErr } = await supabase
           .from('question_images')
@@ -434,42 +463,10 @@ const QuestionManagement = () => {
       } finally {
         setIsEditing(true);
         setShowQuestionDialog(true);
-        setIsLoading(false);
       }
     };
 
     void loadImages();
-  };
-
-  const reorderQuestions = async (id: string) => {
-    const { data: currentQuestions, error: fetchError } = await supabase
-      .from('questions')
-      .select('id, question_number')
-      .eq('exam_id', id)
-      .order('question_number');
-
-    if (fetchError || !currentQuestions) return;
-
-    // Filter to only those that actually need updating
-    const updates = currentQuestions
-      .map((q, index) => ({ id: q.id, question_number: index + 1 }))
-      .filter((u, index) => currentQuestions[index].question_number !== u.question_number);
-
-    if (updates.length === 0) return;
-
-    // Perform updates individually to avoid "400 Bad Request" (missing columns in upsert)
-    // and unique constraint collisions.
-    for (const update of updates) {
-      const { error: updateError } = await supabase
-        .from('questions')
-        .update({ question_number: update.question_number })
-        .eq('id', update.id);
-
-      if (updateError) {
-        console.error('Failed to update question number for', update.id, updateError);
-        // We continue with others even if one fails, but log it
-      }
-    }
   };
 
   const handleManualReorder = async () => {
@@ -477,7 +474,7 @@ const QuestionManagement = () => {
     
     setIsReordering(true);
     try {
-      await reorderQuestions(selectedExamId);
+      await renumber(selectedExamId);
       await fetchExamAndQuestions(selectedExamId);
       toast.success('Question numbers rearranged successfully');
     } catch (error) {
@@ -492,25 +489,7 @@ const QuestionManagement = () => {
     
     setIsReordering(true);
     try {
-      // Update each question's number based on its index in the current state
-      for (let i = 0; i < questions.length; i++) {
-        const q = questions[i];
-        const newNumber = i + 1;
-        
-        // Only update if the number actually changed
-        if (q.question_number !== newNumber) {
-          const { error } = await supabase
-            .from('questions')
-            .update({ question_number: newNumber })
-            .eq('id', q.id);
-            
-          if (error) {
-            console.error(`Error updating question ${q.id}:`, error);
-            throw error;
-          }
-        }
-      }
-      
+      await renumber(selectedExamId, questions.map((q) => q.id));
       toast.success('New order saved successfully');
       setHasOrderChanged(false);
       // Refresh to ensure everything is in sync
@@ -531,7 +510,7 @@ const QuestionManagement = () => {
     } else {
       toast.success('Question deleted');
       if (selectedExamId) {
-        await reorderQuestions(selectedExamId);
+        await renumber(selectedExamId);
         fetchExamAndQuestions(selectedExamId);
       }
     }
@@ -542,6 +521,7 @@ const QuestionManagement = () => {
       ...defaultQuestion,
       marks: examMarks,
       question_number: questions.length + 1,
+      ...(section && subjectIn(section) && { section_name: section, subject_id: subjects.find((s) => subjectIn(s.name) === section)?.id ?? null }),
     });
     setIsEditing(false);
     setShowQuestionDialog(true);
@@ -550,7 +530,7 @@ const QuestionManagement = () => {
   // Bulk selection handlers
   const handleSelectAll = (checked: boolean) => {
     if (checked) {
-      setSelectedQuestionIds(new Set(questions.map(q => q.id)));
+      setSelectedQuestionIds(new Set(shown.map(q => q.id)));
     } else {
       setSelectedQuestionIds(new Set());
     }
@@ -564,7 +544,7 @@ const QuestionManagement = () => {
       const start = Math.min(lastSelectedIndex, index);
       const end = Math.max(lastSelectedIndex, index);
       
-      const rangeIds = questions.slice(start, end + 1).map(q => q.id);
+      const rangeIds = shown.slice(start, end + 1).map(q => q.id);
       
       if (checked) {
         rangeIds.forEach(rangeId => newSelected.add(rangeId));
@@ -727,7 +707,7 @@ const QuestionManagement = () => {
       setSelectedQuestionIds(new Set());
       
       if (selectedExamId) {
-        await reorderQuestions(selectedExamId);
+        await renumber(selectedExamId);
         fetchExamAndQuestions(selectedExamId);
       }
     } catch (error) {
@@ -741,6 +721,41 @@ const QuestionManagement = () => {
     setBulkEditValue('');
     setShowBulkEditDialog(true);
   };
+
+  // Always the newest functions, so a row is only drawn again when it changed itself
+  const act = useRef<RowActions>(null!);
+  act.current = { onMouseEnterRow, startDragSelection, handleSelectQuestion, handleEditQuestion, handleDeleteQuestion };
+
+  // Measuring all rows for dragging is slow, so ticks go to the rows by themselves and do not draw the list again
+  const rows = useMemo(() => (
+    <Reorder.Group 
+      axis="y" 
+      values={shown} 
+      onReorder={(newOrder) => {
+        // The questions of this section change places, all others stay where they are
+        const moving = new Set(newOrder.map((q) => q.id));
+        let next = 0;
+        setQuestions((all) => all.map((q) => (moving.has(q.id) ? newOrder[next++] : q)));
+        setHasOrderChanged(true);
+      }} 
+      as="tbody"
+      className="[&_tr:last-child]:border-0"
+    >
+      {shown.map((question, index) => {
+        const questionSubject = subjects.find(s => s.id === question.subject_id);
+        return (
+          <QuestionRow 
+            key={question.id}
+            question={question}
+            index={index}
+            questionSubject={questionSubject}
+            extra={extraIds.has(question.id)}
+            act={act}
+          />
+        );
+      })}
+    </Reorder.Group>
+  ), [shown, subjects, extraIds]);
 
   if (isLoading) {
     return (
@@ -863,7 +878,7 @@ const QuestionManagement = () => {
                         Auto-Fix Numbers
                       </Button>
                     )}
-                    {selectedExamId && <RepeatFinder examId={selectedExamId} questions={questions} onChanged={async () => { await reorderQuestions(selectedExamId); await fetchExamAndQuestions(selectedExamId); }} />}
+                    {selectedExamId && <RepeatFinder examId={selectedExamId} questions={questions} onChanged={async () => { await renumber(selectedExamId); await fetchExamAndQuestions(selectedExamId); }} />}
                     {questions.length > 0 && selectedExamId && (
                       <SectionPlanner examId={selectedExamId} questions={questions} subjects={subjects} onChanged={() => fetchExamAndQuestions(selectedExamId)} />
                     )}
@@ -887,7 +902,38 @@ const QuestionManagement = () => {
                   </div>
                 </CardHeader>
                 <CardContent className="p-0 sm:p-6">
-                  {questions.length === 0 ? (
+                  {questions.length > 0 && (
+                    <div className="space-y-3 px-4 pb-4 sm:px-0">
+                      <SectionTabs
+                        examId={selectedExamId}
+                        sections={sections}
+                        total={questions.length}
+                        value={section}
+                        onChange={showSection}
+                        rows={compared?.rows}
+                        compare={getFormat(exam?.exam_format) ? undefined : { value: compareWith, onChange: setCompareWith }}
+                      />
+                    </div>
+                  )}
+                  {/* Also there when the last question is removed: it can be undone */}
+                      {format && compared && (
+                        <div hidden={hasOrderChanged} className="space-y-3 px-4 pb-4 sm:px-0">
+                        <ExtraQuestions
+                          examId={selectedExamId}
+                          fromApp={!!exam?.app_test_id}
+                          format={format}
+                          comparing={!getFormat(exam?.exam_format)}
+                          unplaced={compared.unplaced}
+                          questions={bank}
+                          extras={compared.extras}
+                          subjects={subjects}
+                          onEdit={(id) => { const q = questions.find((x) => x.id === id); if (q) handleEditQuestion(q); }}
+                          onChanged={() => fetchExamAndQuestions(selectedExamId)}
+                        />
+                        </div>
+                      )}
+                  {questions.length > 0 && shown.length === 0 && <p className="py-10 text-center text-muted-foreground">No questions in {section} yet</p>}
+                  {shown.length === 0 && questions.length > 0 ? null : questions.length === 0 ? (
                     <div className="text-center py-12">
                       <p className="text-muted-foreground mb-4">No questions added yet</p>
                       <Button onClick={openAddDialog}>
@@ -903,7 +949,7 @@ const QuestionManagement = () => {
                           <TableHead className="w-10"></TableHead>
                           <TableHead className="w-12">
                             <Checkbox
-                              checked={selectedQuestionIds.size === questions.length && questions.length > 0}
+                              checked={selectedQuestionIds.size === shown.length && shown.length > 0}
                               onCheckedChange={handleSelectAll}
                             />
                           </TableHead>
@@ -916,34 +962,7 @@ const QuestionManagement = () => {
                           <TableHead className="text-right">Actions</TableHead>
                         </TableRow>
                       </TableHeader>
-                      <Reorder.Group 
-                        axis="y" 
-                        values={questions} 
-                        onReorder={(newOrder) => {
-                          setQuestions(newOrder);
-                          setHasOrderChanged(true);
-                        }} 
-                        as="tbody"
-                        className="[&_tr:last-child]:border-0"
-                      >
-                        {questions.map((question, index) => {
-                          const questionSubject = subjects.find(s => s.id === question.subject_id);
-                          return (
-                            <QuestionRow 
-                              key={question.id}
-                              question={question}
-                              index={index}
-                              questionSubject={questionSubject}
-                              selectedQuestionIds={selectedQuestionIds}
-                              onMouseEnterRow={onMouseEnterRow}
-                              startDragSelection={startDragSelection}
-                              handleSelectQuestion={handleSelectQuestion}
-                              handleEditQuestion={handleEditQuestion}
-                              handleDeleteQuestion={handleDeleteQuestion}
-                            />
-                          );
-                        })}
-                      </Reorder.Group>
+                      <TickedQuestions.Provider value={selectedQuestionIds}>{rows}</TickedQuestions.Provider>
                     </Table>
 
                   </div>
@@ -1499,11 +1518,7 @@ const QuestionManagement = () => {
   );
 };
 
-interface QuestionRowProps {
-  question: Question;
-  index: number;
-  questionSubject: Subject | undefined;
-  selectedQuestionIds: Set<string>;
+interface RowActions {
   onMouseEnterRow: (id: string, index: number) => void;
   startDragSelection: (id: string, currentlySelected: boolean, index: number) => void;
   handleSelectQuestion: (id: string, checked: boolean, index: number, isShiftKey?: boolean) => void;
@@ -1511,17 +1526,40 @@ interface QuestionRowProps {
   handleDeleteQuestion: (id: string) => void;
 }
 
-const QuestionRow = ({
-  question,
-  index,
-  questionSubject,
-  selectedQuestionIds,
-  onMouseEnterRow,
-  startDragSelection,
-  handleSelectQuestion,
-  handleEditQuestion,
-  handleDeleteQuestion
-}: QuestionRowProps) => {
+interface QuestionRowProps {
+  question: Question;
+  index: number;
+  questionSubject: Subject | undefined;
+  extra: boolean;
+  act: React.MutableRefObject<RowActions>;
+}
+
+const TickedQuestions = createContext<Set<string>>(new Set());
+
+function TickBox({ id, index, act }: { id: string; index: number; act: React.MutableRefObject<RowActions> }) {
+  const selected = useContext(TickedQuestions).has(id);
+  return (
+    <div 
+      className="flex items-center justify-center h-full w-full py-3"
+      onMouseDown={(e) => {
+        // Only start drag selection if it's a left click and not a drag start
+        if (e.button === 0) {
+          act.current.startDragSelection(id, selected, index);
+        }
+      }}
+    >
+      <Checkbox
+        checked={selected}
+        onClick={(e) => {
+          e.stopPropagation();
+          act.current.handleSelectQuestion(id, !selected, index, e.shiftKey);
+        }}
+      />
+    </div>
+  );
+}
+
+const QuestionRow = memo(function QuestionRow({ question, index, questionSubject, extra, act }: QuestionRowProps) {
   const controls = useDragControls();
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const [isLongPressed, setIsLongPressed] = useState(false);
@@ -1556,10 +1594,10 @@ const QuestionRow = ({
       dragControls={controls}
       className={cn(
         "border-b transition-colors cursor-default select-none",
-        selectedQuestionIds.has(question.id) ? 'bg-primary/5 hover:bg-primary/10' : 'hover:bg-muted/50',
+        "hover:bg-muted/50 has-[[data-state=checked]]:bg-primary/5 hover:has-[[data-state=checked]]:bg-primary/10",
         isLongPressed && "bg-primary/10 shadow-md scale-[1.01] z-50 relative border-primary/50"
       )}
-      onMouseEnter={() => onMouseEnterRow(question.id, index)}
+      onMouseEnter={() => act.current.onMouseEnterRow(question.id, index)}
     >
       <TableCell className="fold-corner w-10">
         <div 
@@ -1573,27 +1611,11 @@ const QuestionRow = ({
         </div>
       </TableCell>
       <TableCell className="w-12">
-        <div 
-          className="flex items-center justify-center h-full w-full py-3"
-          onMouseDown={(e) => {
-            // Only start drag selection if it's a left click and not a drag start
-            if (e.button === 0) {
-              startDragSelection(question.id, selectedQuestionIds.has(question.id), index);
-            }
-          }}
-        >
-          <Checkbox
-            checked={selectedQuestionIds.has(question.id)}
-            onClick={(e) => {
-              e.stopPropagation();
-              handleSelectQuestion(question.id, !selectedQuestionIds.has(question.id), index, e.shiftKey);
-            }}
-          />
-        </div>
+        <TickBox id={question.id} index={index} act={act} />
       </TableCell>
       <TableCell className="font-medium">{question.question_number}</TableCell>
       <TableCell className="max-w-md">
-        <MathRenderer content={question.question_text} />
+        <div className="scroll-math"><MathRenderer content={question.question_text} /></div>
       </TableCell>
       <TableCell>
         {questionSubject ? (
@@ -1604,7 +1626,9 @@ const QuestionRow = ({
           <span className="text-xs text-muted-foreground">-</span>
         )}
       </TableCell>
-      <TableCell>{question.section_name}</TableCell>
+      <TableCell>
+        <span>{question.section_name}{extra && <Badge variant="outline" className="ml-2 border-warning">Extra</Badge>}</span>
+      </TableCell>
       <TableCell>
         <span className="font-mono bg-primary/10 text-primary px-2 py-1 rounded">
           {question.question_type === 'NUMERICAL'
@@ -1618,7 +1642,7 @@ const QuestionRow = ({
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => handleEditQuestion(question)}
+            onClick={() => act.current.handleEditQuestion(question)}
           >
             <Edit className="w-4 h-4" />
           </Button>
@@ -1637,7 +1661,7 @@ const QuestionRow = ({
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={() => handleDeleteQuestion(question.id)}>
+                <AlertDialogAction onClick={() => act.current.handleDeleteQuestion(question.id)}>
                   Delete
                 </AlertDialogAction>
               </AlertDialogFooter>
@@ -1647,7 +1671,7 @@ const QuestionRow = ({
       </TableCell>
     </Reorder.Item>
   );
-};
+});
 
 export default QuestionManagement;
 

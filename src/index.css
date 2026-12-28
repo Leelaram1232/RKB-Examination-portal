@@ -134,6 +134,20 @@
 
 /* A table in a narrow place: every row is a card, every value has the name of its column. See useFoldingTable. */
 @media screen {
+  /* A formula wider than its place can be pushed sideways instead of being cut off. */
+  .scroll-math { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-block: 0.25rem; }
+  /* A shadow at the edge where more is hidden: the two covers move with the formula, the shadows stay. */
+  .fold-table[data-folded] .scroll-math {
+    background:
+      linear-gradient(to right, hsl(var(--card)) 40%, transparent) left / 2rem 100% no-repeat local,
+      linear-gradient(to left, hsl(var(--card)) 40%, transparent) right / 2rem 100% no-repeat local,
+      linear-gradient(to right, hsl(var(--foreground) / 0.3), transparent) left / 0.75rem 100% no-repeat scroll,
+      linear-gradient(to left, hsl(var(--foreground) / 0.3), transparent) right / 0.75rem 100% no-repeat scroll;
+  }
+  /* Phones hide the bar until it is touched; then nobody knows there is more. */
+  .scroll-math::-webkit-scrollbar { height: 6px; }
+  .scroll-math::-webkit-scrollbar-track { background: hsl(var(--secondary)); border-radius: 3px; }
+  .scroll-math::-webkit-scrollbar-thumb { background: hsl(var(--muted-foreground)); border-radius: 3px; }
   .fold-table[data-folded] { overflow: visible; }
   .fold-table[data-folded] table, .fold-table[data-folded] thead { display: block; }
   .fold-table[data-folded] tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0.75rem; padding: 0.75rem; }
@@ -156,7 +170,9 @@
   .fold-table[data-folded] tbody td:has(> [role='checkbox'], > div:only-child > [role='checkbox']) { position: absolute; right: 0; top: 0; z-index: 1; padding: 0.75rem; }
   .fold-table[data-folded] tbody td:has(> div > [role='checkbox']) { padding: 0 0.75rem; }
   .fold-table[data-folded] tbody td[data-title] { order: -1; padding-right: 2.75rem; }
-  .fold-table[data-folded] tbody td * { white-space: normal; }
+  /* Not inside a formula: KaTeX sets where a line may break itself, and falls apart into single letters without that. */
+  .fold-table[data-folded] tbody td :not(.katex, .katex *) { white-space: normal; }
+  .fold-table[data-folded] tbody td .katex { overflow-wrap: normal; }
   .fold-table[data-folded] tbody td.fold-corner { position: absolute; right: 2.25rem; top: 0; padding: 0.125rem; }
   .fold-table[data-folded][data-list] tbody td[data-title] { padding-right: 5rem; }
   .fold-table[data-folded] tbody td > .flex { flex-wrap: wrap; justify-content: flex-start; }

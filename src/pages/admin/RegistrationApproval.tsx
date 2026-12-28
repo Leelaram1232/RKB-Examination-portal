@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { useOnReturn } from '@/hooks/useOnReturn';
 import { Details } from '@/components/Details';
 import { longDate, shortDate } from '@/lib/dates';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
@@ -139,9 +140,9 @@ const RegistrationApproval = () => {
   const [showBulkActionDialog, setShowBulkActionDialog] = useState(false);
   const [bulkActionType, setBulkActionType] = useState<'approve' | 'reject'>('approve');
 
-  const fetchRegistrations = async () => {
+  const fetchRegistrations = async (quiet = false) => {
     try {
-      setIsLoading(true);
+      if (!quiet) setIsLoading(true);
       
       const { data: examsList } = await supabase
         .from('exams')
@@ -206,6 +207,7 @@ const RegistrationApproval = () => {
   useEffect(() => {
     fetchRegistrations();
   }, []);
+  useOnReturn(() => { if (!isProcessing && !isLoading) fetchRegistrations(true); });
 
   const handleAction = async () => {
     if (!selectedRegistration) return;

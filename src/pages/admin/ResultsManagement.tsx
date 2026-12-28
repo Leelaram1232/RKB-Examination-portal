@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Loading } from '@/components/Loading';
+import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { allRows } from '@/lib/rows';
 import { shortDate } from '@/lib/dates';
@@ -23,6 +24,8 @@ interface Row {
 
 export default function ResultsManagement() {
   const [exams, setExams] = useState<Row[] | null>(null);
+  const [round, setRound] = useState(0);
+  useOnReturn(() => setRound((n) => n + 1));
 
   useEffect(() => {
     const load = async () => {
@@ -31,7 +34,10 @@ export default function ResultsManagement() {
         allRows<{ exam_id: string }>(() => supabase.from('registrations').select('exam_id').eq('approval_status', 'approved').order('id')),
         allRows<{ exam_id: string; obtained_marks: number | null; is_pass: boolean | null }>(() => supabase.from('results').select('exam_id, obtained_marks, is_pass').order('id')),
       ]);
-      if (exams.error || regs.error || results.error) toast.error('Some results could not be loaded');
+      if (exams.error || regs.error || results.error) {
+        toast.error('Some results could not be loaded');
+        if (round) return; // the ones from before stay
+      }
       const registered = new Map<string, number>();
       for (const r of regs.data) registered.set(r.exam_id, (registered.get(r.exam_id) ?? 0) + 1);
       const sums = new Map<string, { n: number; passed: number; marks: number }>();
@@ -48,7 +54,7 @@ export default function ResultsManagement() {
       }));
     };
     load();
-  }, []);
+  }, [round]);
 
   return (
     <AdminLayout title="Results">

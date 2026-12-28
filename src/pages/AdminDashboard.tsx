@@ -6,6 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { CountUp } from '@/components/motion/CountUp';
 import { Loading } from '@/components/Loading';
+import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { clock, examEnd, examStart, shortDate } from '@/lib/dates';
 
@@ -25,7 +26,8 @@ const count = async (build: (q: any) => any) => (await build(supabase.from('regi
 
 const AdminDashboard = () => {
   const [data, setData] = useState<Data | null>(null);
-  const [now] = useState(() => new Date());
+  const [now, setNow] = useState(() => new Date());
+  useOnReturn(() => setNow(new Date()));
 
   useEffect(() => {
     const load = async () => {

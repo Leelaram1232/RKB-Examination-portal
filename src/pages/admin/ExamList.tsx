@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { ExamStatus } from '@/components/admin/ExamStatus';
 import { Loading } from '@/components/Loading';
+import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { tellAppExamDeleted } from '@/lib/appSync';
@@ -37,8 +38,9 @@ const ExamList = () => {
       toast.error('The exams could not be loaded');
       console.error(error);
     }
-    setExams(data || []);
+    setExams((before) => data || before || []);
   };
+  useOnReturn(fetchExams);
 
   useEffect(() => {
     fetchExams();

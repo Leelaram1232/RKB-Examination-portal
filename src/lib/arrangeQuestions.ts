@@ -4,7 +4,7 @@ import type { PlanItem } from '@/lib/sectionPlan';
 import { formatMarking, type ExamFormat } from '../../supabase/functions/_shared/examFormats';
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- whole rows, whatever columns they have */
-const PARKED = 100_000; // no two questions of an exam may have the same number, not even for a moment
+export const PARKED = 100_000; // no two questions of an exam may have the same number, not even for a moment
 const EXAM_FIELDS = 'exam_format, marking, negative_marking, negative_mark_value';
 
 const ARRANGED = ['question_number', 'section_name', 'subject_id', 'marks', 'negative_marks'];
@@ -20,24 +20,28 @@ export class Interrupted extends Error {
   constructor(message: string, public before: Before | null) { super(message); }
 }
 
-const refuseIfStarted = async (examId: string) => {
+export const refuseIfStarted = async (examId: string) => {
   if ((await examSessions(examId, 'id, registration_id')).length) throw new Refused('Students have already started this exam, so its marks and order cannot change any more.');
 };
 
-const readRows = async (examId: string) => {
+export const readRows = async (examId: string) => {
   const { data, error } = await allRows(() => supabase.from('questions').select('*').eq('exam_id', examId).order('question_number'));
   if (error) throw new Error(error.message);
   return data;
 };
 
+/** Numbers above this are free, also when an interrupted try left some questions parked. */
+export const freeFrom = (now: any[]) => now.reduce((n, r) => Math.max(n, r.question_number), PARKED);
+
 /**
  * Whole rows, so many change in one step that works completely or not at all. First all move to free numbers in the
  * new order: if the connection is lost after that, the order is right and doing it again finishes the job.
  */
-async function writeRows(rows: any[]) {
-  for (const parked of [true, false]) {
+export async function writeRows(rows: any[], now: any[]) {
+  const free = freeFrom(now);
+  for (const parked of [free, 0]) {
     for (const part of chunks(rows, 200)) {
-      const { error } = await supabase.from('questions').upsert(part.map((r) => ({ ...r, question_number: r.question_number + (parked ? PARKED : 0) })));
+      const { error } = await supabase.from('questions').upsert(part.map((r) => ({ ...r, question_number: r.question_number + parked })));
       if (error) throw new Error(error.message);
     }
   }
@@ -73,7 +77,7 @@ export async function arrange(examId: string, format: ExamFormat, items: PlanIte
       const subject = subjects.find((s) => subjectOf(s.name) === item.subject);
       return { ...r, question_number: item.number, section_name: subject?.name ?? item.subject, subject_id: subject?.id ?? null };
     });
-    await writeRows(rows);
+    await writeRows(rows, now);
   } catch (e) {
     throw new Interrupted((e as Error).message, before);
   }
@@ -92,5 +96,5 @@ export async function putBack(examId: string, before: Before) {
   await writeRows(now.map((r) => {
     const was = old.get(r.id);
     return { ...r, ...Object.fromEntries(ARRANGED.filter((k) => k in was).map((k) => [k, was[k]])) };
-  }));
+  }), now);
 }

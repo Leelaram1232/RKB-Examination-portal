@@ -23,15 +23,17 @@ export function useFoldingTable() {
     el.setAttribute('data-folded', '');
   }).current;
 
-  useLayoutEffect(fold); // after each change of the table
+  useLayoutEffect(fold, [fold]); // before it is seen; later changes come from the observers below
   useEffect(() => {
     const el = box.current;
     if (!el) return;
     let width = 0;
     const size = new ResizeObserver(() => { if (el.clientWidth !== width) { width = el.clientWidth; fold(); } });
     size.observe(el);
-    const rows = new MutationObserver(fold); // rows that change by themselves
-    rows.observe(el, { childList: true, subtree: true });
+    // Once for all changes of one moment, still before they are seen. A tick in a box changes no width.
+    const inBox = (n: Node) => !!(n instanceof Element ? n : n.parentElement)?.closest('[role=checkbox]');
+    const rows = new MutationObserver((changes) => { if (!changes.every((c) => inBox(c.target))) fold(); });
+    rows.observe(el, { childList: true, subtree: true, characterData: true });
     return () => { size.disconnect(); rows.disconnect(); };
   }, [fold]);
 
