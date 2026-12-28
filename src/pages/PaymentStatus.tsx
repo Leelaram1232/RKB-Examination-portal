@@ -1,3 +1,4 @@
+import { printPage } from '@/lib/androidApp';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -51,7 +52,7 @@ export default function PaymentStatus() {
   if (reply.payment_status === 'completed') {
     const approved = registration?.approval_status === 'approved';
     return (
-      <Panel title="Payment received" intro={registration?.exams ? `Your fee for ${registration.exams.exam_name} is paid.` : undefined}>
+      <Panel done title="Payment received" intro={registration?.exams ? `Your fee for ${registration.exams.exam_name} is paid.` : undefined}>
         <Details rows={[
           ['Registration number', registration?.registration_number],
           ['Name', registration?.profiles?.full_name],
@@ -69,7 +70,7 @@ export default function PaymentStatus() {
               : `We check your registration next. When you are approved, we send your login details to ${registration?.profiles?.email || 'your email'}.`}
         </p>
         <div className="no-print flex flex-wrap gap-3">
-          <Button onClick={() => window.print()}>Print receipt</Button>
+          <Button onClick={() => printPage('Receipt')}>Print receipt</Button>
           {home}
         </div>
       </Panel>

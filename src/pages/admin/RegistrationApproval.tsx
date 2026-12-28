@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { CheckCircle, XCircle, Power, RefreshCw, Download, MoreHorizontal } from 'lucide-react';
-import { downloadCsv } from '@/lib/csv';
+import { downloadCsv } from '@/lib/downloadCsv';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';

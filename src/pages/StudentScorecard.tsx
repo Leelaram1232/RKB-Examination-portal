@@ -1,3 +1,4 @@
+import { printPage } from '@/lib/androidApp';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -8,6 +9,7 @@ import { AnswerReview, type ReviewItem } from '@/components/results/AnswerReview
 import { CENTRE } from '@/lib/centre';
 import { longDate, shortDate } from '@/lib/dates';
 import { StorageImage } from '@/lib/storageUrl';
+import { CountUp } from '@/components/motion/CountUp';
 import { cn } from '@/lib/utils';
 
 interface SectionScore {
@@ -70,10 +72,10 @@ export default function StudentScorecard() {
       <div className="mx-auto max-w-4xl px-4 py-8 print:max-w-none print:p-0">
         <div className="no-print mb-5 flex flex-wrap items-center justify-between gap-3">
           <Link to="/results" className="text-sm font-medium underline underline-offset-4">All results</Link>
-          <Button onClick={() => window.print()}>Print or save as PDF</Button>
+          <Button onClick={() => printPage('Scorecard')}>Print or save as PDF</Button>
         </div>
 
-        <article className="rounded-md border bg-white p-5 sm:p-8 print:border-0 print:p-0">
+        <article className="arrive-self rounded-md border bg-white p-5 sm:p-8 print:border-0 print:p-0">
           <header className="flex items-center gap-4 border-b-2 border-gold pb-5">
             <Logo className="h-14 w-14" />
             <div>
@@ -96,7 +98,7 @@ export default function StudentScorecard() {
             {figures.map(([label, value]) => (
               <div key={label}>
                 <dt className="text-sm text-muted-foreground">{label}</dt>
-                <dd className="mt-0.5 text-2xl font-semibold tabular-nums">{value}</dd>
+                <dd className="mt-0.5 text-2xl font-semibold tabular-nums"><CountUp value={value} /></dd>
               </div>
             ))}
           </dl>

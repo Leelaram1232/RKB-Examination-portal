@@ -55,7 +55,7 @@ function ExamRow({ exam, now }: { exam: Exam; now: Date }) {
   const running = isRunning(exam, now), open = canRegister(exam, now);
   const eligible = [exam.eligibility_class, exam.eligibility_year].filter(Boolean).join(', ');
   return (
-    <li className="grid grid-cols-[3.5rem_1fr] gap-x-4 gap-y-4 border-b px-4 py-5 last:border-b-0 sm:grid-cols-[4rem_1fr_auto] sm:items-center sm:px-6">
+    <li className="grid grid-cols-[3.5rem_1fr] gap-x-4 gap-y-4 border-b px-4 py-5 transition-colors last:border-b-0 hover:bg-muted/50 sm:grid-cols-[4rem_1fr_auto] sm:items-center sm:px-6">
       <div className="border-r pr-4 text-center leading-none">
         <span className="block text-2xl font-semibold tabular-nums">{day}</span>
         <span className="mt-1 block text-xs text-muted-foreground">{month}</span>
@@ -124,7 +124,7 @@ const Index = () => {
 
         <section aria-label="Exams" className="mt-8 rounded border bg-card">
           {!exams ? <Loading label="Loading exams" className="min-h-[12rem]" /> : listed.length ? (
-            <ul>{listed.map((exam) => <ExamRow key={exam.id} exam={exam} now={now} />)}</ul>
+            <ul className="arrive-list">{listed.map((exam) => <ExamRow key={exam.id} exam={exam} now={now} />)}</ul>
           ) : (
             <div className="px-6 py-12">
               <p className="font-semibold">{failed ? 'The exams could not be loaded' : 'No exams are open right now'}</p>
@@ -138,10 +138,10 @@ const Index = () => {
         <div className="mt-14 grid gap-12 lg:grid-cols-[3fr_2fr]">
           <section aria-labelledby="how">
             <h2 id="how" className="text-xl font-semibold">How to take part</h2>
-            <ol className="mt-5 space-y-5">
+            <ol className="step-line relative mt-5 space-y-5">
               {steps.map(([title, text], i) => (
-                <li key={title} className="grid grid-cols-[2rem_1fr]">
-                  <span className="font-semibold text-gold-dark">{i + 1}</span>
+                <li key={title} className="reveal grid grid-cols-[2.75rem_1fr]">
+                  <span className="z-[1] flex h-7 w-7 items-center justify-center rounded-full border-2 border-gold bg-background text-sm font-semibold">{i + 1}</span>
                   <div>
                     <h3 className="font-medium">{title}</h3>
                     <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
@@ -155,7 +155,7 @@ const Index = () => {
             <h2 id="results" className="text-xl font-semibold">Results</h2>
             {results.length ? (
               <>
-                <ul className="mt-4 divide-y border-y">
+                <ul className="arrive-list mt-4 divide-y border-y">
                   {results.map((exam) => (
                     <li key={exam.id}>
                       <Link to={`/results/${exam.id}/login`} className="flex items-baseline justify-between gap-4 py-3 text-sm hover:underline">

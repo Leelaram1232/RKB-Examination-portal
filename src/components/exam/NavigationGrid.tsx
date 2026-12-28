@@ -50,7 +50,7 @@ export function NavigationGrid({ totalQuestions, currentQuestion, questionStatus
             aria-label={`Question ${i + 1}, ${STATUS[status].label.toLowerCase()}`}
             aria-current={i + 1 === currentQuestion || undefined}
             className={cn(
-              'relative h-9 w-10 rounded-sm border text-sm font-medium tabular-nums hover:opacity-85',
+              'relative h-9 w-10 rounded-sm border text-sm font-medium tabular-nums transition-colors duration-200 hover:opacity-85',
               STATUS[status].style,
               i + 1 === currentQuestion && 'outline outline-2 outline-offset-2 outline-foreground'
             )}

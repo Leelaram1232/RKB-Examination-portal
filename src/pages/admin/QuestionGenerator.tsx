@@ -4,6 +4,7 @@ import { Copy, ExternalLink, Globe, Loader2, Save, Sparkles, Square } from 'luci
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { PatternRows } from '@/components/admin/PatternRows';
 import { CandidateCard } from '@/components/admin/CandidateCard';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -15,9 +16,13 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { askAi, checkAnswers, CHECK_BATCH as BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { setPattern } from '@/lib/arrangeQuestions';
+import { tellAppExamChanged } from '@/lib/appSync';
+import { repeatGroups, repeatsOf, type Compared } from '@/lib/repeats';
+import { examSessions } from '@/lib/rows';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
 import { chaptersFor, OFFICIAL_PAPERS } from '@/lib/syllabus';
-import { checkFormat, getFormat, TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
+import { checkFormat, EXAM_FORMATS, formatQuestions, getFormat, TYPE_NAMES, type FormatRow, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
 import type { GeneratedQuestion } from '../../../supabase/functions/_shared/questionGen';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- rows also carry columns that are newer than the generated types
@@ -25,13 +30,19 @@ type Row = Record<string, any>;
 interface Part { subject: string; type: QuestionType; marks: number; count: number }
 
 const COPY_LIMIT = 200;
+const rowText = (q: Row): Compared => ({ text: q.question_text, options: [q.option_a, q.option_b, q.option_c, q.option_d], type: q.question_type, picture: !!q.image_url });
+const candidateText = (c: Candidate): Compared => ({ text: c.questionText, options: [c.optionA, c.optionB, c.optionC, c.optionD], type: c.questionType, picture: !!c.imageUrl || !!c.figure });
+const sum = (list: Part[]) => list.reduce((n, p) => n + p.count, 0);
+const partsOf = (rows: FormatRow[]): Part[] => rows.filter((r) => r.need > r.have).map((r) => ({ subject: r.subject, type: r.type, marks: r.marks, count: r.need - r.have }));
 const sample = <T,>(list: T[], n: number) => [...list].sort(() => Math.random() - 0.5).slice(0, n);
+
 export default function QuestionGenerator() {
   const [params, setParams] = useSearchParams();
   const examId = params.get('exam') || '';
   const [exams, setExams] = useState<Row[]>([]);
   const [existing, setExisting] = useState<Row[]>([]);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
+  const [formatId, setFormatId] = useState(''); // chosen here; the exam gets it when questions are saved
   const [subject, setSubject] = useState('');
   const [type, setType] = useState<QuestionType>('MCQ');
   const [count, setCount] = useState(3);
@@ -48,7 +59,8 @@ export default function QuestionGenerator() {
   const stop = useRef(false);
 
   const exam = exams.find((e) => e.id === examId);
-  const format = getFormat(exam?.exam_format);
+  const format = getFormat(formatId || exam?.exam_format);
+  const newFormat = !!format && exam?.exam_format !== format.id;
   const busy = !!progress;
 
   useEffect(() => {
@@ -77,14 +89,22 @@ export default function QuestionGenerator() {
     : [...new Set([...existing.map((q) => q.section_name as string).filter(Boolean), 'Mathematics', 'Physics', 'Chemistry', 'Botany', 'Zoology'])], [format, existing]);
   useEffect(() => { if (subjects.length && !subjects.includes(subject)) setSubject(subjects[0]); }, [subjects, subject]);
   useEffect(() => { setChapters([]); }, [subject, examId]);
-  const chapterList = chaptersFor(exam?.exam_format, subject);
+  const chapterList = chaptersFor(format?.id, subject);
 
   // What the exam still needs, counting the questions waiting on this page.
-  const missing = useMemo((): Part[] => {
-    if (!format) return [];
+  const pattern = useMemo(() => {
+    if (!format) return null;
     const all = [...existing, ...candidates.map((c) => ({ section_name: c.sectionName, question_type: dbType(c), marks: c.marks }))];
-    return checkFormat(format, all).rows.filter((r) => r.need > r.have).map((r) => ({ subject: r.subject, type: r.type, marks: r.marks, count: r.need - r.have }));
+    // With another pattern the marks change when questions are saved, so they are counted as they will be.
+    const marks = (q: Row) => {
+      const parts = format.subjects.flatMap((s) => s.parts).filter((p) => p.type === (q.question_type || 'MCQ'));
+      return (parts.find((p) => p.marks === Number(q.marks)) ?? parts[0])?.marks ?? q.marks;
+    };
+    const found = checkFormat(format, all.map((q) => ({ ...q, marks: marks(q) })));
+    const noSection = all.filter((q) => !format.subjects.some((s) => sameSection(q.section_name, s.name))).length;
+    return { rows: found.rows, noSection, otherType: found.other - noSection };
   }, [format, existing, candidates]);
+  const missing = useMemo(() => partsOf(pattern?.rows ?? []), [pattern]);
 
   const marksFor = (s: string, t: QuestionType): number =>
     format?.subjects.find((x) => x.name === s)?.parts.find((p) => p.type === t)?.marks ?? (Number(exam?.marks_per_question) || 4);
@@ -109,38 +129,47 @@ export default function QuestionGenerator() {
     const total = parts.reduce((n, p) => n + p.count, 0);
     const notes = new Map<string, string>();
     const written: string[] = [];
+    const known = [...existing.map(rowText), ...candidates.map(candidateText)];
+    let repeated = 0;
     let done = 0;
     let dropped = 0;
     try {
       for (const part of parts) {
         const typed = otherChapters.split(/[,\n]/).map((c) => c.trim()).filter(Boolean);
         const chosen = anyChapter ? [] : [...chapters, ...typed];
-        const pool = chosen.length ? chosen : chaptersFor(exam.exam_format, part.subject);
+        const pool = chosen.length ? chosen : chaptersFor(format?.id, part.subject);
         if (useWeb && !notes.has(part.subject)) {
           setProgress(`Looking online: recent ${part.subject} questions…`);
           try {
-            notes.set(part.subject, (await askAi<{ notes: string }>('generate-questions', { action: 'research', format: exam.exam_format, subject: part.subject, chapters: chosen }, () => stop.current)).notes);
+            notes.set(part.subject, (await askAi<{ notes: string }>('generate-questions', { action: 'research', format: format?.id, subject: part.subject, chapters: chosen }, () => stop.current)).notes);
           } catch (e) {
             notes.set(part.subject, '');
             toast.warning(`${e instanceof Error ? e.message : 'Web search failed'}. Continuing without it.`);
           }
         }
         const examples = sourceRows.filter((q) => (q.question_type || 'MCQ') === part.type && sameSection(q.section_name, part.subject));
-        // Two extra tries make up for questions that were dropped as incomplete.
+        // Extra tries make up for questions that were incomplete or already there.
         let left = part.count;
-        for (let tries = Math.ceil(part.count / BATCH) + 2; left > 0 && tries > 0 && !stop.current; tries--) {
+        for (let tries = Math.ceil(part.count / BATCH) + 3; left > 0 && tries > 0 && !stop.current; tries--) {
           setProgress(`Writing ${part.subject}, ${TYPE_NAMES[part.type]}: ${done} of ${total} ready`);
           const res = await askAi<{ model: string; questions: GeneratedQuestion[]; dropped: number }>('generate-questions', {
-            action: 'write', format: exam.exam_format, subject: part.subject, type: part.type, count: Math.min(BATCH, left),
+            action: 'write', format: format?.id, subject: part.subject, type: part.type, count: Math.min(BATCH, left),
             chapters: sample(pool, BATCH), difficulty, diagrams, instructions: instructions || undefined,
             examples: sample(examples, 3).map((q) => [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].filter(Boolean).join(' | ')),
-            avoid: [...written, ...sample(existing.filter((q) => sameSection(q.section_name, part.subject)).map((q) => q.question_text as string), 20)].slice(0, 30),
+            avoid: [...written.slice(-15), ...sample(existing.filter((q) => sameSection(q.section_name, part.subject)).map((q) => q.question_text as string), 20)].slice(0, 30),
             research: notes.get(part.subject) || undefined,
           }, () => stop.current);
           dropped += res.dropped;
-          const batch = res.questions.slice(0, left).map((q) => toCandidate(q, { section: part.subject, marks: part.marks, writer: res.model }));
+          const batch: Candidate[] = [];
+          for (const q of res.questions.slice(0, left)) {
+            const c = toCandidate(q, { section: part.subject, marks: part.marks, writer: res.model });
+            const text = candidateText(c);
+            written.push(c.questionText); // a repeated one too, so the AI does not write it again
+            if (repeatsOf([text], known)[0]) { repeated++; continue; }
+            known.push(text);
+            batch.push(c);
+          }
           if (!batch.length) continue;
-          written.push(...batch.map((c) => c.questionText));
           setCandidates((list) => [...list, ...batch]);
           left -= batch.length;
           done += batch.length;
@@ -148,7 +177,8 @@ export default function QuestionGenerator() {
           await checkBatch(batch);
         }
       }
-      if (!stop.current) toast.success(`${done} question(s) ready${dropped ? `; ${dropped} incomplete one(s) thrown away` : ''}. Read each one before saving.`);
+      const away = [dropped && `${dropped} incomplete`, repeated && `${repeated} repeated`].filter(Boolean).join(' and ');
+      if (!stop.current) toast.success(`${done} of ${total} ready${away ? `. ${away} thrown away` : ''}. Read each one before saving.`);
     } catch (e) {
       toast.error(`${e instanceof Error ? e.message : 'Generation failed'}. ${done} question(s) are ready below.`);
     } finally {
@@ -163,8 +193,9 @@ export default function QuestionGenerator() {
     const { data: pictures, error } = await supabase.from('question_images').select('question_id, image_url, option_key').in('question_id', rows.map((q) => q.id));
     if (error) return toast.error(error.message);
     const picture = (id: string, key: string) => pictures?.find((p) => p.question_id === id && p.option_key === key)?.image_url ?? null;
-    const have = new Set([...existing.map((q) => q.question_text), ...candidates.map((c) => c.questionText)]);
-    const fresh = rows.filter((q) => !have.has(q.question_text));
+    const twice = new Set(repeatGroups(rows.map(rowText)).flatMap((g) => g.others.filter((o) => o.kind === 'same').map((o) => o.at)));
+    const have = repeatsOf(rows.map(rowText), [...existing.map(rowText), ...candidates.map(candidateText)]);
+    const fresh = rows.filter((_, i) => have[i]?.kind !== 'same' && !twice.has(i));
     setCandidates((list) => [...list, ...fresh.map((q): Candidate => ({
       id: newId(), questionNumber: 0, questionText: q.question_text, sectionName: subject,
       optionA: q.option_a ?? '', optionB: q.option_b ?? '', optionC: q.option_c ?? '', optionD: q.option_d ?? '',
@@ -175,7 +206,7 @@ export default function QuestionGenerator() {
       imageUrl: q.image_url, solution: q.explanation, figure: null, figureFailed: false, writer: '', selected: false,
       check: { status: 'unchecked' }, from: source.exam_name,
     }))]);
-    toast.success(`${fresh.length} question(s) listed below. Tick the ones to use.${rows.length > fresh.length ? ` ${rows.length - fresh.length} are already in this exam.` : ''}`);
+    toast.success(`${fresh.length} question(s) listed below. Tick the ones to use.${rows.length > fresh.length ? ` ${rows.length - fresh.length} were already there.` : ''}`);
   };
 
   const recheck = async (c: Candidate) => {
@@ -191,6 +222,18 @@ export default function QuestionGenerator() {
     try {
       const ready: QuestionToSave[] = [];
       for (const c of chosen) ready.push(await readyToSave(c, (imageUrl) => patch(c.id, { imageUrl })));
+      // Two copies can still come together here, for example when a question was edited.
+      const texts = ready.map((q) => candidateText(q as Candidate));
+      const again = repeatsOf(texts, existing.map(rowText)).findIndex((r) => r?.kind === 'same');
+      const twice = repeatGroups(texts).flatMap((g) => g.others).find((o) => o.kind === 'same');
+      if (twice) throw new Error(`This question is ticked twice: "${ready[twice.at].questionText.slice(0, 80)}". Untick one of them.`);
+      if (again >= 0) throw new Error(`This question is already in the exam: "${ready[again].questionText.slice(0, 80)}". Untick it.`);
+      if (newFormat) {
+        if ((await examSessions(examId, 'id, registration_id')).length) throw new Error(`Students have already started this exam, so its pattern cannot change to ${format!.name}. Choose the exam's own pattern again.`);
+        await setPattern(examId, format!);
+        setExams((l) => l.map((e) => (e.id === examId ? { ...e, exam_format: format!.id } : e)));
+        if (exam?.app_test_id) void tellAppExamChanged(examId);
+      }
       const n = await saveQuestions(examId, null, ready);
       const ids = new Set(chosen.map((c) => c.id));
       setCandidates((list) => list.filter((c) => !ids.has(c.id)));
@@ -203,9 +246,6 @@ export default function QuestionGenerator() {
     }
   };
 
-  const missingHere = missing.filter((m) => m.subject === subject);
-  const sum = (list: Part[]) => list.reduce((n, p) => n + p.count, 0);
-
   return (
     <AdminLayout title="Questions">
       <div className="space-y-6">
@@ -213,18 +253,26 @@ export default function QuestionGenerator() {
           <CardContent className="grid gap-4 pt-6 md:grid-cols-2">
             <div>
               <Label htmlFor="exam">Exam</Label>
-              <Select value={examId} onValueChange={(v) => { setParams({ exam: v }); setCandidates([]); }} disabled={busy || saving}>
+              <Select value={examId} onValueChange={(v) => { setParams({ exam: v }); setCandidates([]); setFormatId(''); }} disabled={busy || saving}>
                 <SelectTrigger id="exam" className="mt-1"><SelectValue placeholder="Choose the exam to fill" /></SelectTrigger>
                 <SelectContent>{exams.map((e) => <SelectItem key={e.id} value={e.id}>{e.exam_name}</SelectItem>)}</SelectContent>
               </Select>
               {exam && (
                 <p className="mt-2 text-sm text-muted-foreground">
-                  {existing.length} questions now. {format ? format.name : <>No exam format yet. <Link className="underline" to={`/admin/exams/${examId}/edit`}>Choose JEE or EAPCET</Link> to set the level and marks.</>}
+                  {existing.length} question{existing.length === 1 ? '' : 's'} in this exam now.
                 </p>
               )}
             </div>
             <div>
-              <Label htmlFor="subject">Subject</Label>
+              <Label htmlFor="format">Exam format</Label>
+              <Select value={format?.id ?? ''} onValueChange={setFormatId} disabled={!exam || busy || saving}>
+                <SelectTrigger id="format" className="mt-1"><SelectValue placeholder="Choose JEE Main, JEE Advanced or EAPCET" /></SelectTrigger>
+                <SelectContent>{EXAM_FORMATS.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}</SelectContent>
+              </Select>
+              {format && <p className="mt-2 text-sm text-muted-foreground">{newFormat && existing.length > 0 ? `When you save, the exam and its ${existing.length} questions get the marks of this format.` : `The real paper has ${formatQuestions(format)} questions in ${format.minutes} minutes.`}</p>}
+            </div>
+            <div className="md:col-span-2">
+              <Label htmlFor="subject">Subject for your own choice below</Label>
               <Select value={subject} onValueChange={setSubject} disabled={!exam || busy}>
                 <SelectTrigger id="subject" className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>{subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
@@ -232,6 +280,31 @@ export default function QuestionGenerator() {
             </div>
           </CardContent>
         </Card>
+
+        {exam && format && pattern && (
+          <Card key={`${examId}${format.id}`}>
+            <CardHeader>
+              <CardTitle>{missing.length ? `${sum(missing)} question${sum(missing) === 1 ? ' is' : 's are'} missing` : 'All sections are full'}</CardTitle>
+              <CardDescription>What {format.name} needs, with the questions waiting for you on this page counted in.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <PatternRows format={format} rows={pattern.rows} busy={busy || saving} onWrite={(rows) => generate(partsOf(rows), true)} />
+              {pattern.noSection > 0 && (
+                <p className="rounded border border-warning bg-warning/10 p-3 text-sm">{pattern.noSection} question{pattern.noSection === 1 ? ' is' : 's are'} in none of these sections, so too many look missing. Go to the <Link className="font-medium underline underline-offset-4" to={`/admin/questions?exam=${examId}`}>Question bank</Link> and press Fill sections first.</p>
+              )}
+              {pattern.otherType > 0 && (
+                <p className="text-sm text-muted-foreground">{pattern.otherType} question{pattern.otherType === 1 ? ' has' : 's have'} a type that {format.name} does not use, so {pattern.otherType === 1 ? 'it is' : 'they are'} not counted.</p>
+              )}
+              {missing.length > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button disabled={busy || saving} onClick={() => generate(missing, true)}><Sparkles className="mr-2 h-4 w-4" />{sum(missing) === 1 ? 'Write the missing question' : `Write all ${sum(missing)} missing questions`}</Button>
+                  {busy && <Button variant="destructive" onClick={() => { stop.current = true; setProgress('Stopping after this step'); }}><Square className="mr-2 h-4 w-4" />Stop</Button>}
+                </div>
+              )}
+              <p className="text-sm text-muted-foreground">{busy ? <><Loader2 className="mr-2 inline h-4 w-4 animate-spin" />{progress}. Keep this page open.</> : missing.length > 0 ? 'Repeated questions are left out by themselves. The free AI writes a few each minute, so a full paper takes a while. Press Stop at any time: what is written stays below.' : ''}</p>
+            </CardContent>
+          </Card>
+        )}
 
         {exam && (
           <Tabs defaultValue="write" className="space-y-4">
@@ -321,12 +394,6 @@ export default function QuestionGenerator() {
                     <Button disabled={busy || !subject} onClick={() => generate([{ subject, type, marks: marksFor(subject, type), count }], false)}>
                       <Sparkles className="mr-2 h-4 w-4" />Write {count} question{count > 1 ? 's' : ''}
                     </Button>
-                    {missingHere.length > 0 && (
-                      <Button variant="outline" disabled={busy} onClick={() => generate(missingHere, false)}>Fill {subject} ({sum(missingHere)} missing)</Button>
-                    )}
-                    {missing.length > missingHere.length && (
-                      <Button variant="outline" disabled={busy} onClick={() => generate(missing, true)}>Fill the whole paper ({sum(missing)} missing)</Button>
-                    )}
                     {busy && <Button variant="destructive" onClick={() => { stop.current = true; setProgress('Stopping after this step…'); }}><Square className="mr-2 h-4 w-4" />Stop</Button>}
                   </div>
                   <p className="text-sm text-muted-foreground" role="status" aria-live="polite">

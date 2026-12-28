@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { supabase } from '@/integrations/supabase/client';
@@ -44,6 +45,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Label } from '@/components/ui/label';
 import { QuestionUpload } from '@/components/admin/QuestionUpload';
+import { RepeatFinder } from '@/components/admin/RepeatFinder';
+import { SectionPlanner } from '@/components/admin/SectionPlanner';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
   DropdownMenu,
@@ -742,9 +745,7 @@ const QuestionManagement = () => {
   if (isLoading) {
     return (
       <AdminLayout title="Questions">
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
+        <Loading />
       </AdminLayout>
     );
   }
@@ -862,6 +863,10 @@ const QuestionManagement = () => {
                         Auto-Fix Numbers
                       </Button>
                     )}
+                    {selectedExamId && <RepeatFinder examId={selectedExamId} questions={questions} onChanged={async () => { await reorderQuestions(selectedExamId); await fetchExamAndQuestions(selectedExamId); }} />}
+                    {questions.length > 0 && selectedExamId && (
+                      <SectionPlanner examId={selectedExamId} questions={questions} subjects={subjects} onChanged={() => fetchExamAndQuestions(selectedExamId)} />
+                    )}
                     {hasOrderChanged && (
                       <Button onClick={handleSaveNewOrder} disabled={isReordering} className="flex-1 xl:flex-none bg-success hover:bg-success/90">
                         {isReordering ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}
@@ -892,7 +897,7 @@ const QuestionManagement = () => {
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <Table>
+                      <Table fold="list">
                       <TableHeader>
                         <TableRow>
                           <TableHead className="w-10"></TableHead>
@@ -1556,7 +1561,7 @@ const QuestionRow = ({
       )}
       onMouseEnter={() => onMouseEnterRow(question.id, index)}
     >
-      <TableCell className="w-10">
+      <TableCell className="fold-corner w-10">
         <div 
           className="cursor-grab active:cursor-grabbing p-2 text-muted-foreground hover:text-primary transition-colors flex items-center justify-center"
           onPointerDown={handlePointerDown}

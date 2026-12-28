@@ -1,6 +1,7 @@
+import { shareLink } from '@/lib/androidApp';
 import { ReactNode, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { AlertCircle, Edit } from 'lucide-react';
+import { AlertCircle, Edit, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AdminLayout } from '@/components/admin/AdminLayout';
@@ -11,6 +12,7 @@ import { FormatCheckCard } from '@/components/admin/FormatCheckCard';
 import { ExamStatus } from '@/components/admin/ExamStatus';
 import { Figures } from '@/components/admin/Figures';
 import { Loading } from '@/components/Loading';
+import { PORTAL_SITE } from '@/lib/desktopApp';
 import { clock, dateTime, duration, longDate } from '@/lib/dates';
 
 interface Exam {
@@ -151,7 +153,12 @@ const ExamDetail = () => {
           <nav className="flex flex-wrap gap-2" aria-label="This exam">
             {links.map(([label, to]) => <Button key={label} asChild variant="outline" size="sm"><Link to={to}>{label}</Link></Button>)}
           </nav>
-          <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
+          <div className="flex flex-wrap gap-2">
+            {exam.status === 'published' && (!exam.app_test_id || exam.public_registration) && (
+              <Button variant="outline" size="sm" onClick={() => shareLink(exam.exam_name, `Register for ${exam.exam_name} on ${longDate(exam.exam_date)}`, `${PORTAL_SITE}/exam/${exam.id}/register`)}><Share2 className="mr-1.5 h-4 w-4" />Share registration link</Button>
+            )}
+            <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
+          </div>
         </div>
 
         <AppConnectionCard exam={exam} onOpened={(changes) => setExam((prev) => (prev ? { ...prev, ...changes } : prev))} />

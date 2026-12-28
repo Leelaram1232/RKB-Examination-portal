@@ -1,3 +1,4 @@
+import { saveFile } from '@/lib/androidApp';
 import jsPDF from 'jspdf';
 import { CENTRE } from './centre';
 import { longDate } from './dates';
@@ -93,5 +94,5 @@ export async function generateCertificates(
     doc.text(signatory, W - 62.5, H - 28, { align: 'center' });
   });
 
-  doc.save(`${exam.exam_code || 'exam'}-${opts.kind}-certificates.pdf`);
+  await saveFile(doc.output('blob'), `${exam.exam_code || 'exam'}-${opts.kind}-certificates.pdf`);
 }

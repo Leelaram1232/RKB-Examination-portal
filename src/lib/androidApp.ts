@@ -1,0 +1,99 @@
+import { toast } from 'sonner';
+
+/**
+ * The admin's Android app (folder android/) shows these pages from the vercel.app address. Saving, sharing and printing
+ * do not work by themselves inside an app, so they go through PortalAppPlugin.java there.
+ */
+interface Native { nativePromise?: (plugin: string, method: string, options?: object) => Promise<Record<string, string | undefined>>; getPlatform?: () => string }
+declare global {
+  interface Window { Capacitor?: Native; rkbBack?: () => string; rkbOpen?: (page: string) => void }
+}
+
+export const APP_PACKAGE = 'online.rkbexamination.admin';
+export const inAndroidApp = () => !!window.Capacitor?.nativePromise && window.Capacitor.getPlatform?.() === 'android';
+const callApp = (method: string, options: object = {}) => window.Capacitor!.nativePromise!('PortalApp', method, options);
+
+const base64Of = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
+const say = (e: unknown) => void toast.error((e as Error)?.message || 'That did not work. Please try again.');
+
+/** Downloads a file. In the app it goes to Downloads/RKB Exams and can be opened or shared from the message. */
+export async function saveFile(blob: Blob, name: string) {
+  if (!inAndroidApp()) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return;
+  }
+  try {
+    const file = { name, type: blob.type.split(';')[0] || 'application/octet-stream', data: await base64Of(blob) };
+    const saved = await callApp('save', file);
+    if (!saved?.uri) return; // an older phone: the share screen is open
+    toast.success('Saved', {
+      description: `${saved.folder}/${name}`,
+      duration: 12000,
+      action: { label: 'Share', onClick: () => void callApp('share', file).catch(say) },
+      cancel: { label: 'Open', onClick: () => void callApp('open', { uri: saved.uri, type: file.type }).catch(say) },
+    });
+  } catch (e) { say(e); }
+}
+
+/** Sends a link with WhatsApp or another app. Where that is not possible, the link is copied. */
+export async function shareLink(title: string, text: string, url: string) {
+  try {
+    if (inAndroidApp()) return void await callApp('share', { title, text: `${text}\n${url}` });
+    if (navigator.share && window.matchMedia('(pointer: coarse)').matches) return await navigator.share({ title, text, url });
+    await navigator.clipboard.writeText(url);
+    toast.success('Link copied');
+  } catch (e) {
+    if ((e as Error)?.name !== 'AbortError') say(e); // closed without sending
+  }
+}
+
+export function printPage(name: string) {
+  if (inAndroidApp()) callApp('print', { name }).catch(say);
+  else window.print();
+}
+
+/** The file another app shared with this one, once. */
+export async function takeSharedFile(): Promise<File | null> {
+  if (!inAndroidApp()) return null;
+  const f = await callApp('takeShared');
+  if (!f?.data) return null;
+  return new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name || 'Shared file', { type: f.type || '' });
+}
+
+/** In a browser on an Android phone: opens this page in the app, or stays here when the app is not installed. */
+export const appLink = (page: string) =>
+  `intent://open${page}#Intent;scheme=rkbexams;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(window.location.origin + page)};end`;
+export const inAndroidBrowser = () => /Android/.test(navigator.userAgent) && !inAndroidApp();
+
+/** Called once, before the page is drawn. The app asks these when Back is pressed or a link is opened. */
+export function setUpAndroidApp() {
+  if (!inAndroidApp()) return;
+  window.rkbOpen = (page) => {
+    window.history.pushState({ idx: (window.history.state?.idx ?? 0) + 1, key: Math.random().toString(36).slice(2, 10) }, '', page);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+  };
+  window.rkbBack = () => {
+    // A window, menu or list that is open is closed first.
+    const open = document.querySelector('[role=dialog][data-state=open],[role=alertdialog][data-state=open],[role=menu][data-state=open],[role=listbox][data-state=open]');
+    if (open) {
+      (open.contains(document.activeElement) ? document.activeElement! : open).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      return 'stay';
+    }
+    if (/^\/admin\/(dashboard|login)\/?$/.test(window.location.pathname)) return 'leave';
+    if (window.history.state?.idx > 0) window.history.back();
+    else window.location.replace('/admin/dashboard');
+    return 'stay';
+  };
+}

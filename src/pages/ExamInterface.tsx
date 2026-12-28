@@ -28,6 +28,8 @@ import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useExamPulse } from '@/hooks/useExamPulse';
 import { blockExam, type ExamState, type Frames } from '@/lib/proctoring';
+import { PageLoader } from '@/components/PageLoader';
+import { useNudge } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
 interface Question {
@@ -218,6 +220,7 @@ export default function ExamInterface() {
     });
     return optionPermutation(currentQuestion.id, session.session_id, present);
   }, [currentQuestion, session]);
+  const questionBox = useNudge<HTMLDivElement>(currentQuestion?.id);
   // With shuffling, number by position (matches the navigation grid) instead of the original number
   const currentDisplayNumber = session?.exam?.shuffle_questions && currentQuestion ? currentQuestionIndex + 1 : undefined;
 
@@ -795,11 +798,7 @@ export default function ExamInterface() {
   }, [questions, answers]);
 
   if (isLoading || !session || !endTime) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
-      </div>
-    );
+    return <PageLoader />;
   }
 
   const summary = getSummary();
@@ -904,7 +903,7 @@ export default function ExamInterface() {
               </Tabs>
             )}
 
-            <div className="flex-1 bg-card px-4 py-6 lg:px-6">
+            <div ref={questionBox} className="flex-1 bg-card px-4 py-6 lg:px-6">
               {currentQuestion && (
                 <QuestionPanel
                   question={currentQuestion}

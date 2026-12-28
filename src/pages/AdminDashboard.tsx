@@ -4,6 +4,7 @@ import { ChevronRight, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { CountUp } from '@/components/motion/CountUp';
 import { Loading } from '@/components/Loading';
 import { supabase } from '@/integrations/supabase/client';
 import { clock, examEnd, examStart, shortDate } from '@/lib/dates';
@@ -116,9 +117,9 @@ const AdminDashboard = () => {
         <section aria-label="Totals">
           <dl className="grid grid-cols-2 gap-px overflow-hidden rounded border bg-border lg:grid-cols-4">
             {totals.map(([label, value, to]) => (
-              <Link key={label} to={to} className="bg-card px-4 py-4 hover:bg-muted">
+              <Link key={label} to={to} className="bg-card px-4 py-4 transition-colors hover:bg-muted">
                 <dt className="text-sm text-muted-foreground">{label}</dt>
-                <dd className="mt-1 text-2xl font-semibold tabular-nums">{value.toLocaleString('en-IN')}</dd>
+                <dd className="mt-1 text-2xl font-semibold tabular-nums"><CountUp value={value} /></dd>
               </Link>
             ))}
           </dl>

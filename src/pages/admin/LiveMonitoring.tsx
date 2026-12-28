@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { allowExam, isOnline, loadLive, pauseExam, signPictures, timeLeft, type LiveStudent } from '@/lib/liveExam';
+import { useGlide } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
 interface Exam { exam_name: string; max_violations: number | null; proctoring_enabled: boolean | null; screen_recording_enabled: boolean | null }
@@ -33,6 +34,10 @@ const LiveMonitoring = () => {
   const [watch, setWatch] = useState<LiveStudent | null>(null);
   const [record, setRecord] = useState<LiveStudent | null>(null);
   const [busy, setBusy] = useState('');
+
+  // Paused students first, the others stay in their order.
+  const writing = (students ?? []).filter((s) => !s.is_completed).sort((a, b) => Number(b.is_blocked) - Number(a.is_blocked));
+  const cards = useGlide<HTMLUListElement>(writing.map((s) => s.id).join());
 
   const load = useCallback(async () => {
     try {
@@ -85,7 +90,6 @@ const LiveMonitoring = () => {
 
   const now = Date.now();
   const max = exam?.max_violations ?? 3;
-  const writing = (students ?? []).filter((s) => !s.is_completed);
   const paused = writing.filter((s) => s.is_blocked);
   const recent = writing.flatMap((s) => s.events
     .filter((e) => (e.counted !== false || e.picture) && !e.cancelled && e.timestamp && now - Date.parse(e.timestamp) < RECENT_MS)
@@ -110,7 +114,7 @@ const LiveMonitoring = () => {
             <ul className="divide-y">
               {paused.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 bg-warning/10 px-4 py-3 text-sm">
-                  <span><strong>{s.name}</strong> is paused {s.block_reason === 'teacher' ? 'by you' : `after ${s.violation_count} warnings`}. The time stands still.</span>
+                  <span><strong>{s.name}</strong> is paused {s.block_reason === 'teacher' ? 'by you' : `after ${s.violation_count} warning${s.violation_count === 1 ? '' : 's'}`}. The time stands still.</span>
                   <span className="flex gap-2">
                     <Button size="sm" variant="outline" onClick={() => setRecord(s)}>See the warnings</Button>
                     <Button size="sm" disabled={busy === s.id} onClick={() => act(s, allowExam, `${s.name} can continue`)}>Allow to continue</Button>
@@ -134,14 +138,14 @@ const LiveMonitoring = () => {
           </div>
         )}
 
-        <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <ul ref={cards} className="relative grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {writing.map((s) => {
             const online = isOnline(s);
             const picture = urls[`${s.id}/live.jpg`];
             const screen = urls[`${s.id}/screen.jpg`];
             const left = timeLeft(s, now);
             return (
-              <li key={s.id} className={cn('overflow-hidden rounded border bg-card', s.is_blocked && 'border-warning')}>
+              <li key={s.id} className={cn('overflow-hidden rounded border bg-card transition-[border-color,box-shadow] duration-300', s.is_blocked && 'border-warning ring-1 ring-warning')}>
                 <div className="relative aspect-[4/3] bg-muted">
                   {picture && s.snapshot_at
                     ? <img src={picture} alt={`Camera of ${s.name}`} className={cn('h-full w-full object-cover', !online && 'opacity-50')} />
@@ -156,7 +160,7 @@ const LiveMonitoring = () => {
                     <p className="text-sm text-muted-foreground">{s.number}{left !== null && `, ${minutes(left)}`}</p>
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    <button type="button" className="underline" onClick={() => setRecord(s)}>Warnings: <strong className={cn(s.violation_count > 0 && 'text-destructive')}>{s.violation_count} of {max}</strong></button>
+                    <button type="button" className="underline" onClick={() => setRecord(s)}>Warnings: <strong key={s.violation_count} className={cn('inline-block', s.violation_count > 0 && 'pop text-destructive')}>{s.violation_count} of {max}</strong></button>
                     {s.message && <span className="text-muted-foreground" title={s.message.body}>Message {s.message.read_at ? 'read' : s.message.delivered_at ? 'delivered' : 'sent'}</span>}
                   </div>
                   <div className="grid grid-cols-2 gap-2">

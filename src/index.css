@@ -99,6 +99,82 @@
   }
 }
 
+/* Movement. Short, only opacity and transform, so it stays smooth on slow computers. Nothing keeps a transform when it ends. */
+@layer components {
+  @keyframes arrive { from { opacity: 0; transform: translateY(10px); } }
+  @keyframes title-in { from { opacity: 0; transform: translateX(-6px); } }
+  @keyframes appear { from { opacity: 0; } }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  @keyframes pop { 40% { transform: scale(1.35); } }
+  @keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  @keyframes grow-down { from { transform: scaleY(0); } }
+
+  .arrive-self, .arrive > * > *, .arrive-list > * { animation: arrive 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+  .arrive > * > :nth-child(2), .arrive-list > :nth-child(2) { animation-delay: 45ms; }
+  .arrive > * > :nth-child(3), .arrive-list > :nth-child(3) { animation-delay: 90ms; }
+  .arrive > * > :nth-child(4), .arrive-list > :nth-child(4) { animation-delay: 135ms; }
+  .arrive > * > :nth-child(n + 5), .arrive-list > :nth-child(n + 5) { animation-delay: 170ms; }
+  .title-in { animation: title-in 0.24s ease-out; }
+  .pop { animation: pop 0.45s ease-out; }
+  .late { animation: appear 0.25s ease-out 0.15s backwards !important; }
+  .shimmer {
+    background: linear-gradient(100deg, hsl(var(--secondary)) 40%, hsl(var(--background)) 50%, hsl(var(--secondary)) 60%) 100% 0 / 200% 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+  .drawn-tick > * { stroke-dasharray: 1; animation: draw 0.55s ease-out backwards; }
+  .drawn-tick > path { animation-duration: 0.35s; animation-delay: 0.45s; }
+
+  /* The line through the numbered steps. Where the browser can, it grows while the page is scrolled. */
+  .step-line::before { content: ''; position: absolute; left: 13px; top: 10px; bottom: 24px; width: 2px; background: hsl(var(--gold)); transform-origin: top; }
+  @supports (animation-timeline: view()) {
+    .step-line::before { animation: grow-down linear both; animation-timeline: view(); animation-range: entry 20% cover 45%; }
+    .reveal { animation: arrive linear both; animation-timeline: view(); animation-range: entry 0% entry 70%; }
+  }
+}
+
+/* A table in a narrow place: every row is a card, every value has the name of its column. See useFoldingTable. */
+@media screen {
+  .fold-table[data-folded] { overflow: visible; }
+  .fold-table[data-folded] table, .fold-table[data-folded] thead { display: block; }
+  .fold-table[data-folded] tbody { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0.75rem; padding: 0.75rem; }
+  .fold-table[data-folded][data-list] tbody { grid-template-columns: minmax(0, 1fr); }
+  .fold-table[data-folded] thead tr { display: flex; border-bottom-width: 1px; }
+  .fold-table[data-folded] thead th { display: none; }
+  /* "Tick all" stays */
+  .fold-table[data-folded] thead th:has([role='checkbox']) { display: flex; width: auto; height: 2.75rem; align-items: center; gap: 0.75rem; white-space: nowrap; }
+  .fold-table[data-folded] thead th:has([role='checkbox'])::after { content: 'Tick all'; }
+  .fold-table[data-folded] thead:not(:has([role='checkbox'])) { display: none; }
+  .fold-table[data-folded] tbody tr { display: flex; flex-direction: column; position: relative; min-width: 0; border-width: 1px !important; border-radius: var(--radius); background: hsl(var(--card)); padding: 0.375rem 0; }
+  .fold-table[data-folded] tbody td { display: grid; grid-template-columns: minmax(0, 1fr); width: auto; max-width: none; column-gap: 0.75rem; padding: 0.3125rem 0.875rem; text-align: left; white-space: normal; overflow-wrap: anywhere; justify-items: start; }
+  .fold-table[data-folded] tbody td.hidden, .fold-table[data-folded] tbody td:empty { display: none; }
+  .fold-table[data-folded] tbody td[data-label] { grid-template-columns: 7.5rem minmax(0, 1fr); align-items: baseline; }
+  .fold-table[data-folded] tbody td[data-label]::before { content: attr(data-label); grid-row: 1 / span 9; color: hsl(var(--muted-foreground)); font-size: 0.8125rem; }
+  .fold-table[data-folded] tbody td[data-label] > * { grid-column: 2; }
+  .fold-table[data-folded] tbody td:not([data-label]):has(> button, > a) { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .fold-table[data-folded] tbody td:not([data-label]):has(> button, > a) > * { margin: 0; }
+  /* The tick box sits in the corner, beside the title */
+  .fold-table[data-folded] tbody td:has(> [role='checkbox'], > div:only-child > [role='checkbox']) { position: absolute; right: 0; top: 0; z-index: 1; padding: 0.75rem; }
+  .fold-table[data-folded] tbody td:has(> div > [role='checkbox']) { padding: 0 0.75rem; }
+  .fold-table[data-folded] tbody td[data-title] { order: -1; padding-right: 2.75rem; }
+  .fold-table[data-folded] tbody td * { white-space: normal; }
+  .fold-table[data-folded] tbody td.fold-corner { position: absolute; right: 2.25rem; top: 0; padding: 0.125rem; }
+  .fold-table[data-folded][data-list] tbody td[data-title] { padding-right: 5rem; }
+  .fold-table[data-folded] tbody td > .flex { flex-wrap: wrap; justify-content: flex-start; }
+}
+
+/* On a phone, messages stay above the admin's bottom menu. */
+@media (max-width: 767px) {
+  [data-sonner-toaster][data-y-position='bottom'] { bottom: calc(4.5rem + env(safe-area-inset-bottom)) !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+
+@media print {
+  .arrive-self, .arrive > * > *, .reveal, .step-line::before { animation: none !important; }
+}
+
 @layer utilities {
   /* Animation utilities */
   .animate-fade-in {

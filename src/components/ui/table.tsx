@@ -1,13 +1,18 @@
 import * as React from "react";
 
+import { useFoldingTable } from "@/hooks/useFoldingTable";
 import { cn } from "@/lib/utils";
 
-const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(
-  ({ className, ...props }, ref) => (
-    <div className="relative w-full overflow-auto">
-      <table ref={ref} className={cn("w-full caption-bottom text-sm", className)} {...props} />
-    </div>
-  ),
+/** Where its place is too narrow, each row becomes a card. `fold="list"`: cards only under each other. */
+const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement> & { fold?: "list" }>(
+  ({ className, fold, ...props }, ref) => {
+    const box = useFoldingTable();
+    return (
+      <div ref={box} data-list={fold} className="fold-table relative w-full overflow-auto">
+        <table ref={ref} className={cn("w-full caption-bottom text-sm", className)} {...props} />
+      </div>
+    );
+  },
 );
 Table.displayName = "Table";
 

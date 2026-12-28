@@ -29,7 +29,7 @@ import { AdminLayout } from '@/components/admin/AdminLayout';
 import { toast } from 'sonner';
 import { Json } from '@/integrations/supabase/types';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
-import { downloadCsv } from '@/lib/csv';
+import { downloadCsv } from '@/lib/downloadCsv';
 import { examSessions } from '@/lib/rows';
 import { Loading } from '@/components/Loading';
 import { Figures } from '@/components/admin/Figures';

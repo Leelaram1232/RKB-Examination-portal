@@ -35,7 +35,7 @@ export default function Results() {
 
         <section aria-label="Published results" className="mt-8 rounded-md border bg-card">
           {!exams ? <Loading className="min-h-[12rem]" /> : exams.length ? (
-            <ul className="divide-y">
+            <ul className="arrive-list divide-y">
               {exams.map((exam) => (
                 <li key={exam.id} className="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
                   <div>

@@ -1,19 +1,16 @@
-import { ReactNode, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Link, Outlet, useLocation } from 'react-router-dom';
 import { BarChart3, BookOpen, ExternalLink, FileText, LayoutDashboard, LogOut, Menu, ScrollText, Users } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { OpenInApp } from '@/components/admin/OpenInApp';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { Loading } from '@/components/Loading';
 import { Logo } from '@/components/Logo';
+import { GoldBar } from '@/components/motion/GoldBar';
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
+import { loadAdminPagesQuietly } from '@/lib/adminPages';
 import { cn } from '@/lib/utils';
-
-interface AdminLayoutProps {
-  children: ReactNode;
-  title: string;
-  description?: string;
-  /** Override main area layout (e.g. overflow-hidden + flex column for full-height tools pages) */
-  mainClassName?: string;
-}
 
 const navItems = [
   { title: 'Dashboard', url: '/admin/dashboard', icon: LayoutDashboard },
@@ -32,96 +29,132 @@ const questionTabs = [
   { title: 'Paste text', url: '/admin/questions/smart-paste' },
 ];
 
-export const AdminLayout = ({ children, title, description, mainClassName }: AdminLayoutProps) => {
+const mainClass = 'min-h-0 flex-1 overflow-auto p-4 lg:p-6 print:overflow-visible print:p-0';
+
+interface Head { title: string; description?: string }
+const HeadContext = createContext<(head: Head) => void>(() => {});
+
+/** 'side': narrow with icons on a tablet, wide on a computer. 'menu': the drawer on a phone. 'bottom': the bar on a phone. */
+function AdminNav({ kind, onGo }: { kind: 'side' | 'menu' | 'bottom'; onGo?: () => void }) {
+  const { pathname } = useLocation();
+  const bottom = kind === 'bottom', side = kind === 'side';
+  return (
+    <nav aria-label={bottom ? 'Main pages' : 'Admin'} className={cn('relative', bottom ? 'grid grid-cols-5' : 'flex-1 space-y-0.5 overflow-y-auto py-4')}>
+      {(bottom ? navItems.slice(0, 5) : navItems).map(({ title, url, icon: Icon, also }) => {
+        const active = pathname.startsWith(url) || (!!also && pathname.startsWith(also));
+        return (
+          <Link
+            key={url}
+            to={url}
+            aria-current={active ? 'page' : undefined}
+            onClick={onGo}
+            className={cn(
+              'group flex items-center transition-colors',
+              bottom ? 'min-h-14 min-w-0 flex-col justify-center gap-1 px-0.5 text-[11px]'
+                : side ? 'flex-col gap-1 px-1 py-2.5 text-[11px] lg:flex-row lg:gap-3 lg:px-4 lg:text-sm' : 'gap-3 px-4 py-3 text-sm',
+              active ? 'font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground',
+              !bottom && (active ? 'bg-muted' : 'hover:bg-muted'),
+            )}
+          >
+            <Icon className={cn('shrink-0 transition-transform duration-200 group-active:scale-90', bottom ? 'h-5 w-5' : side ? 'h-5 w-5 lg:h-4 lg:w-4' : 'h-4 w-4', active && bottom && '-translate-y-0.5')} />
+            <span className="max-w-full truncate">{title}</span>
+          </Link>
+        );
+      })}
+      <GoldBar at={pathname} side={bottom ? 'top' : 'left'} />
+    </nav>
+  );
+}
+
+/** Stays on the screen while the admin goes from page to page. Only the part in the middle changes. */
+export function AdminShell() {
   const { user, signOut } = useAuth();
   const { pathname, search } = useLocation();
-  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [head, setHead] = useState<Head>({ title: '' });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const tabs = useRef<HTMLElement>(null);
   const exam = new URLSearchParams(search).get('exam');
 
-  const menu = (
-    <div className="flex h-full flex-col">
-      <Link to="/admin/dashboard" className="flex h-16 shrink-0 items-center gap-3 border-b px-4">
-        <Logo className="h-9 w-9" />
-        <span className="leading-tight">
-          <span className="block text-sm font-semibold">RKB Exams</span>
-          <span className="block text-xs text-muted-foreground">Admin</span>
-        </span>
-      </Link>
-      <nav className="flex-1 space-y-0.5 overflow-y-auto py-4" aria-label="Admin">
-        {navItems.map(({ title, url, icon: Icon, also }) => {
-          const active = pathname.startsWith(url) || (!!also && pathname.startsWith(also));
-          return (
-            <Link
-              key={url}
-              to={url}
-              aria-current={active ? 'page' : undefined}
-              onClick={() => setIsMobileOpen(false)}
-              className={cn(
-                'flex items-center gap-3 border-l-[3px] px-4 py-2.5 text-sm transition-colors',
-                active ? 'border-gold bg-muted font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground',
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {title}
-            </Link>
-          );
-        })}
-      </nav>
-      <div className="space-y-1 border-t p-3">
-        <p className="truncate px-2 pb-1 text-xs text-muted-foreground" title={user?.email}>{user?.email}</p>
-        <Button asChild variant="ghost" size="sm" className="w-full justify-start gap-3 px-2">
-          <Link to="/"><ExternalLink className="h-4 w-4" />Open website</Link>
-        </Button>
-        <Button variant="ghost" size="sm" onClick={signOut} className="w-full justify-start gap-3 px-2">
-          <LogOut className="h-4 w-4" />Sign out
-        </Button>
+  useEffect(() => { void loadAdminPagesQuietly(); }, []);
+
+  const menu = (kind: 'side' | 'menu') => {
+    const side = kind === 'side';
+    const foot = cn('w-full', side ? 'h-auto flex-col gap-1 px-1 py-2 text-[11px] lg:h-9 lg:flex-row lg:justify-start lg:gap-3 lg:px-2 lg:text-sm' : 'justify-start gap-3 px-2');
+    return (
+      <div className="flex h-full flex-col">
+        <Link to="/admin/dashboard" onClick={() => setMenuOpen(false)} className={cn('flex h-16 shrink-0 items-center gap-3 border-b px-4', side && 'justify-center lg:justify-start')}>
+          <Logo className="h-9 w-9" />
+          <span className={cn('leading-tight', side && 'hidden lg:block')}>
+            <span className="block text-sm font-semibold">RKB Exams</span>
+            <span className="block text-xs text-muted-foreground">Admin</span>
+          </span>
+        </Link>
+        <AdminNav kind={kind} onGo={() => setMenuOpen(false)} />
+        <div className={cn('space-y-1 border-t p-3', side && 'px-1 lg:px-3')}>
+          <p className={cn('truncate px-2 pb-1 text-xs text-muted-foreground', side && 'hidden lg:block')} title={user?.email}>{user?.email}</p>
+          <Button asChild variant="ghost" size="sm" className={foot}><Link to="/"><ExternalLink className="h-4 w-4" />{side ? <><span className="lg:hidden">Website</span><span className="hidden lg:inline">Open website</span></> : 'Open website'}</Link></Button>
+          <Button variant="ghost" size="sm" onClick={signOut} className={foot}><LogOut className="h-4 w-4" />Sign out</Button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background print:block print:h-auto print:overflow-visible">
-      <aside className="no-print hidden w-56 shrink-0 border-r bg-card lg:block">{menu}</aside>
+    <HeadContext.Provider value={setHead}>
+      <div className="flex h-dvh overflow-hidden bg-background print:block print:h-auto print:overflow-visible">
+        <aside className="no-print hidden w-20 shrink-0 border-r bg-card md:block lg:w-56">{menu('side')}</aside>
 
-      <Sheet open={isMobileOpen} onOpenChange={setIsMobileOpen}>
-        <SheetContent side="left" className="w-64 p-0">
-          <SheetTitle className="sr-only">Menu</SheetTitle>
-          {menu}
-        </SheetContent>
-      </Sheet>
+        <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
+          <SheetContent side="left" className="w-64 p-0">
+            <SheetTitle className="sr-only">Menu</SheetTitle>
+            {menu('menu')}
+          </SheetContent>
+        </Sheet>
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print shrink-0 border-b bg-card">
-          <div className="flex min-h-16 items-center gap-2 px-4 py-2 lg:px-6">
-            <Button variant="ghost" size="icon" className="-ml-2 lg:hidden" aria-label="Open menu" onClick={() => setIsMobileOpen(true)}>
-              <Menu className="h-5 w-5" />
-            </Button>
-            <div className="min-w-0">
-              <h1 className="truncate text-lg font-semibold">{title}</h1>
-              {description && <p className="hidden truncate text-sm text-muted-foreground sm:block">{description}</p>}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <OpenInApp />
+          <header className="no-print shrink-0 border-b bg-card">
+            <div className="flex min-h-14 items-center gap-2 px-4 py-2 md:min-h-16 lg:px-6">
+              <Button variant="ghost" size="icon" className="-ml-2 md:hidden" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
+                <Menu className="h-5 w-5" />
+              </Button>
+              <div key={head.title} className="title-in min-w-0">
+                <h1 className="truncate text-lg font-semibold">{head.title}</h1>
+                {head.description && <p className="hidden truncate text-sm text-muted-foreground sm:block">{head.description}</p>}
+              </div>
             </div>
-          </div>
-          {pathname.startsWith('/admin/questions') && (
-            <nav className="flex gap-6 overflow-x-auto px-4 lg:px-6" aria-label="Questions">
-              {questionTabs.map((tab) => (
-                <Link
-                  key={tab.url}
-                  to={exam ? `${tab.url}?exam=${exam}` : tab.url}
-                  aria-current={pathname === tab.url ? 'page' : undefined}
-                  className={cn(
-                    'shrink-0 border-b-2 pb-2.5 text-sm transition-colors',
-                    pathname === tab.url ? 'border-gold font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {tab.title}
-                </Link>
-              ))}
-            </nav>
-          )}
-        </header>
+            {pathname.startsWith('/admin/questions') && (
+              <nav ref={tabs} className="relative flex gap-6 overflow-x-auto px-4 [scrollbar-width:none] lg:px-6" aria-label="Questions">
+                {questionTabs.map((tab) => (
+                  <Link
+                    key={tab.url}
+                    to={exam ? `${tab.url}?exam=${exam}` : tab.url}
+                    aria-current={pathname === tab.url ? 'page' : undefined}
+                    ref={(el) => { if (el && pathname === tab.url && tabs.current) tabs.current.scrollLeft = el.offsetLeft - 48; }}
+                    className={cn('shrink-0 py-2.5 text-sm transition-colors md:pt-0', pathname === tab.url ? 'font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                  >
+                    {tab.title}
+                  </Link>
+                ))}
+                <GoldBar at={pathname} side="bottom" />
+              </nav>
+            )}
+          </header>
 
-        <main className={cn('min-h-0 flex-1 overflow-auto p-4 lg:p-6 print:overflow-visible print:p-0', mainClassName)}>{children}</main>
+          <Suspense fallback={<main className={mainClass}><Loading /></main>}>
+            <main key={pathname} className={cn('arrive', mainClass)}><ErrorBoundary><Outlet /></ErrorBoundary></main>
+          </Suspense>
+
+          <div className="no-print shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden"><AdminNav kind="bottom" /></div>
+        </div>
       </div>
-    </div>
+    </HeadContext.Provider>
   );
-};
+}
+
+/** What an admin page shows inside the frame above. */
+export function AdminLayout({ title, description, children }: Head & { children: ReactNode }) {
+  const setHead = useContext(HeadContext);
+  useLayoutEffect(() => { setHead({ title, description }); }, [setHead, title, description]);
+  return <>{children}</>;
+}

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
+import { OpenInApp } from '@/components/admin/OpenInApp';
 import { Logo } from '@/components/Logo';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -21,6 +22,8 @@ type LoginFormData = z.infer<typeof loginSchema>;
 
 const AdminLogin = () => {
   const navigate = useNavigate();
+  const from = useLocation().state?.from;
+  const wanted = from ? from.pathname + from.search : '/admin/dashboard';
   const { toast } = useToast();
   const { user, isLoading, signIn, isAdmin, userRole, refreshRole } = useAuth();
   const [showPassword, setShowPassword] = useState(false);
@@ -35,12 +38,12 @@ const AdminLogin = () => {
   useEffect(() => {
     if (!isLoading && user) {
       if (isAdmin) {
-        navigate('/admin/dashboard');
+        navigate(wanted, { replace: true });
       } else if (userRole === 'student') {
         setAccessDenied(true);
       }
     }
-  }, [user, isLoading, isAdmin, userRole, navigate]);
+  }, [user, isLoading, isAdmin, userRole, navigate, wanted]);
 
   const handleLogin = async (data: LoginFormData) => {
     setIsSubmitting(true);
@@ -74,7 +77,9 @@ const AdminLogin = () => {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="min-h-screen bg-background">
+    <OpenInApp />
+    <div className="flex min-h-[85vh] items-center justify-center p-4">
       <main className="w-full max-w-sm rounded-md border bg-card p-6 sm:p-8">
         <Logo className="mb-5 h-12 w-12" />
         <h1 className="mb-6 text-2xl font-semibold">Staff login</h1>
@@ -143,6 +148,7 @@ const AdminLogin = () => {
 
         <a href="/" className="mt-6 inline-block text-sm text-muted-foreground underline underline-offset-4">Back to the website</a>
       </main>
+    </div>
     </div>
   );
 };

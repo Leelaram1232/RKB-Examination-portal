@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { analyzeItems, scoreHistogram, type AAnswer, type AQuestion, type ItemStats, type Flag } from '@/lib/questionAnalytics';
 import { judgeAnswer } from '../../../supabase/functions/_shared/scoring';
-import { downloadCsv } from '@/lib/csv';
+import { downloadCsv } from '@/lib/downloadCsv';
 import { Figures } from '@/components/admin/Figures';
 
 const PAGE = 1000;

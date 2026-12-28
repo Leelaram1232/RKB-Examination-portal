@@ -14,7 +14,7 @@ interface InstallPrompt extends Event {
 }
 
 /** The portal's own address. Exam links opened on a vercel.app address move here, so only one app gets installed. */
-const PORTAL_SITE = 'https://www.rkbexamination.online';
+export const PORTAL_SITE = 'https://www.rkbexamination.online';
 const APP_MODES = ['standalone', 'minimal-ui', 'window-controls-overlay'].map((m) => window.matchMedia(`(display-mode: ${m})`));
 
 let prompt: InstallPrompt | null = null;

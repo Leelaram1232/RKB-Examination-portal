@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { supabase } from '@/integrations/supabase/client';
 import type { Json } from '@/integrations/supabase/types';
@@ -451,9 +452,7 @@ const ExamForm = () => {
   if (isFetching) {
     return (
       <AdminLayout title={isEditing ? 'Edit exam' : 'New exam'}>
-        <div className="flex items-center justify-center h-64">
-          <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        </div>
+        <Loading />
       </AdminLayout>
     );
   }

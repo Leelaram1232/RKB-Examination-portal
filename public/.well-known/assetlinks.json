@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "online.rkbexamination.admin",
+      "sha256_cert_fingerprints": [
+        "1C:15:0D:8F:BA:55:BB:4F:16:8B:4A:0B:0B:A1:79:78:62:0B:BB:3C:B8:0A:E8:4A:43:9A:2A:40:32:DB:0A:3A"
+      ]
+    }
+  }
+]

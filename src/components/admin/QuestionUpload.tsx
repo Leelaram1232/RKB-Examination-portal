@@ -382,7 +382,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
           </div>
 
           <div className="max-h-[500px] overflow-y-auto border rounded-lg">
-            <Table>
+            <Table fold="list">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12">Select</TableHead>

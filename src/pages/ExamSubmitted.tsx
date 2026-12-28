@@ -53,7 +53,7 @@ export default function ExamSubmitted() {
   }
 
   return (
-    <BarePanel title="Thank you. Your exam is submitted.">
+    <BarePanel done title="Thank you. Your exam is submitted.">
       <p>Your answers are saved. You cannot change them now.</p>
       <div className="border-l-2 border-gold pl-4">
         <p className="font-medium">Results will be published 15 to 20 minutes after the exam time is over.</p>

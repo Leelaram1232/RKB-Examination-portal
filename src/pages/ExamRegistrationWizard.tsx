@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Details } from '@/components/Details';
+import { GoldBar } from '@/components/motion/GoldBar';
 import { Loading } from '@/components/Loading';
 import { Panel } from '@/components/layout/Panel';
 import { PublicLayout } from '@/components/layout/PublicLayout';
@@ -71,7 +72,7 @@ export default function ExamRegistrationWizard() {
 
   if (done) {
     return (
-      <Panel title={done.approved ? 'You are registered' : 'We have received your registration'}
+      <Panel done title={done.approved ? 'You are registered' : 'We have received your registration'}
         intro={done.rkb_student ? 'You are an RKB student, so there is no fee for you.' : undefined}>
         <Details rows={[
           ['Registration number', done.registration_number],
@@ -134,14 +135,16 @@ export default function ExamRegistrationWizard() {
 
   return (
     <Panel size="wide" title={exam.exam_name} intro={`${longDate(exam.exam_date)}, ${clock(exam.exam_time)}`}>
-      <ol className="mb-8 flex gap-x-5 border-b text-sm sm:gap-x-8">
+      <ol className="relative mb-8 flex gap-x-5 border-b text-sm sm:gap-x-8">
         {steps.map((name, i) => (
           <li key={name} aria-current={i === step ? 'step' : undefined}
-            className={cn('-mb-px border-b-2 pb-3', i === step ? 'border-gold font-semibold' : 'border-transparent text-muted-foreground')}>
+            className={cn('-mb-px border-b-2 pb-3', i === step ? 'border-transparent font-semibold' : 'border-transparent text-muted-foreground')}>
             {i + 1}. {name}
           </li>
         ))}
+        <GoldBar at={step} side="bottom" />
       </ol>
+      <div key={step} className="arrive-self">
       {step === 0 && <DetailsForm form={form} onNext={() => setStep(1)} />}
       {pictures && step === 1 && (
         <Uploads form={form} examId={exam.id} photo={!!exam.photo_required} signature={!!exam.signature_required} onBack={() => setStep(0)} onNext={() => setStep(2)} />
@@ -150,6 +153,7 @@ export default function ExamRegistrationWizard() {
         <Review form={form} fee={fee} studentFee={exam.app_student_fee ?? undefined} submitting={submitting} error={error}
           onBack={() => setStep(step - 1)} onSubmit={submit} />
       )}
+      </div>
     </Panel>
   );
 }

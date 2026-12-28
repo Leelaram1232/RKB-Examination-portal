@@ -25,6 +25,16 @@ Full local setup (database, edge functions, test data and a feature-by-feature c
 | `npm test` | Unit tests (scoring, ranking, proctoring rules, OCR merge, auth/rate-limit helpers) via Deno |
 | `npm run check:functions` | Type-check all edge functions |
 
+## Android app for admins
+
+Folder `android/`, app "RKB Exams" (`online.rkbexamination.admin`). It shows the live admin pages from `https://rkb-examination-portal.vercel.app`, so a website update needs no new APK. Only changes in `android/` or `capacitor.config.json` do.
+
+1. After a fresh clone or a change in `capacitor.config.json`: `npm install`, then `npx cap sync android`.
+2. Open the folder `android` in Android Studio, then Build > Generate Signed App Bundle or APK > APK > release.
+3. For a new version raise `versionCode` and `versionName` in `android/app/build.gradle`, and sign with the same key.
+
+`public/.well-known/assetlinks.json` names the signing key whose APK may open admin links by itself. Saving, sharing and printing go through `src/lib/androidApp.ts` and `PortalAppPlugin.java`.
+
 ## Project layout
 
 ```

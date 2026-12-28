@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { CheckCircle, XCircle, Minus, Loader2 } from 'lucide-react';
 import { supabase, invokeExternalFunction } from '@/lib/supabase';
+import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import { Button } from '@/components/ui/button';
@@ -358,9 +359,7 @@ export default function StudentAnswerReview() {
   if (isLoading) {
     return (
       <AdminLayout title="Student's answers">
-        <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
-        </div>
+        <Loading />
       </AdminLayout>
     );
   }
@@ -394,7 +393,7 @@ export default function StudentAnswerReview() {
             </Button>
           ))}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => navigate(sessionInfo.exam_id ? `/admin/results/${sessionInfo.exam_id}` : '/admin/results')}>Results</Button>
           <Button onClick={handleSaveAnswers} disabled={isSaving}>
             {isSaving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}

@@ -1,0 +1,22 @@
+{
+  "appId": "online.rkbexamination.admin",
+  "appName": "RKB Exams",
+  "webDir": "android-offline",
+  "server": {
+    "url": "https://rkb-examination-portal.vercel.app",
+    "appStartPath": "/admin/dashboard",
+    "errorPath": "offline.html",
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "path": "android",
+    "backgroundColor": "#FFFFFF",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false,
+    "appendUserAgent": "RKBExamsApp/1.0"
+  },
+  "plugins": {
+    "SystemBars": { "insetsHandling": "disable", "style": "LIGHT" }
+  }
+}

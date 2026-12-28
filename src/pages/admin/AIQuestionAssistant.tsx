@@ -1,3 +1,4 @@
+import { takeSharedFile } from '@/lib/androidApp';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CheckCircle2, FileText, Loader2, Paperclip, Pencil, RotateCcw, Save, Send, Sparkles, Square, Trash2, X } from 'lucide-react';
@@ -415,6 +416,14 @@ export default function AIQuestionAssistant() {
     if (!FILE_TYPES.includes(f.type)) return toast.error('Attach a PDF or a photo (JPG, PNG, WebP)');
     setFile(f);
   };
+  // A paper shared from WhatsApp, Drive or Files to the Android app.
+  const shared = params.has('shared');
+  useEffect(() => {
+    if (!shared) return;
+    setParams((p) => { p.delete('shared'); return p; }, { replace: true });
+    takeSharedFile().then((f) => attach(f ?? undefined)).catch((e) => toast.error(e.message));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each shared file
+  }, [shared]);
 
   const chosen = list.filter((c) => c.selected);
   const ready = chosen.filter((c) => c.isValid);

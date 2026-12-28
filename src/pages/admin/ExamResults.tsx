@@ -1,9 +1,11 @@
+import { saveFile } from '@/lib/androidApp';
 import { useState, useEffect, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { RefreshCw, Loader2, Eye, FileDown, Mail } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { invokeExternalFunction } from '@/lib/supabase';
+import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -28,7 +30,7 @@ import {
 import { toast } from 'sonner';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import { rankListPdf, scorecardPdf } from '@/lib/resultPdfs';
-import { downloadCsv } from '@/lib/csv';
+import { downloadCsv } from '@/lib/downloadCsv';
 import { generateCertificates } from '@/lib/certificates';
 import { allRows, rowsFor } from '@/lib/rows';
 import { Figures } from '@/components/admin/Figures';
@@ -446,7 +448,7 @@ export default function ExamResults() {
     if (!examInfo || !results.length) return;
     setIsGeneratingPDF(true);
     try {
-      (await rankListPdf(examInfo, results, sections)).save(`${examInfo.exam_code || 'exam'}-rank-list.pdf`);
+      await saveFile((await rankListPdf(examInfo, results, sections)).output('blob'), `${examInfo.exam_code || 'exam'}-rank-list.pdf`);
     } catch (error) {
       console.error('Rank list error:', error);
       toast.error('The rank list could not be made');
@@ -484,9 +486,7 @@ export default function ExamResults() {
   if (isLoading) {
     return (
       <AdminLayout title="Results">
-        <div className="flex items-center justify-center h-64">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary" />
-        </div>
+        <Loading />
       </AdminLayout>
     );
   }
@@ -596,7 +596,7 @@ export default function ExamResults() {
                             />
                           )}
                           <div>
-                            <p className="whitespace-nowrap font-medium">{result.student_name}</p>
+                            <p className="font-medium md:whitespace-nowrap">{result.student_name}</p>
                             <p className="whitespace-nowrap text-xs text-muted-foreground">{result.registration_number}</p>
                           </div>
                         </div>

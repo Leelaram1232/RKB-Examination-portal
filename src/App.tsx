@@ -7,19 +7,22 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { AdminShell } from "@/components/admin/AdminLayout";
+import { PageLoader } from "@/components/PageLoader";
+import { adminPages } from "@/lib/adminPages";
 import Index from "./pages/Index";
 const AdminLogin = lazy(() => import("./pages/AdminLogin"));
-const AdminDashboard = lazy(() => import("./pages/AdminDashboard"));
-const ExamList = lazy(() => import("./pages/admin/ExamList"));
-const ExamForm = lazy(() => import("./pages/admin/ExamForm"));
-const ExamDetail = lazy(() => import("./pages/admin/ExamDetail"));
-const RegistrationApproval = lazy(() => import("./pages/admin/RegistrationApproval"));
-const QuestionManagement = lazy(() => import("@/pages/admin/QuestionManagement"));
-const SmartQuestionPaste = lazy(() => import("@/pages/admin/SmartQuestionPaste"));
-const QuestionGenerator = lazy(() => import("@/pages/admin/QuestionGenerator"));
-const AIQuestionAssistant = lazy(() => import("@/pages/admin/AIQuestionAssistant"));
-const SessionManagement = lazy(() => import("./pages/admin/SessionManagement"));
-const LiveMonitoring = lazy(() => import("./pages/admin/LiveMonitoring"));
+const AdminDashboard = lazy(adminPages.AdminDashboard);
+const ExamList = lazy(adminPages.ExamList);
+const ExamForm = lazy(adminPages.ExamForm);
+const ExamDetail = lazy(adminPages.ExamDetail);
+const RegistrationApproval = lazy(adminPages.RegistrationApproval);
+const QuestionManagement = lazy(adminPages.QuestionManagement);
+const SmartQuestionPaste = lazy(adminPages.SmartQuestionPaste);
+const QuestionGenerator = lazy(adminPages.QuestionGenerator);
+const AIQuestionAssistant = lazy(adminPages.AIQuestionAssistant);
+const SessionManagement = lazy(adminPages.SessionManagement);
+const LiveMonitoring = lazy(adminPages.LiveMonitoring);
 const ExamRegistrationWizard = lazy(() => import("./pages/ExamRegistrationWizard"));
 const ExamLogin = lazy(() => import("./pages/ExamLogin"));
 const ExamLaunch = lazy(() => import("./pages/ExamLaunch"));
@@ -30,32 +33,27 @@ const ExamSubmitted = lazy(() => import("./pages/ExamSubmitted"));
 const Results = lazy(() => import("./pages/Results"));
 const ResultLogin = lazy(() => import("./pages/ResultLogin"));
 const StudentScorecard = lazy(() => import("./pages/StudentScorecard"));
-const ResultsManagement = lazy(() => import("./pages/admin/ResultsManagement"));
-const ExamResults = lazy(() => import("./pages/admin/ExamResults"));
-const StudentAnswerReview = lazy(() => import("./pages/admin/StudentAnswerReview"));
+const ResultsManagement = lazy(adminPages.ResultsManagement);
+const ExamResults = lazy(adminPages.ExamResults);
+const StudentAnswerReview = lazy(adminPages.StudentAnswerReview);
 const TermsAndConditions = lazy(() => import("./pages/TermsAndConditions"));
 const RefundPolicy = lazy(() => import("./pages/RefundPolicy"));
 const PaymentStatus = lazy(() => import("./pages/PaymentStatus"));
 const RegistrationPayment = lazy(() => import("./pages/RegistrationPayment"));
 const HallTicket = lazy(() => import("./pages/HallTicket"));
-const QuestionAnalytics = lazy(() => import("./pages/admin/QuestionAnalytics"));
-const AuditLog = lazy(() => import("./pages/admin/AuditLog"));
+const QuestionAnalytics = lazy(adminPages.QuestionAnalytics);
+const AuditLog = lazy(adminPages.AuditLog);
 const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
-
-const PageLoader = () => (
-  <div className="min-h-screen flex items-center justify-center" role="status" aria-label="Loading">
-    <div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" />
-  </div>
-);
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
     <TooltipProvider>
       <Toaster />
       <Sonner />
-      <BrowserRouter>
+      {/* v7_startTransition: the old page stays until the next one is ready, without an empty screen between them. */}
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
         <AuthProvider>
           <ErrorBoundary>
           <Suspense fallback={<PageLoader />}>
@@ -83,144 +81,27 @@ const App = () => (
             <Route path="/payment-status" element={<PaymentStatus />} />
             <Route path="/registration-payment/:registrationId" element={<RegistrationPayment />} />
             
-            {/* Protected Admin Routes */}
-            <Route
-              path="/admin/dashboard"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <AdminDashboard />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ExamList />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams/new"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ExamForm />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams/:id"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ExamDetail />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams/:id/edit"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ExamForm />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/registrations"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <RegistrationApproval />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/questions"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <QuestionManagement />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/questions/smart-paste"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <SmartQuestionPaste />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/questions/generate"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <QuestionGenerator />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/questions/ai-assistant"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <AIQuestionAssistant />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/results"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ResultsManagement />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/results/:examId/analytics"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <QuestionAnalytics />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/audit"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <AuditLog />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/results/:examId"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <ExamResults />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/session/:sessionId/review"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <StudentAnswerReview />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams/:examId/sessions"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <SessionManagement />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin/exams/:examId/monitoring"
-              element={
-                <ProtectedRoute requiredRole="admin">
-                  <LiveMonitoring />
-                </ProtectedRoute>
-              }
-            />
-            
+            {/* Admin pages, all in one frame */}
+            <Route element={<ProtectedRoute requiredRole="admin"><AdminShell /></ProtectedRoute>}>
+              <Route path="/admin/dashboard" element={<AdminDashboard />} />
+              <Route path="/admin/exams" element={<ExamList />} />
+              <Route path="/admin/exams/new" element={<ExamForm />} />
+              <Route path="/admin/exams/:id" element={<ExamDetail />} />
+              <Route path="/admin/exams/:id/edit" element={<ExamForm />} />
+              <Route path="/admin/registrations" element={<RegistrationApproval />} />
+              <Route path="/admin/questions" element={<QuestionManagement />} />
+              <Route path="/admin/questions/smart-paste" element={<SmartQuestionPaste />} />
+              <Route path="/admin/questions/generate" element={<QuestionGenerator />} />
+              <Route path="/admin/questions/ai-assistant" element={<AIQuestionAssistant />} />
+              <Route path="/admin/results" element={<ResultsManagement />} />
+              <Route path="/admin/results/:examId/analytics" element={<QuestionAnalytics />} />
+              <Route path="/admin/audit" element={<AuditLog />} />
+              <Route path="/admin/results/:examId" element={<ExamResults />} />
+              <Route path="/admin/session/:sessionId/review" element={<StudentAnswerReview />} />
+              <Route path="/admin/exams/:examId/sessions" element={<SessionManagement />} />
+              <Route path="/admin/exams/:examId/monitoring" element={<LiveMonitoring />} />
+            </Route>
+
             {/* Catch-all */}
             <Route path="*" element={<NotFound />} />
           </Routes>

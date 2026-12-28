@@ -1,3 +1,4 @@
+import { printPage } from '@/lib/androidApp';
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -57,7 +58,7 @@ export default function HallTicket() {
   return (
     <PublicLayout>
       <div className="mx-auto max-w-3xl px-4 py-8 print:max-w-none print:p-0">
-        <div className="no-print mb-5 flex justify-end"><Button onClick={() => window.print()}>Print or save as PDF</Button></div>
+        <div className="no-print mb-5 flex justify-end"><Button onClick={() => printPage('Hall ticket')}>Print or save as PDF</Button></div>
 
         <article className="rounded-md border bg-white p-5 sm:p-8 print:border-0 print:p-0">
           <header className="flex items-center gap-4 border-b-2 border-gold pb-5">
