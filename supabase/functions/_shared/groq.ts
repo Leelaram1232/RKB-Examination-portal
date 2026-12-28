@@ -36,6 +36,8 @@ export interface GroqChatOptions {
   effort?: "low" | "medium" | "high";
   /** Use only this provider (a second opinion must not come from the AI that wrote the first). */
   only?: AiProvider;
+  /** Longest time for the whole call. Supabase stops a free function after 150 seconds (status 546). */
+  budgetMs?: number;
 }
 
 export type AiProvider = "groq" | "gemini";
@@ -60,6 +62,7 @@ interface Provider {
   models: string[];
 }
 
+const DEFAULT_BUDGET_MS = 120_000;
 const MAX_RETRY_WAIT_MS = 10_000;
 const TOTAL_WAIT_BUDGET_MS = 20_000;
 
@@ -134,6 +137,7 @@ export async function groqChat(opts: GroqChatOptions): Promise<{ content: string
 
   let last = new GroqError("No model available", 502, "no_model");
   let waited = 0;
+  const until = Date.now() + (opts.budgetMs ?? DEFAULT_BUDGET_MS);
 
   providerLoop: for (const p of list) {
     for (const model of p.models) {
@@ -157,14 +161,18 @@ export async function groqChat(opts: GroqChatOptions): Promise<{ content: string
         }
         if (useJson) body.response_format = { type: "json_object" };
 
+        const time = until - Date.now();
+        if (time < 3000) throw last.code === 'no_model' ? new GroqError('The AI took too long to answer', 504, 'timeout') : last;
         let res: Response;
         try {
           res = await fetch(p.url, {
             method: "POST",
             headers: { Authorization: `Bearer ${p.key}`, "Content-Type": "application/json" },
             body: JSON.stringify(body),
+            signal: AbortSignal.timeout(time),
           });
         } catch (e) {
+          if (Date.now() >= until - 100) throw new GroqError('The AI took too long to answer', 504, 'timeout');
           // Network trouble: one short retry, then the next model.
           console.error(`[ai] ${p.name} ${model} -> network ${e instanceof Error ? e.message : e}`);
           last = new GroqError("The AI could not be reached, try again in a minute", 503, "network");

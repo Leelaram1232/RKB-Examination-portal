@@ -70,7 +70,7 @@ function fromFile(q: OcrQuestion, file: string, marks: number): Candidate {
     optionAImage: q.option_images?.A, optionBImage: q.option_images?.B, optionCImage: q.option_images?.C, optionDImage: q.option_images?.D,
     questionType: q.question_type === 'NUMERICAL' ? 'FILL_BLANK' : q.question_type, correctOption: q.correct_option ?? '', correctAnswer: q.correct_answer,
     marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: q.image_url, solution: q.solution_text,
-    figure: null, figureFailed: q.has_image && !q.image_url, writer: '', selected: false, check: { status: 'unchecked' }, from: file,
+    figure: null, figureFailed: q.picture_failed, writer: '', selected: false, check: { status: 'unchecked' }, from: file,
   };
   const p = problems(c);
   return { ...c, ...p, selected: p.isValid && !c.figureFailed };
@@ -212,17 +212,19 @@ export default function AIQuestionAssistant() {
   };
 
   const readFile = async (f: File, text: string, all: Message[]) => {
-    const { questions, failedPages } = await extractQuestionsAccurate(f, {
+    const { questions, failedPages, failedReason } = await extractQuestionsAccurate(f, {
       examId, signal: stop.current.signal, pages: pagesNamed(text),
-      onProgress: (p) => setStatus(`Reading ${f.name}: page ${Math.min(p.done + 1, p.total)} of ${p.total}`),
+      onProgress: (p) => setStatus(p.done < p.total ? `Reading ${f.name}: page ${p.done + 1} of ${p.total}` : p.message),
     });
     const made = questions.map((q) => fromFile(q, f.name, marksFor(q.section_name || '', q.question_type)));
     setList((l) => [...l, ...made]);
     const open = made.filter((c) => !c.isValid).length;
+    const lost = made.filter((c) => c.figureFailed).length;
     const reply = [
       made.length ? `I read ${plural(made.length)} from the file. They are in the list.` : `I found no questions in the file.`,
       open ? `${plural(open)} ${open === 1 ? 'is' : 'are'} not complete, mostly without an answer. Edit them, or write for example "solve question ${listNow.current.findIndex((c) => !c.isValid) + 1}".` : '',
-      failedPages.length ? `Page ${failedPages.join(', ')} could not be read. Attach the same file again and only those pages are read.` : '',
+      lost ? `The picture of ${plural(lost)} could not be stored. Look for "Needs a picture".` : '',
+      failedPages.length ? `Page ${failedPages.join(', ')} could not be read${failedReason ? ` (${failedReason})` : ''}. Attach the same file again and only those pages are read.` : '',
     ].filter(Boolean).join('\n');
     const next: Message[] = [...all, { role: 'assistant', content: reply }];
     setMessages(next);

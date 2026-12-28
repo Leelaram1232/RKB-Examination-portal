@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { extractQuestionsAccurate } from '@/lib/pdfOcr';
+import { StorageImage } from '@/lib/storageUrl';
 import { Upload, FileImage, FileText, Loader2, Check, Save, Edit, Trash2, AlertTriangle, CheckCircle, HelpCircle, StopCircle, Image } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -147,6 +148,8 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
 
       if (mapped.length === 0) toast.error('No questions were found in this file.');
       else toast.success(`Extracted ${mapped.length} questions (${mapped.filter((q) => q.has_image).length} with captured images) using ${models.join(', ')}`);
+      const lost = questions.filter((q) => q.picture_failed).map((q) => q.question_number);
+      if (lost.length) toast.warning(`The pictures of question ${lost.join(', ')} could not be stored. Add them by hand, or upload the file again.`);
       if (failedPages.length) {
         toast.warning(`Pages ${failedPages.join(', ')} could not be read. Upload the same file again to retry only those pages.`);
       }
@@ -438,7 +441,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
                               </TooltipTrigger>
                               <TooltipContent className="max-w-xs">
                                 {question.image_url ? (
-                                  <img src={question.image_url} alt="Captured diagram" className="max-w-[260px] max-h-[200px] bg-white" />
+                                  <StorageImage src={question.image_url} alt="Captured diagram" className="max-w-[260px] max-h-[200px] bg-white" />
                                 ) : (
                                   question.image_description || 'Has diagram/figure'
                                 )}

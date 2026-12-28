@@ -43,6 +43,7 @@ async function ask(only: 'gemini' | 'groq', system: string, user: string, temper
     geminiEnvKey: 'GEMINI_REASONING_MODEL',
     temperature,
     maxTokens: 6000,
+    budgetMs: 65_000, // two providers have to fit in Supabase's 150 seconds
     effort: 'medium',
     json: true,
     messages: [{ role: 'system', content: system }, { role: 'user', content: user }],

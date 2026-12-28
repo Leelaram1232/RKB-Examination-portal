@@ -68,7 +68,7 @@ Return ONLY JSON with this shape:
 Rules:
 - Copy text EXACTLY as printed. Do not solve, rephrase, translate or invent anything.
 - Write all mathematics in LaTeX inside $...$ (e.g. $\\frac{1}{2}$, $x^2$, $\\sqrt{3}$).
-- Options: text only, without the "(A)"/"A." label. If an option is only a picture, use "" and give its option_boxes entry.
+- Options: text only, without the "(A)"/"A." label. If an option is only a picture, use "" and give its option_boxes entry. Never give option_boxes for options that are text or formulas.
 - diagram_box: tight box around the figure/diagram/graph/table-image belonging to the question (exclude question text). null if none.
 - Boxes use [ymin, xmin, ymax, xmax] normalised 0-1000 relative to this page image.
 - correct_option / correct_answer: ONLY if the answer is printed on the page (answer key, marked answer). Otherwise null.
@@ -160,6 +160,7 @@ async function readPage(only: 'gemini' | 'groq', image: string, pageNumber: numb
     geminiEnvKey: 'GEMINI_OCR_MODEL',
     temperature: 0,
     maxTokens: 8000,
+    budgetMs: 65_000, // two providers have to fit in Supabase's 150 seconds
     json: true,
     messages: [
       { role: 'system', content: PROMPT },

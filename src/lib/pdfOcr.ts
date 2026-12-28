@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { callServer } from '@/lib/supabase';
 
 /**
  * Accurate page-by-page question extraction with real diagram capture.
@@ -7,7 +8,7 @@ import { supabase } from '@/integrations/supabase/client';
  *     (digital PDFs give exact characters; scanned pages have none).
  *  2. Send one downscaled page image (+ text layer) to the `ocr-page` edge function.
  *  3. Crop the returned diagram / option-image boxes from the full-resolution
- *     render and upload them to the public `question-images` bucket.
+ *     render and upload them to the private `question-uploads` bucket.
  *  4. Merge questions across pages and apply any answer-key page.
  *
  * Pages are processed two at a time and released immediately to limit memory.
@@ -39,6 +40,8 @@ export interface OcrQuestion {
   image_description: string | null;
   image_url: string | null;
   option_images: Partial<Record<OptKey, string>>;
+  /** A picture was found but could not be stored. */
+  picture_failed: boolean;
   page_number: number;
   selected: boolean;
 }
@@ -59,7 +62,7 @@ interface PageQuestionDto {
 
 interface PageResult {
   page: number;
-  questions: (PageQuestionDto & { image_url: string | null; option_images: Partial<Record<OptKey, string>> })[];
+  questions: (PageQuestionDto & { image_url: string | null; option_images: Partial<Record<OptKey, string>>; picture_failed: boolean })[];
   answer_key: { question_number: number; answer: string }[];
   model: string;
 }
@@ -82,6 +85,8 @@ export interface OcrOptions {
 
 const RENDER_MAX_WIDTH = 2000; // full-res render used for crops
 const AI_MAX_WIDTH = 1600; // image sent to the model
+const RETRY_WIDTH = 1200; // a smaller picture is read faster
+const BUSY_WAIT_MS = 25_000;
 const CONCURRENCY = 2;
 const pageCache = new Map<string, PageResult>();
 
@@ -102,6 +107,8 @@ function scaledCopy(src: HTMLCanvasElement, maxWidth: number): HTMLCanvasElement
   c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height);
   return c;
 }
+
+const FAILED = 'failed';
 
 async function renderPdfPage(pdf: any, pageNumber: number): Promise<{ canvas: HTMLCanvasElement; text: string }> {
   const page = await pdf.getPage(pageNumber);
@@ -136,6 +143,7 @@ async function renderImageFile(file: File): Promise<{ canvas: HTMLCanvasElement;
   return { canvas, text: '' };
 }
 
+/** The address of the stored picture, null when the box is too small, 'failed' when it could not be stored. */
 async function cropAndUpload(canvas: HTMLCanvasElement, box: Box, path: string): Promise<string | null> {
   const [y1, x1, y2, x2] = box;
   const padX = canvas.width * 0.008;
@@ -152,14 +160,15 @@ async function cropAndUpload(canvas: HTMLCanvasElement, box: Box, path: string):
   c.getContext('2d')!.drawImage(canvas, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
   const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
   c.width = 0;
-  if (!blob) return null;
+  if (!blob) return FAILED;
 
-  const { error } = await supabase.storage.from('question-images').upload(path, blob, { contentType: 'image/png', upsert: true });
+  // Never overwrites: that needs more storage permissions, and every read has its own folder.
+  const { error } = await supabase.storage.from('question-uploads').upload(path, blob, { contentType: 'image/png' });
   if (error) {
     console.error('[pdfOcr] crop upload failed:', error.message);
-    return null;
+    return FAILED;
   }
-  return supabase.storage.from('question-images').getPublicUrl(path).data.publicUrl;
+  return supabase.storage.from('question-uploads').getPublicUrl(path).data.publicUrl;
 }
 
 async function processPage(
@@ -168,30 +177,34 @@ async function processPage(
   page: number,
   batch: string,
   opts: OcrOptions,
+  width = AI_MAX_WIDTH,
 ): Promise<PageResult> {
-  const aiCanvas = scaledCopy(canvas, AI_MAX_WIDTH);
+  const aiCanvas = scaledCopy(canvas, width);
   const image = aiCanvas.toDataURL('image/jpeg', 0.85);
   aiCanvas.width = 0;
 
-  const { data, error } = await supabase.functions.invoke<any>('ocr-page', {
-    body: { image, page_number: page, text_layer: text || undefined, provider: opts.provider || 'auto' },
-  });
-  if (error || !data?.success) throw new Error(error?.message || data?.error || `Page ${page} failed`);
+  const data = await callServer('ocr-page', { image, page_number: page, text_layer: text || undefined, provider: opts.provider || 'auto' }, 'The page took too long to read');
 
   const questions: PageResult['questions'] = [];
   for (const q of data.questions as PageQuestionDto[]) {
-    const tag = `p${page}_q${q.question_number || 'x'}`;
+    const tag = `p${page}_q${q.question_number || 'x'}_${questions.length + 1}`;
+    let picture_failed = false;
+    const kept = (url: string | null) => {
+      if (url !== FAILED) return url;
+      picture_failed = true;
+      return null;
+    };
     const image_url = q.diagram_box
-      ? await cropAndUpload(canvas, q.diagram_box, `ocr/${opts.examId}/${batch}/${tag}.png`)
+      ? kept(await cropAndUpload(canvas, q.diagram_box, `ocr/${opts.examId}/${batch}/${tag}.png`))
       : null;
     const option_images: Partial<Record<OptKey, string>> = {};
     for (const k of OPT_KEYS) {
       const b = q.option_boxes?.[k];
       if (!b) continue;
-      const url = await cropAndUpload(canvas, b, `ocr/${opts.examId}/${batch}/${tag}_${k}.png`);
+      const url = kept(await cropAndUpload(canvas, b, `ocr/${opts.examId}/${batch}/${tag}_${k}.png`));
       if (url) option_images[k] = url;
     }
-    questions.push({ ...q, image_url, option_images });
+    questions.push({ ...q, image_url, option_images, picture_failed });
   }
   return { page, questions, answer_key: data.answer_key || [], model: data.model };
 }
@@ -229,6 +242,7 @@ export function mergePages(pages: PageResult[]): OcrQuestion[] {
           if (!target.option_images[k] && q.option_images[k]) target.option_images[k] = q.option_images[k]!;
         }
         if (!target.image_url && q.image_url) target.image_url = q.image_url;
+        target.picture_failed ||= !!q.picture_failed;
         target.correct_option ||= q.correct_option;
         target.correct_answer ||= q.correct_answer;
         target.read_confidence = Math.min(target.read_confidence, q.confidence);
@@ -255,6 +269,7 @@ export function mergePages(pages: PageResult[]): OcrQuestion[] {
         image_description: null,
         image_url: q.image_url,
         option_images: q.option_images,
+        picture_failed: !!q.picture_failed,
         page_number: p.page,
         selected: true,
       };
@@ -288,6 +303,8 @@ export function mergePages(pages: PageResult[]): OcrQuestion[] {
 export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Promise<{
   questions: OcrQuestion[];
   failedPages: number[];
+  /** Why the first failed page could not be read. */
+  failedReason: string;
   models: string[];
 }> {
   const batch = `${Date.now()}`;
@@ -303,12 +320,24 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   const total = pages.length;
   const results: PageResult[] = [];
   const failed: number[] = [];
+  const reasons = new Map<number, string>();
   let done = 0;
 
   const report = (message: string) => opts.onProgress?.({ done, total, failed: [...failed], message });
   report(`Reading ${total} page${total > 1 ? 's' : ''}...`);
 
   const queue = [...pages];
+  const readOne = async (page: number, width?: number) => {
+    const { canvas, text } = pdf ? await renderPdfPage(pdf, page) : await renderImageFile(file);
+    try {
+      const r = await processPage(canvas, text, page, batch, opts, width);
+      // A page with a lost picture is read again when the file is attached again.
+      if (!r.questions.some((q) => q.picture_failed)) pageCache.set(`${fk}:${page}`, r);
+      results.push(r);
+    } finally {
+      canvas.width = 0; // release memory
+    }
+  };
   const worker = async () => {
     while (queue.length) {
       if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -319,18 +348,12 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
         results.push(cached);
       } else {
         try {
-          const { canvas, text } = pdf ? await renderPdfPage(pdf, page) : await renderImageFile(file);
-          try {
-            const r = await processPage(canvas, text, page, batch, opts);
-            pageCache.set(cacheKey, r);
-            results.push(r);
-          } finally {
-            canvas.width = 0; // release memory
-          }
+          await readOne(page);
         } catch (e) {
           if ((e as Error)?.name === 'AbortError') throw e;
           console.error(`[pdfOcr] page ${page} failed:`, e);
           failed.push(page);
+          reasons.set(page, (e as Error)?.message || '');
         }
       }
       done++;
@@ -340,6 +363,19 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
 
   try {
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
+    // Failed pages get one more try, one at a time and with a smaller picture.
+    for (const page of [...failed].sort((a, b) => a - b)) {
+      if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      report(`Reading page ${page} once more`);
+      if (/busy|too many|429/i.test(reasons.get(page) || '')) await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
+      try {
+        await readOne(page, RETRY_WIDTH);
+        failed.splice(failed.indexOf(page), 1);
+      } catch (e) {
+        console.error(`[pdfOcr] page ${page} failed again:`, e);
+        reasons.set(page, (e as Error)?.message || '');
+      }
+    }
   } finally {
     pdf?.destroy();
   }
@@ -347,6 +383,7 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   return {
     questions: mergePages(results),
     failedPages: failed.sort((a, b) => a - b),
+    failedReason: failed.length ? reasons.get(failed[0]) || '' : '',
     models: [...new Set(results.map((r) => r.model))],
   };
 }

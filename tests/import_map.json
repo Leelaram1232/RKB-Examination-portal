@@ -1,5 +1,6 @@
 {
   "imports": {
-    "@/integrations/supabase/client": "./stubs/supabase-client.ts"
+    "@/integrations/supabase/client": "./stubs/supabase-client.ts",
+    "@/lib/supabase": "./stubs/callServer.ts"
   }
 }
