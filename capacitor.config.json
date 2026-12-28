@@ -17,6 +17,6 @@
     "appendUserAgent": "RKBExamsApp/1.0"
   },
   "plugins": {
-    "SystemBars": { "insetsHandling": "disable", "style": "LIGHT" }
+    "SystemBars": { "insetsHandling": "disable", "style": "DARK" }
   }
 }

@@ -145,7 +145,7 @@ export function AdminShell() {
             <main key={pathname} className={cn('arrive', mainClass)}><ErrorBoundary><Outlet /></ErrorBoundary></main>
           </Suspense>
 
-          <div className="no-print shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden"><AdminNav kind="bottom" /></div>
+          <div className="no-print shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:500px)]:hidden"><AdminNav kind="bottom" /></div>
         </div>
       </div>
     </HeadContext.Provider>

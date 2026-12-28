@@ -77,9 +77,29 @@ export const appLink = (page: string) =>
   `intent://open${page}#Intent;scheme=rkbexams;package=${APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(window.location.origin + page)};end`;
 export const inAndroidBrowser = () => /Android/.test(navigator.userAgent) && !inAndroidApp();
 
+/**
+ * The app keeps the pages clear of the camera notch, the clock and the navigation buttons, and those bars are dark.
+ * So their icons must be white ("DARK" means a dark bar). Android sets them by the phone's own light or dark mode when the
+ * phone is turned or its settings change, so it is said again each time.
+ */
+function keepBarsReadable() {
+  let timer = 0;
+  const white = () => {
+    void window.Capacitor!.nativePromise!('SystemBars', 'setStyle', { style: 'DARK' }).catch(() => undefined);
+  };
+  const soon = () => { white(); clearTimeout(timer); timer = window.setTimeout(white, 400); }; // Android may do it a moment later
+  soon();
+  window.addEventListener('resize', soon);
+  document.addEventListener('visibilitychange', soon);
+  // The page is not told when the phone changes to dark mode by itself, so the next touch puts it right.
+  let last = 0;
+  window.addEventListener('pointerdown', () => { if (Date.now() - last > 3000) { last = Date.now(); white(); } }, { passive: true });
+}
+
 /** Called once, before the page is drawn. The app asks these when Back is pressed or a link is opened. */
 export function setUpAndroidApp() {
   if (!inAndroidApp()) return;
+  keepBarsReadable();
   window.rkbOpen = (page) => {
     window.history.pushState({ idx: (window.history.state?.idx ?? 0) + 1, key: Math.random().toString(36).slice(2, 10) }, '', page);
     window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
