@@ -13,6 +13,7 @@ import { callServer } from '@/lib/supabase';
  *
  * Pages are processed two at a time and released immediately to limit memory.
  * Finished pages are cached per file, so "retry" only re-processes failed pages.
+ * Cancelling stops at once and gives back the questions of the finished pages.
  */
 
 type OptKey = 'A' | 'B' | 'C' | 'D';
@@ -89,6 +90,8 @@ const RETRY_WIDTH = 1200; // a smaller picture is read faster
 const BUSY_WAIT_MS = 25_000;
 const CONCURRENCY = 2;
 const pageCache = new Map<string, PageResult>();
+/** Pages being read now. After a cancel they finish quietly, so "continue" does not ask for them twice. */
+const running = new Map<string, Promise<PageResult>>();
 
 const fileKey = (f: File) => `${f.name}:${f.size}:${f.lastModified}`;
 
@@ -209,6 +212,17 @@ async function processPage(
   return { page, questions, answer_key: data.answer_key || [], model: data.model };
 }
 
+/** [4, 5, 6, 9] gives "4 to 6, 9". */
+export function pageList(pages: number[]): string {
+  const runs: number[][] = [];
+  for (const p of [...pages].sort((a, b) => a - b)) {
+    const last = runs[runs.length - 1];
+    if (last && last[last.length - 1] === p - 1) last.push(p);
+    else runs.push([p]);
+  }
+  return runs.map((r) => (r.length > 1 ? `${r[0]} to ${r[r.length - 1]}` : `${r[0]}`)).join(', ');
+}
+
 function answerToOption(answer: string): OptKey | null {
   const a = answer.trim().toUpperCase().replace(/[()[\].\s]/g, '');
   if (/^[A-D]$/.test(a)) return a as OptKey;
@@ -268,7 +282,7 @@ export function mergePages(pages: PageResult[]): OcrQuestion[] {
         has_image: false,
         image_description: null,
         image_url: q.image_url,
-        option_images: q.option_images,
+        option_images: { ...q.option_images },
         picture_failed: !!q.picture_failed,
         page_number: p.page,
         selected: true,
@@ -305,6 +319,10 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   failedPages: number[];
   /** Why the first failed page could not be read. */
   failedReason: string;
+  /** Cancelled before every page was read. */
+  stopped: boolean;
+  /** Pages without a result, failed ones included. */
+  notRead: number[];
   models: string[];
 }> {
   const batch = `${Date.now()}`;
@@ -323,24 +341,37 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
   const reasons = new Map<number, string>();
   let done = 0;
 
-  const report = (message: string) => opts.onProgress?.({ done, total, failed: [...failed], message });
+  const aborted = () => !!opts.signal?.aborted;
+  const cancelled = new Promise<void>((r) => {
+    if (aborted()) r();
+    else opts.signal?.addEventListener('abort', () => r(), { once: true });
+  });
+  const report = (message: string) => { if (!aborted()) opts.onProgress?.({ done, total, failed: [...failed], message }); };
   report(`Reading ${total} page${total > 1 ? 's' : ''}...`);
 
   const queue = [...pages];
-  const readOne = async (page: number, width?: number) => {
+  const readNow = async (page: number, width?: number) => {
     const { canvas, text } = pdf ? await renderPdfPage(pdf, page) : await renderImageFile(file);
     try {
       const r = await processPage(canvas, text, page, batch, opts, width);
       // A page with a lost picture is read again when the file is attached again.
       if (!r.questions.some((q) => q.picture_failed)) pageCache.set(`${fk}:${page}`, r);
-      results.push(r);
+      return r;
     } finally {
       canvas.width = 0; // release memory
     }
   };
+  const readOne = async (page: number, width?: number) => {
+    const key = `${fk}:${page}`;
+    let job = running.get(key);
+    if (!job) {
+      job = readNow(page, width).finally(() => running.delete(key));
+      running.set(key, job);
+    }
+    results.push(await job);
+  };
   const worker = async () => {
-    while (queue.length) {
-      if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    while (queue.length && !aborted()) {
       const page = queue.shift()!;
       const cacheKey = `${fk}:${page}`;
       const cached = pageCache.get(cacheKey);
@@ -350,7 +381,6 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
         try {
           await readOne(page);
         } catch (e) {
-          if ((e as Error)?.name === 'AbortError') throw e;
           console.error(`[pdfOcr] page ${page} failed:`, e);
           failed.push(page);
           reasons.set(page, (e as Error)?.message || '');
@@ -361,13 +391,14 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
     }
   };
 
-  try {
+  const readAll = async () => {
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, worker));
     // Failed pages get one more try, one at a time and with a smaller picture.
     for (const page of [...failed].sort((a, b) => a - b)) {
-      if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (aborted()) return;
       report(`Reading page ${page} once more`);
-      if (/busy|too many|429/i.test(reasons.get(page) || '')) await new Promise((r) => setTimeout(r, BUSY_WAIT_MS));
+      if (/busy|too many|429/i.test(reasons.get(page) || '')) await Promise.race([cancelled, new Promise((r) => setTimeout(r, BUSY_WAIT_MS))]);
+      if (aborted()) return;
       try {
         await readOne(page, RETRY_WIDTH);
         failed.splice(failed.indexOf(page), 1);
@@ -376,12 +407,15 @@ export async function extractQuestionsAccurate(file: File, opts: OcrOptions): Pr
         reasons.set(page, (e as Error)?.message || '');
       }
     }
-  } finally {
-    pdf?.destroy();
-  }
+  };
+  // The file is closed when the pages that are still being read are done with it.
+  await Promise.race([readAll().finally(() => pdf?.destroy()), cancelled]);
 
+  const notRead = pages.filter((p) => !results.some((r) => r.page === p));
   return {
     questions: mergePages(results),
+    stopped: aborted() && notRead.length > 0,
+    notRead,
     failedPages: failed.sort((a, b) => a - b),
     failedReason: failed.length ? reasons.get(failed[0]) || '' : '',
     models: [...new Set(results.map((r) => r.model))],

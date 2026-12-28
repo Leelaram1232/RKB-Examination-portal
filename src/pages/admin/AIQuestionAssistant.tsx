@@ -6,13 +6,14 @@ import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { CandidateCard } from '@/components/admin/CandidateCard';
 import { ChatText } from '@/components/admin/ChatText';
+import { StoppedReading, UndoBar, type Undo } from '@/components/admin/StoppedReading';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { askAi, checkAnswers, CHECK_BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
-import { extractQuestionsAccurate, type OcrQuestion } from '@/lib/pdfOcr';
+import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
 import { questionProblems } from '@/lib/questionProblems';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
 import { getFormat, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
@@ -97,7 +98,12 @@ export default function AIQuestionAssistant() {
   const [status, setStatus] = useState('');
   const [problem, setProblem] = useState('');
   const [saving, setSaving] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [halted, setHalted] = useState<{ made: Candidate[]; notRead: number[]; file: File; all: Message[] } | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
   const [list, setListState] = useState<Candidate[]>(() => loadDraft(examId));
+  const messagesNow = useRef(messages);
+  messagesNow.current = messages;
   const listNow = useRef(list);
   const stop = useRef(new AbortController());
   const chatRow = useRef<string | null>(null);
@@ -121,7 +127,25 @@ export default function AIQuestionAssistant() {
   }, [examId]);
   const patch = (id: string, change: Partial<Candidate>) => setList((l) => l.map((c) => (c.id === id ? { ...c, ...change } : c)));
 
+  /** Takes questions out of the list, with a way back to the same places. */
+  const remove = (ids: string[], text: string) => {
+    const gone = listNow.current.map((c, i) => [i, c] as const).filter(([, c]) => ids.includes(c.id));
+    if (!gone.length) return setUndo(null);
+    setList((l) => l.filter((c) => !ids.includes(c.id)));
+    setUndo({ text, run: () => {
+      setList((l) => { const next = [...l]; gone.forEach(([i, c]) => next.splice(i, 0, c)); return next; });
+      setUndo(null);
+    } });
+  };
+  /** Adds the questions of a file, with a way back. */
+  const add = (made: Candidate[], file: string) => {
+    if (!made.length) return;
+    setList((l) => [...l, ...made]);
+    setUndo({ text: `${plural(made.length)} added from ${file}.`, run: () => remove(made.map((c) => c.id), `Questions from ${file} removed.`) });
+  };
+
   const chooseExam = (id: string) => {
+    setUndo(null);
     // Questions made before an exam was chosen go along to it.
     const loose = examId ? [] : listNow.current;
     if (!examId) localStorage.removeItem(draftKey(''));
@@ -212,12 +236,18 @@ export default function AIQuestionAssistant() {
   };
 
   const readFile = async (f: File, text: string, all: Message[]) => {
-    const { questions, failedPages, failedReason } = await extractQuestionsAccurate(f, {
+    setReading(true);
+    const { questions, failedPages, failedReason, stopped: early, notRead } = await extractQuestionsAccurate(f, {
       examId, signal: stop.current.signal, pages: pagesNamed(text),
       onProgress: (p) => setStatus(p.done < p.total ? `Reading ${f.name}: page ${p.done + 1} of ${p.total}` : p.message),
-    });
+    }).finally(() => setReading(false));
     const made = questions.map((q) => fromFile(q, f.name, marksFor(q.section_name || '', q.question_type)));
-    setList((l) => [...l, ...made]);
+    if (early) {
+      if (made.length) setHalted({ made, notRead, file: f, all });
+      else setProblem('Reading stopped. No question had been read yet.');
+      return all;
+    }
+    add(made, f.name);
     const open = made.filter((c) => !c.isValid).length;
     const lost = made.filter((c) => c.figureFailed).length;
     const reply = [
@@ -230,6 +260,22 @@ export default function AIQuestionAssistant() {
     setMessages(next);
     await remember(next);
     return next;
+  };
+
+  /** The answer to "save the questions already read?" */
+  const settle = (keep: boolean) => {
+    if (!halted) return;
+    const { made, notRead, file: f } = halted;
+    const left = `Page ${pageList(notRead)} ${notRead.length === 1 ? 'was' : 'were'} not read.`;
+    const say = (content: string) => { const next: Message[] = [...messagesNow.current, { role: 'assistant', content }]; setMessages(next); remember(next); };
+    const keepThem = () => {
+      add(made, f.name);
+      say(`Reading stopped. ${plural(made.length)} already read ${made.length === 1 ? 'is' : 'are'} in the list. ${left} To read the rest, attach the file again and write "pages ${pageList(notRead)}".`);
+    };
+    setHalted(null);
+    if (keep) return keepThem();
+    say(`Reading stopped. The ${plural(made.length)} already read ${made.length === 1 ? 'was' : 'were'} not saved.`);
+    setUndo({ text: `${plural(made.length)} from ${f.name} not saved.`, run: keepThem });
   };
 
   /** `shown` is the chat on the page; `all` is what the AI gets, when that is different. */
@@ -272,6 +318,7 @@ export default function AIQuestionAssistant() {
   const run = async (all: Message[], f: File | null) => {
     stop.current = new AbortController();
     setProblem('');
+    setUndo(null);
     setStatus('Thinking');
     try {
       if (f) {
@@ -319,6 +366,7 @@ export default function AIQuestionAssistant() {
       const n = await saveQuestions(examId, null, ready);
       const ids = new Set(chosen.map((c) => c.id));
       setList((l) => l.filter((c) => !ids.has(c.id)));
+      setUndo(null);
       toast.success(`${plural(n)} added to ${exam?.exam_name ?? 'the exam'}`);
     } catch (e) {
       toast.error((e as { message?: string })?.message || 'Could not save');
@@ -375,7 +423,8 @@ export default function AIQuestionAssistant() {
                   <div className={`max-w-[88%] rounded px-3 py-2 ${m.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted'}`}><ChatText text={m.content} /></div>
                 </div>
               ))}
-              {busy && <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{status}</p>}
+              {busy && <p className="flex items-center gap-2 text-muted-foreground"><Loader2 className="h-4 w-4 shrink-0 animate-spin" /><span className="min-w-0 break-words">{status}</span>
+                {reading && <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={() => stop.current.abort()}>Cancel reading</Button>}</p>}
               {problem && (
                 <div role="alert" className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2">
                   <p>{problem}</p>
@@ -409,6 +458,7 @@ export default function AIQuestionAssistant() {
           </section>
 
           <section aria-label="Questions to review" className="min-w-0 space-y-4">
+            {undo && <UndoBar undo={undo} disabled={busy || saving} onClose={() => setUndo(null)} />}
             {list.length === 0 ? (
               <div className="rounded border border-dashed p-8 text-center text-sm text-muted-foreground">Questions you ask for appear here, numbered. You can then write "make question 2 harder".</div>
             ) : (
@@ -421,7 +471,7 @@ export default function AIQuestionAssistant() {
                   </Button>
                 </div>
                 {list.map((c, i) => (
-                  <CandidateCard key={c.id} number={i + 1} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onRemove={() => setList((l) => l.filter((x) => x.id !== c.id))}
+                  <CandidateCard key={c.id} number={i + 1} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onRemove={() => remove([c.id], `Question ${i + 1} removed.`)}
                     onCheck={async () => {
                       stop.current = new AbortController();
                       try { await check([c.id]); } catch (e) { toast.error((e as Error).message); } finally { setStatus(''); }
@@ -432,6 +482,10 @@ export default function AIQuestionAssistant() {
           </section>
         </div>
       </div>
+      {halted && (
+        <StoppedReading count={halted.made.length} notRead={halted.notRead} onKeep={() => settle(true)} onDiscard={() => settle(false)}
+          onContinue={() => { setHalted(null); run(halted.all, halted.file); }} />
+      )}
     </AdminLayout>
   );
 }

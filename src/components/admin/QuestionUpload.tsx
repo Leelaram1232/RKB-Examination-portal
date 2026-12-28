@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useExamMarks } from '@/hooks/useExamMarks';
-import { extractQuestionsAccurate } from '@/lib/pdfOcr';
+import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
+import { StoppedReading, UndoBar, type Undo } from '@/components/admin/StoppedReading';
 import { StorageImage } from '@/lib/storageUrl';
 import { Upload, FileImage, FileText, Loader2, Check, Save, Edit, Trash2, AlertTriangle, CheckCircle, HelpCircle, StopCircle, Image } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -118,15 +119,32 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
   
   const abortControllerRef = useRef<AbortController | null>(null);
   const [ocrMessage, setOcrMessage] = useState<string | null>(null);
+  const [halted, setHalted] = useState<{ questions: OcrQuestion[]; notRead: number[]; file: File } | null>(null);
+  const [undo, setUndo] = useState<Undo | null>(null);
+
+  const review = useCallback((questions: OcrQuestion[]) => {
+    const mapped: ExtractedQuestion[] = questions.map((q) => ({ ...q, suggested_marks: examMarksRef.current }));
+    setExtractionStats({
+      total: mapped.length,
+      withAnswers: mapped.filter((q) => (q.question_type === 'MCQ' ? q.correct_option : q.correct_answer)).length,
+      flagged: mapped.filter((q) => (q.confidence_score || 0) > 0 && (q.confidence_score || 0) < 0.7).length,
+      withImages: mapped.filter((q) => q.has_image).length,
+    });
+    setExtractedQuestions(mapped);
+    setShowPreview(mapped.length > 0);
+    const lost = questions.filter((q) => q.picture_failed).map((q) => q.question_number);
+    if (lost.length) toast.warning(`The pictures of question ${lost.join(', ')} could not be stored. Add them by hand, or upload the file again.`);
+  }, []);
 
   // Page by page in the browser, with the real diagrams cut out
   const readPaper = useCallback(async (file: File) => {
     abortControllerRef.current = new AbortController();
     setIsExtracting(true);
+    setUndo(null);
     setProgress(5);
     setOcrMessage('Preparing pages...');
     try {
-      const { questions, failedPages, models } = await extractQuestionsAccurate(file, {
+      const { questions, failedPages, models, stopped, notRead } = await extractQuestionsAccurate(file, {
         examId,
         signal: abortControllerRef.current.signal,
         onProgress: (p) => {
@@ -135,33 +153,40 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
         },
       });
 
-      const mapped: ExtractedQuestion[] = questions.map((q) => ({ ...q }));
-      setExtractionStats({
-        total: mapped.length,
-        withAnswers: mapped.filter((q) => (q.question_type === 'MCQ' ? q.correct_option : q.correct_answer)).length,
-        flagged: mapped.filter((q) => (q.confidence_score || 0) > 0 && (q.confidence_score || 0) < 0.7).length,
-        withImages: mapped.filter((q) => q.has_image).length,
-      });
-      setExtractedQuestions(mapped.map((q) => ({ ...q, suggested_marks: examMarksRef.current })));
-      setShowPreview(mapped.length > 0);
+      if (stopped) {
+        if (questions.length) setHalted({ questions, notRead, file });
+        else toast.info('Reading stopped. No question had been read yet.');
+        return;
+      }
+      review(questions);
       setProgress(100);
 
-      if (mapped.length === 0) toast.error('No questions were found in this file.');
-      else toast.success(`Extracted ${mapped.length} questions (${mapped.filter((q) => q.has_image).length} with captured images) using ${models.join(', ')}`);
-      const lost = questions.filter((q) => q.picture_failed).map((q) => q.question_number);
-      if (lost.length) toast.warning(`The pictures of question ${lost.join(', ')} could not be stored. Add them by hand, or upload the file again.`);
+      if (questions.length === 0) toast.error('No questions were found in this file.');
+      else toast.success(`Extracted ${questions.length} questions (${questions.filter((q) => q.has_image).length} with captured images) using ${models.join(', ')}`);
       if (failedPages.length) {
         toast.warning(`Pages ${failedPages.join(', ')} could not be read. Upload the same file again to retry only those pages.`);
       }
     } catch (e: any) {
-      if (e?.name === 'AbortError') toast.info('Extraction cancelled');
-      else toast.error(e?.message || 'Extraction failed');
+      toast.error(e?.message || 'Extraction failed');
       setProgress(0);
     } finally {
       setIsExtracting(false);
       setOcrMessage(null);
     }
-  }, [examId]);
+  }, [examId, review]);
+
+  /** The answer to "save the questions already read?" */
+  const settle = (keep: boolean) => {
+    if (!halted) return;
+    const { questions, notRead, file } = halted;
+    setHalted(null);
+    if (keep) {
+      review(questions);
+      toast.info(`Page ${pageList(notRead)} ${notRead.length === 1 ? 'was' : 'were'} not read.`);
+    } else {
+      setUndo({ text: `${questions.length} question${questions.length === 1 ? '' : 's'} from ${file.name} not saved.`, run: () => { setUndo(null); review(questions); } });
+    }
+  };
 
   const handleFileUpload = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -208,7 +233,14 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
   };
 
   const handleDeleteQuestion = (index: number) => {
+    const gone = extractedQuestions[index];
     setExtractedQuestions(prev => prev.filter((_, i) => i !== index));
+    setShowPreview(extractedQuestions.length > 1);
+    setUndo({ text: `Question ${gone.question_number} removed.`, run: () => {
+      setExtractedQuestions(prev => [...prev.slice(0, index), gone, ...prev.slice(index)]);
+      setShowPreview(true);
+      setUndo(null);
+    } });
   };
 
   const handleImportQuestions = async () => {
@@ -281,6 +313,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
       setShowPreview(false);
       setExtractedQuestions([]);
       setExtractionStats(null);
+      setUndo(null);
       onQuestionsImported();
     } catch (error: any) {
       console.error('Import error:', error);
@@ -332,6 +365,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {undo && <UndoBar undo={undo} disabled={isImporting} onClose={() => setUndo(null)} />}
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-4">
               <Checkbox
@@ -479,10 +513,11 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
           </div>
 
           <div className="flex justify-between pt-4">
-            <Button variant="outline" onClick={() => {
+            <Button variant="outline" disabled={isImporting} onClick={() => {
+              const list = extractedQuestions;
               setShowPreview(false);
               setExtractedQuestions([]);
-              setExtractionStats(null);
+              setUndo({ text: `${list.length} question${list.length === 1 ? '' : 's'} not saved.`, run: () => { setExtractedQuestions(list); setShowPreview(true); setUndo(null); } });
             }}>
               Cancel
             </Button>
@@ -662,6 +697,11 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        {halted && (
+          <StoppedReading count={halted.questions.length} notRead={halted.notRead} onKeep={() => settle(true)} onDiscard={() => settle(false)}
+            onContinue={() => { setHalted(null); readPaper(halted.file); }} />
+        )}
+        {undo && !isExtracting && <UndoBar undo={undo} onClose={() => setUndo(null)} />}
         {isExtracting && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">

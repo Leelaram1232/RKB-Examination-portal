@@ -787,7 +787,8 @@ const QuestionManagement = () => {
               </TabsList>
             </div>
 
-            <TabsContent value="upload">
+            {/* Stays alive, so looking at the other tab does not stop the reading of a paper. */}
+            <TabsContent value="upload" forceMount className="data-[state=inactive]:hidden">
               <QuestionUpload 
                 examId={selectedExamId} 
                 onQuestionsImported={() => fetchExamAndQuestions(selectedExamId)} 
