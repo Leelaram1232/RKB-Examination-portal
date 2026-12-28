@@ -94,7 +94,7 @@ serve(async (req: Request): Promise<Response> => {
       room: roomName,
       roomJoin: true,
       canPublish: role === "student",
-      canSubscribe: true,
+      canSubscribe: role !== "student", // students must not see each other
     });
 
     // livekit-server-sdk v2: toJwt() returns a Promise

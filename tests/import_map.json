@@ -1,5 +1,6 @@
 {
   "imports": {
+    "@/lib/aiQuestions": "./stubs/empty.ts",
     "@/integrations/supabase/client": "./stubs/supabase-client.ts",
     "@/lib/supabase": "./stubs/callServer.ts"
   }

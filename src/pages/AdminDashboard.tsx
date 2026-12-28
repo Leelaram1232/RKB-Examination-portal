@@ -43,6 +43,16 @@ const AdminDashboard = () => {
     load();
   }, [now]);
 
+  // Once a day, when no exam is running: old camera pictures and old rows are deleted. See the exam-cleanup function.
+  const examRunning = data?.exams.some((e) => examStart(e.exam_date, e.exam_time) <= now && examEnd(e) >= now);
+  useEffect(() => {
+    const today = now.toDateString();
+    if (examRunning !== false || localStorage.getItem('rkb-cleanup') === today) return;
+    supabase.functions.invoke('exam-cleanup', { body: {} }).then(({ data: done }) => {
+      if (done?.success && !done.more) localStorage.setItem('rkb-cleanup', today);
+    });
+  }, [examRunning, now]);
+
   if (!data) return <AdminLayout title="Dashboard"><Loading /></AdminLayout>;
 
   const coming = data.exams.filter((e) => e.id in data.perExam).reverse();

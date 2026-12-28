@@ -28,6 +28,7 @@ Open the **portal** project in Supabase → SQL Editor. For each file: open it i
    8. `20261226000003_app_fees_and_public.sql` (not in the check; safe to run twice)
    9. `20261226000004_submit_at_end.sql` (not in the check; safe to run twice)
    10. `20261228000001_question_picture_storage.sql` (not in the check; safe to run twice)
+   11. `20261228000002_live_exam.sql` (not in the check; safe to run twice). Run it when no exam is going on, before the functions `proctoring-event`, `exam-cleanup`, `save-answer`, `exam-login`, `get-stream-token` and `analyze-faces`, and before the website.
 4. Run part 1 again. Every row must say **true**.
 5. Run **part 2**. It must return no rows.
 

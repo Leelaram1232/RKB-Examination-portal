@@ -1,13 +1,11 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useCallback, useState, type MutableRefObject } from 'react';
 import { Monitor } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { supabase } from '@/integrations/supabase/client';
-import { sendProctoringEvent } from '@/lib/proctoring';
+import { grab, type Frames } from '@/lib/proctoring';
 
 interface ScreenCaptureProps {
   isEnabled: boolean;
-  sessionId?: string;
-  captureInterval?: number; // in milliseconds
+  frames: MutableRefObject<Frames>;
   /** Called when the student stops sharing their screen mid-exam. */
   onViolation?: (type: string) => void;
   /** True while the browser's share-picker is open (focus loss there is not a violation). */
@@ -17,19 +15,16 @@ interface ScreenCaptureProps {
 /**
  * Real screen capture via getDisplayMedia (previously this drew placeholder text
  * on a blank canvas). The student must share their ENTIRE screen; the exam is
- * covered by a blocking prompt until they do. Frames are uploaded to the private
- * proctoring-snapshots bucket under screen/<session_id>/.
+ * covered by a blocking prompt until they do. The page sends a picture every minute.
  */
 export const ScreenCapture = ({
   isEnabled,
-  sessionId,
-  captureInterval = 30000,
+  frames,
   onViolation,
   onPickerOpenChange,
 }: ScreenCaptureProps) => {
   const streamRef = useRef<MediaStream | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isSharing, setIsSharing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const supported = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;
@@ -81,48 +76,11 @@ export const ScreenCapture = ({
     }
   }, [onPickerOpenChange, onViolation, stopStream]);
 
-  const captureScreen = useCallback(async () => {
-    const video = videoRef.current;
-    if (!sessionId || !streamRef.current || !video || !video.videoWidth) return;
-
-    try {
-      if (!canvasRef.current) canvasRef.current = document.createElement('canvas');
-      const canvas = canvasRef.current;
-      const scale = Math.min(1, 1280 / video.videoWidth);
-      canvas.width = Math.round(video.videoWidth * scale);
-      canvas.height = Math.round(video.videoHeight * scale);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.6));
-      if (!blob) return;
-
-      const filePath = `screen/${sessionId}/${Date.now()}.jpg`;
-      const { error: uploadError } = await supabase.storage
-        .from('proctoring-snapshots')
-        .upload(filePath, blob, { contentType: 'image/jpeg', upsert: false });
-
-      if (uploadError) {
-        console.error('Screen capture upload error:', uploadError);
-        return;
-      }
-
-      await sendProctoringEvent(sessionId, 'screen', { path: filePath });
-    } catch (e) {
-      console.error('Error capturing screen:', e);
-    }
-  }, [sessionId]);
-
   useEffect(() => {
-    if (!isEnabled || !sessionId || !isSharing) return;
-    const initial = setTimeout(captureScreen, 3000);
-    const interval = setInterval(captureScreen, captureInterval);
-    return () => {
-      clearTimeout(initial);
-      clearInterval(interval);
-    };
-  }, [isEnabled, sessionId, isSharing, captureInterval, captureScreen]);
+    const shared = frames.current;
+    shared.screen = () => (streamRef.current ? grab(videoRef.current, 1280, 0.5) : null);
+    return () => { delete shared.screen; };
+  }, [frames]);
 
   // Stop sharing when the exam page unmounts
   useEffect(() => () => stopStream(), [stopStream]);

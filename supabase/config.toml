@@ -62,3 +62,6 @@ verify_jwt = false
 
 [functions.generate-questions]
 verify_jwt = false
+
+[functions.exam-cleanup]
+verify_jwt = false

@@ -132,7 +132,7 @@ const ExamDetail = () => {
     ['Marks', `${exam.total_marks} total${exam.passing_marks ? `, ${exam.passing_marks} to pass` : ''}`],
     ['Negative marking', exam.negative_marking ? (exam.negative_mark_value ? `${exam.negative_mark_value} for each wrong answer` : 'Yes') : 'No'],
     ['Eligible', eligible || 'Everyone'],
-    ['Camera check', exam.proctoring_enabled ? `On. After ${exam.max_violations || 3} violations the exam is ${exam.auto_submit_on_violations !== false ? 'submitted automatically' : 'blocked until you allow it'}` : 'Off'],
+    ['Camera check', exam.proctoring_enabled ? `On. After ${exam.max_violations || 3} violations the exam is ${exam.auto_submit_on_violations !== false ? 'submitted automatically' : 'paused until you allow it'}` : 'Off'],
     ...(exam.description ? [['Description', exam.description] as [string, ReactNode]] : []),
     ...(exam.instructions ? [['Instructions', exam.instructions] as [string, ReactNode]] : []),
   ];
@@ -140,7 +140,7 @@ const ExamDetail = () => {
     ['Questions', `/admin/questions?exam=${id}`],
     ['Registrations', `/admin/registrations?exam=${id}`],
     ['Students writing', `/admin/exams/${id}/sessions`],
-    ['Live cameras', `/admin/exams/${id}/monitoring`],
+    ['Live exam', `/admin/exams/${id}/monitoring`],
     ['Results', `/admin/results/${id}`],
   ];
 

@@ -77,7 +77,8 @@ const examSchema = z.object({
   is_active: z.boolean().default(true),
   proctoring_enabled: z.boolean().default(false),
   max_violations: z.coerce.number().min(1).max(10).default(3),
-  auto_submit_on_violations: z.boolean().default(true),
+  auto_submit_on_violations: z.boolean().default(false),
+  auto_warnings: z.boolean().default(true),
   voice_monitoring_enabled: z.boolean().default(false),
   screen_recording_enabled: z.boolean().default(false),
   liberty_level: z.enum(['strict', 'moderate', 'relaxed']).default('moderate'),
@@ -145,7 +146,8 @@ const ExamForm = () => {
       is_active: true,
       proctoring_enabled: false,
       max_violations: 3,
-      auto_submit_on_violations: true,
+      auto_submit_on_violations: false,
+      auto_warnings: true,
       voice_monitoring_enabled: false,
       screen_recording_enabled: false,
       liberty_level: 'moderate',
@@ -281,6 +283,7 @@ const ExamForm = () => {
             proctoring_enabled: data.proctoring_enabled || false,
             max_violations: data.max_violations || 3,
             auto_submit_on_violations: data.auto_submit_on_violations ?? true,
+            auto_warnings: (data as { auto_warnings?: boolean }).auto_warnings ?? true,
             voice_monitoring_enabled: (data as any).voice_monitoring_enabled || false,
             screen_recording_enabled: (data as any).screen_recording_enabled || false,
             liberty_level: ((data as any).liberty_level as 'strict' | 'moderate' | 'relaxed') || 'moderate',
@@ -363,6 +366,7 @@ const ExamForm = () => {
       proctoring_enabled: data.proctoring_enabled,
       max_violations: data.max_violations,
       auto_submit_on_violations: data.auto_submit_on_violations,
+      auto_warnings: data.auto_warnings,
       voice_monitoring_enabled: data.voice_monitoring_enabled,
       screen_recording_enabled: data.screen_recording_enabled,
       liberty_level: data.liberty_level,
@@ -1028,6 +1032,22 @@ const ExamForm = () => {
                   <div className="space-y-4">
                     <FormField
                       control={form.control}
+                      name="auto_warnings"
+                      render={({ field }) => (
+                        <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0">
+                          <div className="space-y-0.5">
+                            <FormLabel>Automatic warnings</FormLabel>
+                            <FormDescription>
+                              On: the computer warns students, and you can send warnings too. Off: only you warn them. What the computer notices is shown to you on the Live exam page.
+                            </FormDescription>
+                          </div>
+                          <FormControl><Switch checked={field.value} onCheckedChange={field.onChange} /></FormControl>
+                        </FormItem>
+                      )}
+                    />
+
+                    <FormField
+                      control={form.control}
                       name="max_violations"
                       render={({ field }) => (
                         <FormItem>
@@ -1036,7 +1056,7 @@ const ExamForm = () => {
                             <Input type="number" min={1} max={10} className="w-28" {...field} />
                           </FormControl>
                           <FormDescription>
-                            Switching tabs, leaving full screen and camera or voice alerts each give one warning.
+                            Switching tabs, leaving full screen, a phone or a second person count at once. Looking away and noise first give a reminder, then a warning that does not count.
                           </FormDescription>
                           <FormMessage />
                         </FormItem>
@@ -1051,7 +1071,7 @@ const ExamForm = () => {
                           <div className="space-y-0.5">
                             <FormLabel>Submit the exam after the last warning</FormLabel>
                             <FormDescription>
-                              Off: the exam is blocked, and you can unblock it from Students writing.
+                              Off: the exam is paused until you allow it on the Live exam page. The time stands still.
                             </FormDescription>
                           </div>
                           <FormControl>
@@ -1076,7 +1096,7 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel>Camera</FormLabel>
                           <FormDescription>
-                            Monitor students via webcam and detect head movement during exam
+                            Notices a missing face, looking away, a second person and phones. You get a picture every half minute and can watch live.
                           </FormDescription>
                         </div>
                         <FormControl>
@@ -1118,7 +1138,7 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel>Screen sharing</FormLabel>
                           <FormDescription>
-                            Capture periodic screenshots
+                            Students share their screen. You get a picture every minute.
                           </FormDescription>
                         </div>
                         <FormControl>

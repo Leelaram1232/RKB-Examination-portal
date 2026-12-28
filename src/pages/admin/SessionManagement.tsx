@@ -25,16 +25,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { toast } from 'sonner';
 import { Json } from '@/integrations/supabase/types';
@@ -43,6 +33,9 @@ import { downloadCsv } from '@/lib/csv';
 import { examSessions } from '@/lib/rows';
 import { Loading } from '@/components/Loading';
 import { Figures } from '@/components/admin/Figures';
+import { MessageStudents } from '@/components/admin/MessageStudents';
+import { StudentRecord } from '@/components/admin/StudentRecord';
+import { allowExam, tellStudent } from '@/lib/liveExam';
 
 interface ExamSession {
   id: string;
@@ -51,6 +44,7 @@ interface ExamSession {
   end_time: string | null;
   is_completed: boolean;
   is_auto_submitted: boolean;
+  is_blocked: boolean | null;
   violation_count: number;
   proctoring_violations: Json;
   exam_status: string | null;
@@ -72,16 +66,6 @@ interface Exam {
   auto_submit_on_violations: boolean;
 }
 
-const PREDEFINED_MESSAGES = [
-  { title: 'Look at the screen', content: 'Please keep your face towards the screen. Looking away is counted as a warning.' },
-  { title: 'Eyes down for long', content: 'You have been looking down for a long time. Notes and books are not allowed. Please look at the screen.' },
-  { title: 'Face not visible', content: 'Your face is not clearly visible. Please sit in front of the camera with light on your face.' },
-  { title: 'Another person', content: 'Another person is visible on your camera. Only you may be in the room during the exam.' },
-  { title: 'Phone or other device', content: 'A phone or another device is visible. Please remove it from your desk now.' },
-  { title: 'Talking', content: 'We can hear talking. Please stay silent until the exam is over.' },
-  { title: 'Last warning', content: 'This is your last warning. If it happens again, your exam will be ended.' },
-];
-
 const SessionManagement = () => {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
@@ -96,12 +80,6 @@ const SessionManagement = () => {
   
   // Message feature states
   const [selectedSessions, setSelectedSessions] = useState<string[]>([]);
-  const [showMessageDialog, setShowMessageDialog] = useState(false);
-  const [selectedMessageIndex, setSelectedMessageIndex] = useState<number | string>('');
-  const [customMessage, setCustomMessage] = useState('');
-  const [messageTarget, setMessageTarget] = useState<'selected' | 'individual' | 'all'>('individual');
-  const [individualTargetId, setIndividualTargetId] = useState<string | null>(null);
-
   const fetchData = async () => {
     if (!examId) return;
 
@@ -118,7 +96,7 @@ const SessionManagement = () => {
         setExam(examData);
       }
 
-      setSessions((await examSessions(examId, 'id, registration_id, start_time, end_time, is_completed, is_auto_submitted, violation_count, proctoring_violations, exam_status, submitted_at')) as ExamSession[]);
+      setSessions((await examSessions(examId, 'id, registration_id, start_time, end_time, is_completed, is_auto_submitted, is_blocked, violation_count, proctoring_violations, exam_status, submitted_at')) as ExamSession[]);
     } catch (error) {
       console.error('[SessionManagement] Fatal error in fetchData:', error);
       toast.error('Failed to load exam sessions');
@@ -130,15 +108,8 @@ const SessionManagement = () => {
   useEffect(() => {
     fetchData();
 
-    // Subscribe to real-time updates for violations
-    const channel = supabase
-      .channel('session-mgmt-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'exam_sessions' }, () => fetchData())
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    const timer = setInterval(() => { if (!document.hidden) fetchData(); }, 20_000);
+    return () => clearInterval(timer);
   }, [examId, navigate]);
 
   const handleAllowContinue = async () => {
@@ -206,19 +177,8 @@ const SessionManagement = () => {
         throw new Error(data?.error || 'Submission failed');
       }
 
-      // Signal the student's browser to submit and close immediately
-      try {
-        const channel = supabase.channel(`exam_messages_${examId}`);
-        await channel.send({
-          type: 'broadcast',
-          event: 'force_end',
-          payload: {
-            sessionId: selectedSession.id
-          }
-        });
-      } catch (broadcastErr) {
-        console.warn('Failed to send force_end broadcast:', broadcastErr);
-      }
+      // The student's page asks the server and closes the exam at once
+      await tellStudent(selectedSession.id);
 
       toast.success('Exam has been ended for this student and results calculated');
       fetchData();
@@ -263,58 +223,14 @@ const SessionManagement = () => {
     }
   };
 
-  const handleSendMessage = async () => {
-    let targetIds: string[] = [];
-    if (messageTarget === 'individual' && individualTargetId) {
-      targetIds = [individualTargetId];
-    } else if (messageTarget === 'selected') {
-      targetIds = selectedSessions;
-    } else if (messageTarget === 'all') {
-      targetIds = activeSessions.map(s => s.id);
-    }
+  const [messageTo, setMessageTo] = useState<{ id: string; name: string }[] | null>(null);
+  const person = (s: ExamSession) => ({ id: s.id, name: s.registration.student.full_name });
 
-    if (targetIds.length === 0) {
-      toast.error('No students selected to send message');
-      return;
-    }
-
-    let finalMessage = customMessage;
-    if (typeof selectedMessageIndex === 'number') {
-      finalMessage = PREDEFINED_MESSAGES[selectedMessageIndex].content;
-    }
-
-    if (!finalMessage.trim()) {
-      toast.error('Message content cannot be empty');
-      return;
-    }
-
-    setIsProcessing(true);
-    
+  const handleAllow = async (s: ExamSession) => {
     try {
-      // Use Supabase realtime broadcast to send messages instantly
-      const channel = supabase.channel(`exam_messages_${examId}`);
-      await channel.send({
-        type: 'broadcast',
-        event: 'admin_msg',
-        payload: {
-          sessionIds: targetIds,
-          message: finalMessage
-        }
-      });
-      
-      toast.success(`Message sent to ${targetIds.length} student(s)`);
-      setShowMessageDialog(false);
-      setCustomMessage('');
-      setSelectedMessageIndex('');
-      if (messageTarget === 'selected') {
-        setSelectedSessions([]);
-      }
-    } catch (error) {
-      console.error('Error sending message:', error);
-      toast.error('Failed to send message');
-    } finally {
-      setIsProcessing(false);
-    }
+      if (await allowExam(s.id)) toast.success(`${person(s).name} can continue`);
+      fetchData();
+    } catch (e) { toast.error((e as Error).message); }
   };
 
   const getStatusBadge = (session: ExamSession) => {
@@ -326,6 +242,9 @@ const SessionManagement = () => {
     }
     if (session.is_completed) {
       return <Badge className="bg-success/10 text-success">Completed</Badge>;
+    }
+    if (session.is_blocked) {
+      return <Badge className="bg-warning">Paused</Badge>;
     }
     if (session.start_time) {
       return <Badge className="bg-muted text-foreground">Writing</Badge>;
@@ -353,16 +272,16 @@ const SessionManagement = () => {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => {
-              setIndividualTargetId(session.id);
-              setMessageTarget('individual');
-              setShowMessageDialog(true);
-            }}
+            onClick={() => setMessageTo([person(session)])}
             className={isMobile ? "flex-1 text-xs px-2" : ""}
           >
             <MessageSquare className="w-4 h-4 mr-1" />
             Message
           </Button>
+        )}
+
+        {session.is_blocked && !session.is_completed && (
+          <Button size="sm" onClick={() => handleAllow(session)} className={isMobile ? "flex-1 text-xs px-2" : ""}>Allow to continue</Button>
         )}
 
         {session.is_completed && (
@@ -430,7 +349,7 @@ const SessionManagement = () => {
       <div className="space-y-6">
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}`}><ArrowLeft className="mr-1.5 h-4 w-4" />Exam details</Link></Button>
-          <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}/monitoring`}>Live cameras</Link></Button>
+          <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}/monitoring`}>Live exam</Link></Button>
         </div>
 
         <Figures items={[['Started', sessions.length], ['Writing now', activeSessions.length], ['Submitted for violations', autoSubmittedSessions.length], ['Violations allowed', exam?.max_violations || 3]]} />
@@ -519,10 +438,7 @@ const SessionManagement = () => {
             <div className="flex flex-wrap gap-2 w-full sm:w-auto">
               <Button 
                 variant="outline" 
-                onClick={() => {
-                  setMessageTarget('selected');
-                  setShowMessageDialog(true);
-                }}
+                onClick={() => setMessageTo(activeSessions.filter((s) => selectedSessions.includes(s.id)).map(person))}
                 disabled={selectedSessions.length === 0}
                 className="gap-2 flex-1 sm:flex-none"
               >
@@ -725,128 +641,10 @@ const SessionManagement = () => {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Violations Detail Dialog */}
-      <Dialog open={showViolationsDialog} onOpenChange={setShowViolationsDialog}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Violation Details</DialogTitle>
-            <DialogDescription>
-              Violations recorded for {selectedSession?.registration.student.full_name}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="flex justify-between items-center p-4 bg-muted rounded-lg">
-              <span className="font-medium">Total Violations:</span>
-              <Badge variant="destructive" className="text-lg px-3 py-1">
-                {selectedSession?.violation_count || 0}
-              </Badge>
-            </div>
-            
-            {selectedSession?.proctoring_violations && Array.isArray(selectedSession.proctoring_violations) && (
-              <div className="space-y-2">
-                <h4 className="font-medium">Violation Log:</h4>
-                <div className="max-h-60 overflow-y-auto space-y-2">
-                  {(selectedSession.proctoring_violations as any[]).map((violation, index) => (
-                    <div key={index} className="p-3 border rounded-lg text-sm">
-                      <div className="flex justify-between">
-                        <span className="font-medium">
-                          {violation.type || 'Violation'}
-                          {violation.counted === false && (
-                            <span className="ml-2 text-xs font-normal text-warning">auto-warning · not counted</span>
-                          )}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {violation.timestamp ? format(new Date(violation.timestamp), 'PPp') : 'N/A'}
-                        </span>
-                      </div>
-                      {violation.details && (
-                        <p className="text-xs text-muted-foreground mt-1">{violation.details}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-            
-            {(!selectedSession?.proctoring_violations || 
-              !Array.isArray(selectedSession.proctoring_violations) || 
-              selectedSession.proctoring_violations.length === 0) && (
-              <p className="text-muted-foreground text-center py-4">
-                No detailed violation log available
-              </p>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Send Message Dialog */}
-      <Dialog open={showMessageDialog} onOpenChange={setShowMessageDialog}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Send Message to Student(s)</DialogTitle>
-            <DialogDescription>
-              {messageTarget === 'individual' && 'Send an instant popup message to the selected student.'}
-              {messageTarget === 'selected' && `Send an instant popup message to ${selectedSessions.length} selected student(s).`}
-              {messageTarget === 'all' && `Send an instant popup message to all ${activeSessions.length} active student(s).`}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-6 py-4">
-            <div className="space-y-4">
-              <Label className="text-base font-semibold">Select a predefined message</Label>
-              <RadioGroup 
-                value={selectedMessageIndex.toString()} 
-                onValueChange={(val) => {
-                  setSelectedMessageIndex(val === 'custom' ? 'custom' : parseInt(val));
-                  if (val !== 'custom') setCustomMessage('');
-                }}
-                className="grid grid-cols-1 md:grid-cols-2 gap-4"
-              >
-                {PREDEFINED_MESSAGES.map((msg, index) => (
-                  <div key={index} className="flex items-start space-x-2 p-3 border rounded-lg bg-card hover:bg-accent/50 cursor-pointer" onClick={() => {
-                    setSelectedMessageIndex(index);
-                    setCustomMessage('');
-                  }}>
-                    <RadioGroupItem value={index.toString()} id={`msg-${index}`} className="mt-1" />
-                    <Label htmlFor={`msg-${index}`} className="flex-1 cursor-pointer">
-                      <p className="font-semibold">{msg.title}</p>
-                      <p className="text-xs text-muted-foreground whitespace-pre-wrap mt-1">{msg.content}</p>
-                    </Label>
-                  </div>
-                ))}
-                
-                <div className="flex items-start space-x-2 p-3 border rounded-lg bg-card hover:bg-accent/50 cursor-pointer" onClick={() => setSelectedMessageIndex('custom')}>
-                  <RadioGroupItem value="custom" id="msg-custom" className="mt-1" />
-                  <Label htmlFor="msg-custom" className="flex-1 cursor-pointer">
-                    <p className="font-semibold">Custom Message</p>
-                    <p className="text-xs text-muted-foreground mt-1">Write your own message</p>
-                  </Label>
-                </div>
-              </RadioGroup>
-            </div>
-
-            {selectedMessageIndex === 'custom' && (
-              <div className="space-y-2">
-                <Label>Custom Message Content</Label>
-                <Textarea 
-                  value={customMessage}
-                  onChange={(e) => setCustomMessage(e.target.value)}
-                  placeholder="Enter your message here..."
-                  className="min-h-[100px]"
-                />
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-4">
-              <Button variant="outline" onClick={() => setShowMessageDialog(false)} disabled={isProcessing}>
-                Cancel
-              </Button>
-              <Button onClick={handleSendMessage} disabled={isProcessing}>
-                {isProcessing ? 'Sending...' : 'Send Message'}
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {showViolationsDialog && selectedSession && (
+        <StudentRecord sessionId={selectedSession.id} name={person(selectedSession).name} onClose={() => setShowViolationsDialog(false)} onChange={fetchData} />
+      )}
+      {messageTo && <MessageStudents to={messageTo} onClose={() => setMessageTo(null)} onSent={() => setSelectedSessions([])} />}
     </AdminLayout>
   );
 };

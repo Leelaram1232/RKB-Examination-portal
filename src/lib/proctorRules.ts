@@ -2,7 +2,8 @@
  * Automatic proctoring rules (pure logic, no browser APIs — unit-testable).
  *
  * Turns per-frame observations from the on-device detector into escalating actions:
- *   nudge     -> soft on-screen warning to the student (NOT counted)
+ *   nudge     -> reminder on the screen (NOT counted)
+ *   accept    -> the student has to accept a warning (NOT counted, the first time it goes on)
  *   violation -> counted violation (existing max-violations policy applies)
  *   clear     -> condition resolved, hide the nudge
  *
@@ -28,7 +29,7 @@ export interface Observation {
 }
 
 export interface ProctorAction {
-  kind: 'nudge' | 'violation' | 'clear';
+  kind: 'nudge' | 'accept' | 'violation' | 'clear';
   category: Category;
   type: string;
   message: string;
@@ -47,15 +48,17 @@ export const PROFILES: Record<Sensitivity, Profile> = {
   relaxed: { persistMs: { no_face: 8000, looking_away: 8000, multiple_people: 3000, phone: 0 }, yawDev: 0.22, pitchDev: 0.17, phoneHits: 3 },
 };
 
-const TEXT: Record<Category, { type: string; nudge: string; violation: string }> = {
+const TEXT: Record<Category, { type: string; nudge: string; accept?: string; violation: string }> = {
   no_face: {
     type: 'Face Not Visible',
     nudge: "We can't see your face. Please sit in front of the camera.",
+    accept: 'Your face was not visible for some time. Stay in front of the camera.',
     violation: 'Your face was not visible for too long. This has been recorded as a violation.',
   },
   looking_away: {
     type: 'Looking Away Detected',
     nudge: 'Please look at your screen.',
+    accept: 'You looked away from the screen for some time. Keep looking at your screen.',
     violation: 'You kept looking away from the screen. This has been recorded as a violation.',
   },
   multiple_people: {
@@ -79,6 +82,8 @@ const NUDGES_BEFORE_DIRECT_VIOLATION = 2;
 const VIOLATION_COOLDOWN_MS = 20_000;
 /** A nudged condition that persists this many times longer than persistMs becomes a violation. */
 const ESCALATE_FACTOR = 2.5;
+/** After an accepted warning, the same thing within this time is counted. */
+const ACCEPTED_FOR_MS = 10 * 60_000;
 
 export function normalizeSensitivity(v: unknown): Sensitivity {
   return v === 'strict' || v === 'relaxed' ? v : 'moderate';
@@ -100,6 +105,7 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
   const escalated: Partial<Record<Category, boolean>> = {};
   const nudgeTimes: Record<Category, number[]> = { no_face: [], looking_away: [], multiple_people: [], phone: [] };
   const lastViolation: Partial<Record<Category, number>> = {};
+  const lastAccept: Partial<Record<Category, number>> = {};
   let phoneStreak = 0;
   let lastPersons = 0;
 
@@ -152,7 +158,15 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
       const shouldCount =
         CRITICAL.includes(c) || (nudged[c] && held >= p.persistMs[c] * ESCALATE_FACTOR) || (!nudged[c] && repeatOffender);
 
-      if (shouldCount && !coolingDown) {
+      const accepted = lastAccept[c] !== undefined && o.t - (lastAccept[c] as number) < ACCEPTED_FOR_MS;
+
+      if (shouldCount && TEXT[c].accept && !accepted) {
+        out.push({ kind: 'accept', category: c, type: TEXT[c].type, message: TEXT[c].accept as string });
+        lastAccept[c] = o.t;
+        since[c] = o.t; // it goes on as long again: then it is counted
+        nudged[c] = true;
+        nudgeTimes[c] = [];
+      } else if (shouldCount && !coolingDown) {
         out.push({ kind: 'violation', category: c, type: TEXT[c].type, message: TEXT[c].violation });
         lastViolation[c] = o.t;
         escalated[c] = true;

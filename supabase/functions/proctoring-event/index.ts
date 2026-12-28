@@ -1,21 +1,18 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { jpegBytes, PICTURES } from '../_shared/pictures.ts';
 
 /**
  * proctoring-event
  *
- * Students take the exam without a Supabase login, so RLS blocks their browser
- * from writing to exam_sessions. All proctoring reads/writes go through this
- * function, which validates the session id and only touches proctoring columns.
+ * Students write the exam without a Supabase login, so their browser cannot touch the
+ * database itself. The session id is the key.
  *
- * Body: { session_id, action, ...payload }
- *   status            -> returns block/violation state (used on load and while blocked)
- *   heartbeat         -> heartbeat_at
- *   camera_heartbeat  -> camera_heartbeat_at, camera_status ('active'|'disconnected')
- *   snapshot          -> latest_snapshot_url  (path must be "<session_id>/...")
- *   screen            -> latest_screen_url    (path must be "screen/<session_id>/...")
- *   violation         -> appends { type, details, timestamp } and increments violation_count
- *   warning           -> appends { type, details, timestamp, counted:false } (automatic nudge, not counted)
- *   block             -> is_blocked = true, blocked_at = now
+ * Body: { session_id, action, ... }
+ *   pulse      { camera_ok, picture?, screen?, read? } "I am here", every half minute. Gives the state of the exam, the
+ *                                                     time left and the teacher's messages. `read`: ids of messages read.
+ *   violation  { id, type, details?, picture? }        counted. The last one pauses the exam (exam_record in the database).
+ *   warning    { id, type, details?, picture? }        in the record, not counted
+ *   status, heartbeat, camera_heartbeat, block         for exam pages opened before the update
  */
 
 const corsHeaders = {
@@ -27,7 +24,6 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_VIOLATION_RECORDS = 200;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
@@ -35,116 +31,68 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => null);
-    const sessionId = String(body?.session_id || '');
+    const session = String(body?.session_id || '');
     const action = String(body?.action || '');
+    if (!UUID_RE.test(session) || !action) return json({ success: false, error: 'session_id and action are required' }, 400);
 
-    if (!UUID_RE.test(sessionId) || !action) {
-      return json({ success: false, error: 'session_id and action are required' }, 400);
-    }
-
-    const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
-
-    const { data: session, error } = await supabase
-      .from('exam_sessions')
-      .select('id, is_completed, is_blocked, exam_status, violation_count, proctoring_violations')
-      .eq('id', sessionId)
-      .maybeSingle();
-
-    if (error) {
-      console.error('[proctoring-event] lookup failed:', error.message);
-      return json({ success: false, error: 'Session lookup failed' }, 500);
-    }
-    if (!session) return json({ success: false, error: 'Session not found' }, 404);
-
-    if (action === 'status') {
-      return json({
-        success: true,
-        is_blocked: !!session.is_blocked,
-        is_completed: !!session.is_completed,
-        exam_status: session.exam_status,
-        violation_count: session.violation_count || 0,
-        proctoring_violations: Array.isArray(session.proctoring_violations) ? session.proctoring_violations : [],
-      });
-    }
-
-    // No writes once the exam is finished
-    if (session.is_completed || session.exam_status === 'finally_submitted' || session.exam_status === 'terminated_by_admin') {
-      return json({ success: false, error: 'Session already completed' }, 409);
-    }
-
-    const now = new Date().toISOString();
-    let update: Record<string, unknown> = {};
-    let extra: Record<string, unknown> = {};
+    const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+    const store = async (name: string, bytes: Uint8Array) => {
+      const { error } = await db.storage.from(PICTURES).upload(`${session}/${name}`, bytes, { contentType: 'image/jpeg', upsert: true, cacheControl: '0' });
+      if (error) console.error('[proctoring-event] picture not stored:', error.message);
+      return !error;
+    };
+    const answer = (data: Record<string, unknown> | null, error: { message: string } | null) => {
+      if (error) {
+        console.error(`[proctoring-event] ${action} failed:`, error.message);
+        return json({ success: false, error: 'The exam server is not ready' }, 500);
+      }
+      return data ? json({ success: true, ...data }) : json({ success: false, error: 'Session not found' }, 404);
+    };
 
     switch (action) {
+      case 'pulse':
       case 'heartbeat':
-        update = { heartbeat_at: now };
-        break;
-
       case 'camera_heartbeat': {
-        const status = body?.camera_status === 'active' ? 'active' : 'disconnected';
-        update = { camera_heartbeat_at: now, camera_status: status };
-        break;
+        const picture = jpegBytes(body.picture);
+        const screen = jpegBytes(body.screen);
+        const read = Array.isArray(body.read) ? body.read.filter((id: unknown) => UUID_RE.test(String(id))).slice(0, 50) : null;
+        const camera = typeof body.camera_ok === 'boolean' ? body.camera_ok : body.camera_status ? body.camera_status === 'active' : null;
+        const { data, error } = await db.rpc('exam_pulse', { p_session: session, p_camera: camera, p_picture: !!picture, p_screen: !!screen, p_read: read?.length ? read : null });
+        // Only after the database knows the session, so strangers cannot fill the folder.
+        if (data && !data.is_completed) await Promise.all([picture && store('live.jpg', picture), screen && store('screen.jpg', screen)]);
+        return answer(data, error);
       }
 
-      case 'snapshot': {
-        const path = String(body?.path || '');
-        if (!path.startsWith(`${sessionId}/`) || path.length > 200) {
-          return json({ success: false, error: 'Invalid snapshot path' }, 400);
-        }
-        update = { latest_snapshot_url: path, snapshot_updated_at: now };
-        break;
-      }
-
-      case 'screen': {
-        const path = String(body?.path || '');
-        if (!path.startsWith(`screen/${sessionId}/`) || path.length > 200) {
-          return json({ success: false, error: 'Invalid screen path' }, 400);
-        }
-        update = { latest_screen_url: path };
-        break;
-      }
-
-      case 'violation': {
-        const type = String(body?.type || 'unknown').slice(0, 60);
-        const details = body?.details != null ? String(body.details).slice(0, 300) : undefined;
-        const list = Array.isArray(session.proctoring_violations) ? session.proctoring_violations : [];
-        const record: Record<string, unknown> = { type, timestamp: now };
-        if (details) record.details = details;
-        const nextList = [...list, record].slice(-MAX_VIOLATION_RECORDS);
-        const nextCount = (session.violation_count || 0) + 1;
-        update = { violation_count: nextCount, proctoring_violations: nextList };
-        extra = { violation_count: nextCount, proctoring_violations: nextList };
-        break;
-      }
-
-      // Automatic on-screen warning shown to the student: logged for the admin
-      // timeline but NOT counted towards max_violations.
+      case 'violation':
       case 'warning': {
-        const type = String(body?.type || 'Warning').slice(0, 60);
-        const details = body?.details != null ? String(body.details).slice(0, 300) : undefined;
-        const list = Array.isArray(session.proctoring_violations) ? session.proctoring_violations : [];
-        const record: Record<string, unknown> = { type, timestamp: now, counted: false };
-        if (details) record.details = details;
-        update = { proctoring_violations: [...list, record].slice(-MAX_VIOLATION_RECORDS) };
-        break;
+        const id = String(body.id || crypto.randomUUID()).replace(/[^\w-]/g, '').slice(0, 40);
+        const record: Record<string, unknown> = { id, type: String(body.type || 'Warning').slice(0, 60) };
+        if (body.details != null) record.details = String(body.details).slice(0, 300);
+        const picture = jpegBytes(body.picture);
+        if (picture) {
+          const { data: state } = await db.rpc('exam_state', { p_session: session });
+          const name = `v_${Date.now()}_${id}.jpg`;
+          if (state && !state.is_completed && await store(name, picture)) record.picture = name;
+        }
+        const { data, error } = await db.rpc('exam_record', { p_session: session, p_record: record, p_counted: action === 'violation' });
+        return answer(data, error);
       }
 
-      case 'block':
-        update = { is_blocked: true, blocked_at: now };
-        break;
+      case 'status': {
+        const { data, error } = await db.rpc('exam_state', { p_session: session });
+        return answer(data, error);
+      }
+
+      case 'block': {
+        const { error } = await db.from('exam_sessions')
+          .update({ is_blocked: true, blocked_at: new Date().toISOString(), block_reason: 'warnings' })
+          .eq('id', session).eq('is_completed', false).eq('is_blocked', false);
+        return error ? answer(null, error) : json({ success: true });
+      }
 
       default:
         return json({ success: false, error: `Unknown action: ${action}` }, 400);
     }
-
-    const { error: updateError } = await supabase.from('exam_sessions').update(update).eq('id', sessionId);
-    if (updateError) {
-      console.error(`[proctoring-event] ${action} update failed:`, updateError.message);
-      return json({ success: false, error: 'Update failed' }, 500);
-    }
-
-    return json({ success: true, ...extra });
   } catch (e) {
     console.error('[proctoring-event] unexpected error:', e instanceof Error ? e.message : e);
     return json({ success: false, error: 'Internal error' }, 500);

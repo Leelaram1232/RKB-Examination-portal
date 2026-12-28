@@ -5,7 +5,7 @@ import { rememberLocalPreview } from '@/lib/storageUrl';
 import type { QuestionToSave } from '@/lib/saveQuestions';
 import type { QuestionType } from '../../supabase/functions/_shared/examFormats';
 import type { GeneratedQuestion } from '../../supabase/functions/_shared/questionGen';
-import { judgeAnswer } from '../../supabase/functions/_shared/scoring';
+import { judgeAnswer, optionLetters } from '../../supabase/functions/_shared/scoring';
 
 /** What the AI pages (Write new questions, Chat) share. */
 export type Check =
@@ -18,7 +18,7 @@ export interface Candidate extends QuestionToSave {
   figure: AnyFigure | null;
   /** The question needs a diagram that could not be drawn. */
   figureFailed: boolean;
-  /** The AI that wrote it; empty when it was copied or read from a file. */
+  /** The AI that wrote it or found its answer; empty when both were copied or read from a file. */
   writer: string;
   check: Check;
   /** Name of the exam or file it comes from. */
@@ -65,16 +65,38 @@ export function toCandidate(q: GeneratedQuestion, more: { section: string; marks
   };
 }
 
-/** The other AI solves the questions without seeing the answers; only then are the two compared. */
-export async function checkAnswers(batch: Candidate[], stopped: () => boolean, onWait?: (seconds: number) => void): Promise<Check[]> {
-  const res = await askAi<{ independent: boolean; results: { answer: string | null; confidence: number; note: string }[] }>('generate-questions', {
+const pictureOptions = (c: Candidate) => !!(c.optionAImage || c.optionBImage || c.optionCImage || c.optionDImage);
+
+interface Solved { independent: boolean; model: string; results: { answer: string | null; confidence: number; note: string }[] }
+/** An AI solves the questions. It never sees an answer that is already there. */
+const solve = (batch: Candidate[], writer: string, stopped: () => boolean, onWait?: (seconds: number) => void) =>
+  askAi<Solved>('generate-questions', {
     action: 'check',
-    writer: batch[0].writer,
+    writer,
     questions: batch.map((c) => ({
-      question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl,
+      question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl || pictureOptions(c),
       options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD],
     })),
   }, stopped, onWait);
+
+/** Answers for questions that have none. An answer the AI is not sure about is only shown, not filled in. */
+export async function findAnswers(batch: Candidate[], stopped: () => boolean, onWait?: (seconds: number) => void): Promise<Partial<Candidate>[]> {
+  // The AI gets only text, so with pictures as options it could only guess.
+  const asked = batch.filter((c) => !pictureOptions(c));
+  const res = asked.length ? await solve(asked, 'groq', stopped, onWait) : null;
+  return batch.map((c) => {
+    const r = res?.results[asked.indexOf(c)];
+    if (!res || pictureOptions(c)) return { check: { status: 'unsure', answer: null, note: 'The options are pictures, which the AI cannot see. Choose the answer yourself.', independent: false } };
+    const type = dbType(c);
+    const answer = type === 'NUMERICAL' ? r?.answer?.trim() : type === 'MULTI' ? optionLetters(r?.answer) : r?.answer?.toUpperCase().match(/\b[A-D]\b/)?.[0];
+    if (!r || !answer || r.confidence < 0.5) return { check: { status: 'unsure', answer: r?.answer ?? null, note: r?.note || '', independent: false } };
+    return { ...(type === 'NUMERICAL' || type === 'MULTI' ? { correctAnswer: answer } : { correctOption: answer }), writer: res.model, check: { status: 'unchecked' } };
+  });
+}
+
+/** The other AI solves the questions without seeing the answers; only then are the two compared. */
+export async function checkAnswers(batch: Candidate[], stopped: () => boolean, onWait?: (seconds: number) => void): Promise<Check[]> {
+  const res = await solve(batch, batch[0].writer, stopped, onWait);
   return batch.map((c, i) => {
     const r = res.results[i];
     const agrees = !!r?.answer && judgeAnswer(
@@ -97,5 +119,5 @@ export async function readyToSave(c: Candidate, onUploaded: (imageUrl: string) =
     rememberLocalPreview(imageUrl, blob);
     onUploaded(imageUrl); // not uploaded twice if the save has to be repeated
   }
-  return { ...c, imageUrl, needsReview: !c.from && c.check.status !== 'agrees' && c.check.status !== 'edited' };
+  return { ...c, imageUrl, needsReview: (!c.from || !!c.writer) && c.check.status !== 'agrees' && c.check.status !== 'edited' };
 }

@@ -2,7 +2,7 @@ import { optionLetters } from '../../supabase/functions/_shared/scoring';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { AlertTriangle, MessageSquare } from 'lucide-react';
-import { supabase, invokeExternalFunction } from '@/lib/supabase';
+import { invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -20,15 +20,14 @@ import { ExamHeader } from '@/components/exam/ExamHeader';
 import { QuestionPanel } from '@/components/exam/QuestionPanel';
 import { NavigationGrid, QuestionStatus } from '@/components/exam/NavigationGrid';
 import { Card, CardContent } from '@/components/ui/card';
-import { CameraMonitor } from '@/components/exam/CameraMonitor';
+import { CameraMonitor, type CameraEvent } from '@/components/exam/CameraMonitor';
 import { ScientificCalculator } from '@/components/exam/ScientificCalculator';
 import { shuffleQuestions, optionPermutation, type OptionKey } from '@/lib/shuffle';
 import { AudioMonitor } from '@/components/exam/AudioMonitor';
 import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
-import { useHeartbeat } from '@/hooks/useHeartbeat';
-import { sendProctoringEvent } from '@/lib/proctoring';
-import { Room, createLocalVideoTrack } from 'livekit-client';
+import { useExamPulse } from '@/hooks/useExamPulse';
+import { blockExam, type ExamState, type Frames } from '@/lib/proctoring';
 import { cn } from '@/lib/utils';
 
 interface Question {
@@ -82,6 +81,7 @@ interface ExamSession {
     voice_monitoring_enabled: boolean | null;
     screen_recording_enabled: boolean | null;
     liberty_level: string | null;
+    auto_warnings?: boolean;
     calculator_enabled?: boolean;
     submit_only_at_end?: boolean;
     shuffle_questions?: boolean;
@@ -97,11 +97,8 @@ interface Answer {
   is_marked_for_review: boolean;
 }
 
-interface ViolationRecord {
-  type: string;
-  timestamp: string;
-  details?: string;
-}
+const ACCEPTED_FOR_MS = 10 * 60_000;
+const NOTE_EVERY_MS = 60_000;
 
 export default function ExamInterface() {
   const { examId } = useParams<{ examId: string }>();
@@ -123,23 +120,27 @@ export default function ExamInterface() {
   
   // Fullscreen and violation tracking
   const [violationCount, setViolationCount] = useState(0);
-  const [violations, setViolations] = useState<ViolationRecord[]>([]);
   const [showViolationWarning, setShowViolationWarning] = useState(false);
   const [lastViolationType, setLastViolationType] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
-  
-  // Admin message states
-  const [adminMessage, setAdminMessage] = useState('');
-  const [showAdminMessageDialog, setShowAdminMessageDialog] = useState(false);
+  const blockedRef = useRef(false);
+  const [blockReason, setBlockReason] = useState<string | null>(null);
+  const [autoWarnings, setAutoWarnings] = useState(true);
+  const [watched, setWatched] = useState(false);
+  const [accept, setAccept] = useState(''); // a warning the student has to accept, not counted
+  const [messages, setMessages] = useState<{ id: string; body: string }[]>([]);
+  const readIds = useRef(new Set<string>());
+  const frames = useRef<Frames>({});
 
   const hasInitialized = useRef(false);
   const violationRef = useRef(0);
   const submittingRef = useRef(false);
   const savesInFlight = useRef(new Set<Promise<unknown>>());
   const saveEverythingRef = useRef<() => Promise<unknown>>(async () => {});
-  const violationsRef = useRef<ViolationRecord[]>([]);
-  const livekitRoomRef = useRef<Room | null>(null);
+  const lastViolationAt = useRef(0);
+  const acceptedAt = useRef<Record<string, number>>({});
+  const notedAt = useRef<Record<string, number>>({});
   const screenPickerOpenRef = useRef(false);
   
   // Get proctoring settings from exam
@@ -149,12 +150,48 @@ export default function ExamInterface() {
   const maxViolations = session?.exam?.max_violations ?? 3;
   const autoSubmitOnViolations = session?.exam?.auto_submit_on_violations ?? true;
 
-  // Use heartbeat hook to keep session alive
-  useHeartbeat({
-    sessionId: session?.session_id,
-    interval: 5000,
-    enabled: !isBlocked && !isSubmitting
-  });
+  const leave = useCallback((unconfirmed = false) => {
+    const id = session?.session_id;
+    sessionStorage.removeItem('examSession');
+    navigate(`/exam/${examId}/submitted`, unconfirmed ? { state: { unconfirmed: id } } : undefined);
+  }, [session?.session_id, examId, navigate]);
+
+  /** The server's word is final: pause, time left, warnings and messages. */
+  const handleState = useCallback((state: ExamState) => {
+    if (submittingRef.current) return;
+    if (state.is_completed) {
+      if (state.exam_status === 'terminated_by_admin') toast({ title: 'Your teacher ended the exam', description: 'Your answers are submitted.' });
+      return leave();
+    }
+    if (state.auto_warnings !== undefined) setAutoWarnings(state.auto_warnings);
+    if (state.violation_count !== undefined) { violationRef.current = state.violation_count; setViolationCount(state.violation_count); }
+    if (state.messages) setMessages(state.messages.filter((m) => !readIds.current.has(m.id)));
+    setWatched(!!state.watch);
+    if (state.is_blocked === false && state.seconds_left != null && state.exam_status !== 'resumed') {
+      const end = Date.now() + state.seconds_left * 1000;
+      setEndTime((old) => (old && Math.abs(old.getTime() - end) < 3000 ? old : new Date(end)));
+      // For a reload of this page
+      try {
+        const stored = JSON.parse(sessionStorage.getItem('examSession') || 'null');
+        if (stored && Math.abs((stored.ends_at ?? 0) - end) >= 3000) sessionStorage.setItem('examSession', JSON.stringify({ ...stored, ends_at: end }));
+      } catch { /* the next pulse corrects the time */ }
+    }
+    if (state.is_blocked !== undefined) {
+      blockedRef.current = state.is_blocked;
+      setIsBlocked(state.is_blocked);
+      setBlockReason(state.block_reason ?? null);
+    }
+  }, [leave, toast]);
+
+  const { record, markRead } = useExamPulse(session?.session_id, frames, handleState);
+
+  const readMessage = () => {
+    const id = messages[0]?.id;
+    if (!id) return;
+    readIds.current.add(id);
+    setMessages((all) => all.filter((m) => m.id !== id));
+    markRead(id);
+  };
 
   // Get unique sections (preferring subject_name over section_name)
   const sections = [...new Set(questions.map((q) => q.subject_name || q.section_name))];
@@ -184,31 +221,6 @@ export default function ExamInterface() {
   // With shuffling, number by position (matches the navigation grid) instead of the original number
   const currentDisplayNumber = session?.exam?.shuffle_questions && currentQuestion ? currentQuestionIndex + 1 : undefined;
 
-  // Save violation to database
-  const saveViolationToDatabase = useCallback(async (type: string, count: number, allViolations: ViolationRecord[]) => {
-    if (!session) return;
-
-    try {
-      // Server appends the record and increments the count (students cannot write exam_sessions directly)
-      await sendProctoringEvent(session.session_id, 'violation', { type, details: `client count ${count}` });
-    } catch (error) {
-      console.error('Failed to save violation:', error);
-    }
-  }, [session]);
-
-  // Block exam session
-  const blockExamSession = useCallback(async () => {
-    if (!session) return;
-
-    try {
-      await sendProctoringEvent(session.session_id, 'block');
-      
-      setIsBlocked(true);
-    } catch (error) {
-      console.error('Failed to block session:', error);
-    }
-  }, [session]);
-
   // Load session and questions
   useEffect(() => {
     if (hasInitialized.current) return;
@@ -228,6 +240,7 @@ export default function ExamInterface() {
 
       const parsedSession: ExamSession = JSON.parse(sessionData);
       setSession(parsedSession);
+      setAutoWarnings(parsedSession.exam.auto_warnings ?? true);
 
       // ends_at keeps the real end after closing the browser and coming back.
       const end = new Date(parsedSession.ends_at ?? new Date(parsedSession.start_time).getTime() + parsedSession.exam.duration_minutes * 60 * 1000);
@@ -267,21 +280,6 @@ export default function ExamInterface() {
         setAnswers(answersMap);
       }
 
-      // Check if session is blocked
-      const sessionStatus = await sendProctoringEvent<any>(parsedSession.session_id, 'status');
- 
-      if (sessionStatus?.is_blocked) {
-        setIsBlocked(true);
-        setViolationCount(sessionStatus.violation_count || 0);
-      } else if (sessionStatus) {
-        setViolationCount(sessionStatus.violation_count || 0);
-        violationRef.current = sessionStatus.violation_count || 0;
-        if (sessionStatus.proctoring_violations && Array.isArray(sessionStatus.proctoring_violations)) {
-          setViolations(sessionStatus.proctoring_violations as unknown as ViolationRecord[]);
-          violationsRef.current = sessionStatus.proctoring_violations as unknown as ViolationRecord[];
-        }
-      }
- 
       // Load local backup if it exists (very important for network resilience)
       const backup = localStorage.getItem(`exam_backup_${parsedSession.session_id}`);
       if (backup) {
@@ -303,133 +301,7 @@ export default function ExamInterface() {
     };
 
     loadExamData();
-
-    return () => {
-      // Clean up LiveKit connection if still active when component unmounts.
-      if (livekitRoomRef.current) {
-        livekitRoomRef.current.disconnect();
-        livekitRoomRef.current = null;
-      }
-    };
   }, [examId, navigate, toast]);
-
-  // Real-time questions update subscription
-  useEffect(() => {
-    if (!session?.exam?.id) return;
-
-    const channel = supabase
-      .channel(`public:questions:exam_id=eq.${session.exam.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'questions',
-          filter: `exam_id=eq.${session.exam.id}`,
-        },
-        (payload) => {
-          setQuestions((prevQuestions) => {
-            const updatedIndex = prevQuestions.findIndex((q) => q.id === payload.new.id);
-            if (updatedIndex === -1) return prevQuestions;
-            
-            const newQuestions = [...prevQuestions];
-            // Merge payload.new while preserving joined fields like subject_name
-            newQuestions[updatedIndex] = { ...prevQuestions[updatedIndex], ...payload.new as any };
-            return newQuestions;
-          });
-          
-          toast({
-            title: 'Question Updated',
-            description: 'A question was just updated by the administrator.',
-          });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [session?.exam?.id, toast]);
-
-  // Real-time admin messages subscription
-  useEffect(() => {
-    if (!session?.exam?.id || !session?.session_id) return;
-
-    const channel = supabase
-      .channel(`exam_messages_${session.exam.id}`)
-      .on(
-        'broadcast',
-        { event: 'admin_msg' },
-        (payload) => {
-          if (payload.payload?.sessionIds?.includes(session.session_id)) {
-            setAdminMessage(payload.payload.message);
-            setShowAdminMessageDialog(true);
-          }
-        }
-      )
-      .on(
-        'broadcast',
-        { event: 'force_end' },
-        (payload) => {
-          if (payload.payload?.sessionId === session.session_id) {
-            toast({
-              title: 'Exam Terminated',
-              description: 'Your exam session has been ended by the administrator.',
-              variant: 'destructive',
-            });
-            handleSubmit(false, true);
-          }
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [session?.exam?.id, session?.session_id]);
-
-  // Start LiveKit camera streaming once we have a valid session + exam id
-  useEffect(() => {
-    if (!session?.session_id || !session.exam?.id) return;
-
-    let cancelled = false;
-
-    const startStreaming = async () => {
-      try {
-        // Avoid creating multiple rooms if effect re-runs
-        if (livekitRoomRef.current) return;
-
-        const { data, error } = await invokeExternalFunction<any>('get-stream-token', {
-          exam_id: session.exam.id,
-          session_id: session.session_id,
-          role: 'student',
-        });
-        if (error || !data || cancelled) {
-          console.error('get-stream-token error:', error);
-          return;
-        }
-
-        const room = new Room();
-        await room.connect(data.url, data.token);
-        livekitRoomRef.current = room;
-        
-        const camTrack = await createLocalVideoTrack();
-        await room.localParticipant.publishTrack(camTrack, { name: 'camera' });
-      } catch (e) {
-        console.error('[LiveKit] Failed to start streaming:', e);
-      }
-    };
-
-    startStreaming();
-
-    return () => {
-      cancelled = true;
-      if (livekitRoomRef.current) {
-        livekitRoomRef.current.disconnect();
-        livekitRoomRef.current = null;
-      }
-    };
-  }, [session?.session_id, session?.exam?.id, invokeExternalFunction]);
 
   // Sync numerical answer when question changes
   useEffect(() => {
@@ -725,79 +597,67 @@ export default function ExamInterface() {
         setShowSubmitDialog(false);
         // Except when it was too early: ALWAYS let the student out of the interface if they clicked submit
         // This prevents them from being held "hostage" by a server error
-        if (!tooEarly) {
-          sessionStorage.removeItem('examSession');
-          navigate(`/exam/${examId}/submitted`, confirmed ? undefined : { state: { unconfirmed: session.session_id } });
-        }
+        if (!tooEarly) leave(!confirmed);
       }
     },
-    [session, examId, navigate, toast]
+    [session, leave, toast]
   );
 
   // Handle time up
   const handleTimeUp = useCallback(() => {
+    if (blockedRef.current) return; // the time stands still during a pause
     handleSubmit(true);
   }, [handleSubmit]);
 
-  // Handle violation
-  const handleViolation = useCallback((type: string) => {
-    if (isBlocked) return;
+  /** For the record only. The same thing at most once a minute. */
+  const note = useCallback((type: string, details?: string, picture?: string | null, id: string = crypto.randomUUID()) => {
+    if (Date.now() - (notedAt.current[type] ?? 0) < NOTE_EVERY_MS) return;
+    notedAt.current[type] = Date.now();
+    record({ id, type, details, picture, counted: false });
+  }, [record]);
+
+  /** Counted. The last one pauses the exam, or submits it when the exam is set so. */
+  const handleViolation = useCallback(async (type: string, event?: CameraEvent) => {
+    if (blockedRef.current || submittingRef.current) return;
     // Focus/fullscreen loss caused by the browser's screen-share picker is not cheating
     if (screenPickerOpenRef.current) return;
-    
-    // Prevent double-counting: if a violation occurred within the last 2 seconds, ignore this one.
-    // (e.g. Escaping fullscreen triggers 'fullscreenchange' AND 'blur' almost instantly)
-    const now = Date.now();
-    const lastViolationTime = violationsRef.current.length > 0 
-      ? new Date(violationsRef.current[violationsRef.current.length - 1].timestamp).getTime() 
-      : 0;
-      
-    if (now - lastViolationTime < 2000) {
-      return;
-    }
-    
+    if (!autoWarnings) return note(type, 'Seen by the computer', event?.picture, event?.id);
+    // Leaving full screen also loses the focus: that is one warning, not two.
+    if (Date.now() - lastViolationAt.current < 2000) return;
+    lastViolationAt.current = Date.now();
+
     violationRef.current += 1;
-    const newCount = violationRef.current;
-    
-    const newViolation: ViolationRecord = {
-      type,
-      timestamp: new Date().toISOString()
-    };
-    violationsRef.current = [...violationsRef.current, newViolation];
-    
-    setViolationCount(newCount);
-    setViolations(violationsRef.current);
+    const count = violationRef.current;
+    setViolationCount(count);
     setLastViolationType(type);
     setShowViolationWarning(true);
-
-    // Save to database
-    saveViolationToDatabase(type, newCount, violationsRef.current);
-
-    // Check if should block or auto-submit
-    if (newCount >= maxViolations) {
-      if (autoSubmitOnViolations) {
-        handleSubmit(true);
-      } else {
-        // Block the exam instead of auto-submit
-        blockExamSession();
-      }
+    const last = count >= maxViolations;
+    if (last && !autoSubmitOnViolations) {
+      setBlockReason('warnings');
+      blockedRef.current = true;
+      setIsBlocked(true);
+      // The server takes no answers during a pause, so the open ones go first.
+      await Promise.race([saveEverythingRef.current().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
     }
-  }, [isBlocked, maxViolations, autoSubmitOnViolations, saveViolationToDatabase, blockExamSession, handleSubmit]);
-  
-  // Handle camera proctoring violation
-  // Camera violations come from the automatic on-device monitor with their real type
-  const handleCameraViolation = useCallback((type: string) => {
-    handleViolation(type);
-  }, [handleViolation]);
+    const state = await record({ id: event?.id ?? crypto.randomUUID(), type, picture: event?.picture, counted: true });
+    if (!last) return;
+    if (autoSubmitOnViolations) handleSubmit(true);
+    else if (state && state.is_blocked === undefined && session) blockExam(session.session_id); // older server
+  }, [autoWarnings, note, record, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
 
-  const handleCameraAutoSubmit = useCallback(() => {
-    handleSubmit(true);
-  }, [handleSubmit]);
+  const handleAccept = useCallback((event: CameraEvent) => {
+    setAccept(event.message);
+    record({ id: event.id, type: event.type, details: 'Had to accept a warning', picture: event.picture, counted: false });
+  }, [record]);
 
-  // Handle audio violation
+  /** Noise can be a mistake: the first time in ten minutes only has to be accepted. */
   const handleAudioViolation = useCallback((type: string) => {
-    handleViolation(type);
-  }, [handleViolation]);
+    if (blockedRef.current) return;
+    const before = acceptedAt.current[type];
+    if (!autoWarnings || (before && Date.now() - before < ACCEPTED_FOR_MS)) { handleViolation(type); return; }
+    acceptedAt.current[type] = Date.now();
+    handleAccept({ type, message: 'We heard talking or noise. Stay silent during the exam.', picture: null, id: crypto.randomUUID() });
+  }, [autoWarnings, handleViolation, handleAccept]);
 
   // Enter fullscreen
   const enterFullscreen = useCallback(async () => {
@@ -934,39 +794,6 @@ export default function ExamInterface() {
     };
   }, [questions, answers]);
 
-  // If blocked, poll for admin unblock/resume so the student can continue without refresh.
-  useEffect(() => {
-    if (!session || !isBlocked) return;
-    const interval = setInterval(async () => {
-      try {
-        const data = await sendProctoringEvent<any>(session.session_id, 'status');
-
-        if (data && data.is_blocked === false && data.exam_status === 'resumed') {
-          setIsBlocked(false);
-          // Re-enter fullscreen and continue
-          enterFullscreen();
-        }
-      } catch {
-        // ignore
-      }
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [session, isBlocked, enterFullscreen]);
-
-  // Show blocked overlay if blocked
-  if (isBlocked) {
-    const last = violations.length > 0 ? violations[violations.length - 1] : null;
-    return (
-      <ExamBlockedOverlay 
-        violationCount={violationCount} 
-        maxViolations={maxViolations} 
-        reason={last?.type || lastViolationType || 'Maximum violations exceeded'}
-        recentViolations={violations.map(v => ({ type: v.type, timestamp: v.timestamp }))}
-      />
-    );
-  }
-
-
   if (isLoading || !session || !endTime) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
@@ -977,28 +804,31 @@ export default function ExamInterface() {
 
   const summary = getSummary();
 
-  // Show fullscreen prompt if not in fullscreen
-  if (!isFullscreen && !isSubmitting) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center p-4">
-        <Card className="max-w-md w-full">
-          <CardContent className="space-y-4 pt-6">
-            <h2 className="text-xl font-semibold">The exam is written in full screen</h2>
-            <p className="text-muted-foreground">
-              Leaving full screen, switching tabs or opening another window counts as a warning.
-              {autoSubmitOnViolations
-                ? ` After ${maxViolations} warnings your exam is submitted.`
-                : ` After ${maxViolations} warnings your exam is blocked.`}
-            </p>
-            <Button onClick={enterFullscreen} className="w-full">Enter Fullscreen and Continue</Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  const lastWarnings = maxViolations - violationCount;
+  const afterLast = autoSubmitOnViolations ? 'submitted' : 'paused until your teacher allows it';
+  const needsFullscreen = !isFullscreen && !isSubmitting && !isBlocked;
 
+  // The covers lie over the page, so the camera, the clock and the screen sharing go on underneath.
   return (
     <div className="min-h-screen bg-background">
+      {isBlocked && (
+        <ExamBlockedOverlay reason={blockReason} violationCount={violationCount} maxViolations={maxViolations} lastWarning={lastViolationType}
+          message={messages[0]?.body} onMessageRead={readMessage} />
+      )}
+      {needsFullscreen && (
+        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-background p-4">
+          <Card className="w-full max-w-md">
+            <CardContent className="space-y-4 pt-6">
+              <h2 className="text-xl font-semibold">The exam is written in full screen</h2>
+              <p className="text-muted-foreground">
+                Your time is running.{' '}
+                {autoWarnings && `Leaving full screen, switching tabs or opening another window counts as a warning. After ${maxViolations} warnings your exam is ${afterLast}.`}
+              </p>
+              <Button onClick={enterFullscreen} className="w-full">Enter Fullscreen and Continue</Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
       {/* Fixed Header */}
       <ExamHeader
         examName={session.exam.exam_name}
@@ -1013,15 +843,20 @@ export default function ExamInterface() {
       />
 
       {/* Main Content */}
-      <div className="pt-16">
+      <div className="pt-16" {...(isBlocked || needsFullscreen ? { inert: '' } : {})}>
         {/* Camera Monitor - only show if proctoring enabled */}
         {proctoringEnabled && (
           <CameraMonitor
-            onViolation={handleCameraViolation}
-            onAutoSubmit={handleCameraAutoSubmit}
-            isEnabled={proctoringEnabled}
+            examId={session.exam.id}
             sessionId={session.session_id}
             sensitivity={session.exam?.liberty_level}
+            autoWarnings={autoWarnings}
+            paused={isBlocked || isSubmitting}
+            watched={watched}
+            frames={frames}
+            onViolation={(event) => handleViolation(event.type, event)}
+            onAccept={handleAccept}
+            onNote={(event) => note(event.type, event.message, event.picture, event.id)}
           />
         )}
         
@@ -1038,7 +873,7 @@ export default function ExamInterface() {
         {screenRecordingEnabled && (
           <ScreenCapture
             isEnabled={screenRecordingEnabled}
-            sessionId={session.session_id}
+            frames={frames}
             onViolation={handleViolation}
             onPickerOpenChange={(open) => { screenPickerOpenRef.current = open; }}
           />
@@ -1184,20 +1019,16 @@ export default function ExamInterface() {
       </AlertDialog>
 
       {/* Violation Warning Dialog */}
-      <AlertDialog open={showViolationWarning} onOpenChange={setShowViolationWarning}>
+      <AlertDialog open={showViolationWarning && !isBlocked && !needsFullscreen} onOpenChange={setShowViolationWarning}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="h-5 w-5" />
-              Warning: {lastViolationType}
+              {lastWarnings === 1 ? 'Last warning' : `Warning ${violationCount} of ${maxViolations}`}: {lastViolationType}
             </AlertDialogTitle>
             <AlertDialogDescription className="space-y-4">
               <p>
-                You have <span className="font-bold text-destructive">{violationCount}</span> warning(s).
-                {autoSubmitOnViolations 
-                  ? ` After ${maxViolations} warnings your exam is submitted.`
-                  : ` After ${maxViolations} warnings your exam is blocked.`
-                }
+                {lastWarnings <= 1 ? 'With the next warning' : `After ${maxViolations} warnings`} your exam is {afterLast}.
               </p>
               <div className="bg-destructive/10 p-4 rounded-lg text-sm">
                 <p className="font-medium">Please ensure:</p>
@@ -1225,26 +1056,25 @@ export default function ExamInterface() {
 
       {showCalculator && <ScientificCalculator onClose={() => setShowCalculator(false)} />}
 
-      {/* Admin Message Dialog */}
-      <AlertDialog open={showAdminMessageDialog} onOpenChange={setShowAdminMessageDialog}>
+      {/* A warning to accept. It does not count. */}
+      <AlertDialog open={!!accept && !showViolationWarning && !isBlocked && !needsFullscreen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2">
-              <MessageSquare className="h-5 w-5 text-primary" />
-              Notice
-            </AlertDialogTitle>
-            <AlertDialogDescription className="space-y-4 text-base text-foreground whitespace-pre-wrap">
-              {adminMessage}
-            </AlertDialogDescription>
+            <AlertDialogTitle>Please follow the exam rules</AlertDialogTitle>
+            <AlertDialogDescription className="text-base text-foreground">{accept} This does not count yet. The next time it does.</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={() => {
-              setShowAdminMessageDialog(false);
-              enterFullscreen();
-            }}>
-              Continue exam
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          <AlertDialogFooter><AlertDialogAction onClick={() => setAccept('')}>I understand</AlertDialogAction></AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* The teacher's messages, one after the other */}
+      <AlertDialog open={messages.length > 0 && !isBlocked && !needsFullscreen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2"><MessageSquare className="h-5 w-5" />Message from your teacher</AlertDialogTitle>
+            <AlertDialogDescription className="whitespace-pre-wrap text-base text-foreground">{messages[0]?.body}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogAction onClick={() => { readMessage(); enterFullscreen(); }}>I have read it</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </div>

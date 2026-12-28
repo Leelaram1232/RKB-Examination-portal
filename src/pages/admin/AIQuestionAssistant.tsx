@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FileText, Loader2, Paperclip, Pencil, RotateCcw, Save, Send, Square, X } from 'lucide-react';
+import { CheckCircle2, FileText, Loader2, Paperclip, Pencil, RotateCcw, Save, Send, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
@@ -12,12 +12,14 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useExamMarks } from '@/hooks/useExamMarks';
-import { askAi, checkAnswers, CHECK_BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { askAi, checkAnswers, CHECK_BATCH, findAnswers, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { pagesNamed, wantsAnswers, wishFor } from '@/lib/chatWishes';
+import { changed, copies, isEdit, placesFor } from '@/lib/editedQuestions';
 import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
 import { questionProblems } from '@/lib/questionProblems';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
 import { getFormat, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
-import type { ChatQuestion } from '../../../supabase/functions/_shared/chat';
+import { shownWhole, type ChatQuestion } from '../../../supabase/functions/_shared/chat';
 
 interface Message { role: 'user' | 'assistant'; content: string }
 interface Exam { id: string; exam_name: string; exam_format?: string | null }
@@ -38,23 +40,6 @@ const sameSubject = (a: string, b: string) => a.trim().slice(0, 4).toLowerCase()
 const answerOf = (c: Candidate) => c.correctOption || c.correctAnswer || '';
 // Newer than the generated types.
 const history = () => supabase.from('ai_chat_history' as never) as unknown as ReturnType<typeof supabase.from>;
-
-const PAGES = /\bpages?\s*(\d[\d\s,&-]*(?:(?:to|and)\s*\d[\d\s,&-]*)*)/i;
-/** What the teacher wants besides reading the file: "pages 3 to 7, then write 5 similar" gives "then write 5 similar". */
-function wishFor(text: string): string {
-  const rest = text.replace(PAGES, ' ').trim();
-  return /\p{L}/u.test(rest.replace(/\b(read|only|please|from|the|all|extract|get|questions?|this|file|pdf|photo|in|of)\b/gi, '')) ? rest : '';
-}
-/** "pages 3 to 7" or "page 2, 5" in the message that comes with a file. */
-function pagesNamed(text: string): number[] | undefined {
-  const m = text.match(PAGES);
-  if (!m) return undefined;
-  const out = m[1].split(/,|and|&/i).flatMap((p) => {
-    const [a, b] = p.split(/-|to/i).map((x) => Number(x.trim()));
-    return a ? Array.from({ length: Math.max(1, Math.min(200, (b || a) - a + 1)) }, (_, i) => a + i) : [];
-  });
-  return out.length ? [...new Set(out)] : undefined;
-}
 
 function problems(c: Candidate): Pick<Candidate, 'isValid' | 'errors'> {
   const errors = questionProblems({
@@ -202,6 +187,9 @@ export default function AIQuestionAssistant() {
   const waiting = (seconds: number) => setStatus(`The free AI is busy. Trying again in ${seconds} s`);
 
   const check = async (ids: string[]) => {
+    // Questions from the same AI go together, so the other one checks them.
+    const writer = (id: string) => listNow.current.find((c) => c.id === id)?.writer ?? '';
+    ids = [...ids].sort((a, b) => writer(a).localeCompare(writer(b)));
     for (let i = 0; i < ids.length && !stopped(); i += CHECK_BATCH) {
       const batch = listNow.current.filter((c) => ids.slice(i, i + CHECK_BATCH).includes(c.id));
       if (!batch.length) continue;
@@ -220,18 +208,66 @@ export default function AIQuestionAssistant() {
     }
   };
 
+  /** An AI fills in the answers of the questions that have none. Gives the sentence for the chat. */
+  const solveOpen = async (ids: string[]): Promise<string> => {
+    const open = listNow.current.filter((c) => ids.includes(c.id) && !answerOf(c));
+    if (!open.length) return 'Every one of these questions already has an answer. Tick them and press "Check answers" to have them checked.';
+    const before = new Map(open.map((c) => [c.id, c]));
+    const filled = new Set<string>();
+    let error = '';
+    let failed = 0;
+    for (let i = 0; i < open.length && !stopped() && failed < 2; i += CHECK_BATCH) {
+      const batch = open.slice(i, i + CHECK_BATCH);
+      setStatus(`Finding answers: ${i} of ${open.length} done`);
+      try {
+        const found = await findAnswers(batch, stopped, waiting);
+        batch.forEach((c, k) => {
+          const now = listNow.current.find((x) => x.id === c.id);
+          if (!now || answerOf(now)) return; // removed or answered meanwhile
+          const next = { ...now, ...found[k] };
+          const p = problems(next);
+          patch(c.id, { ...found[k], ...p, selected: p.isValid && !now.figureFailed });
+          if (answerOf(next)) filled.add(c.id);
+        });
+        failed = 0;
+      } catch (e) {
+        error = (e as Error).message;
+        failed++;
+      }
+    }
+    if (filled.size) {
+      setUndo({ text: `Answers filled in for ${plural(filled.size)}.`, run: () => {
+        setList((l) => l.map((c) => (filled.has(c.id) ? before.get(c.id)! : c)));
+        setUndo(null);
+      } });
+    }
+    const left = open.length - filled.size;
+    return [
+      `I filled in the answer of ${plural(filled.size)}.`,
+      left ? `${plural(left)} still ${left === 1 ? 'has' : 'have'} none${stopped() ? ', because you stopped it' : error ? ` (${error})` : '. I was not sure about them, for example because of a picture I cannot see'}.` : '',
+      filled.size ? 'These answers come from one AI only. Press "Check answers" so a second AI solves them too, and read the ones that differ.' : '',
+    ].filter(Boolean).join('\n');
+  };
+
   /** Puts new questions in the list and changed ones in their place. `numbered` is the list the AI was shown. Returns their ids. */
-  const place = (res: Reply, numbered: Candidate[]): string[] => {
+  const place = (res: Reply, numbered: Candidate[], message: string): string[] => {
     const ids: string[] = [];
-    for (const q of res.questions) {
-      const made = toCandidate(q, { section: q.section, marks: marksFor(q.section, q.question_type), writer: res.model });
-      const old = q.replaces ? numbered[q.replaces - 1] : undefined;
+    const all = res.questions.map((q) => toCandidate(q, { section: q.section, marks: marksFor(q.section, q.question_type), writer: res.model }));
+    const places = placesFor(all.map((c, i) => ({ ...c, said: res.questions[i].replaces })), numbered, message);
+    const whole = shownWhole(numbered.map((c, i) => ({ n: i + 1, type: dbType(c), text: c.questionText, answer: answerOf(c) })), message);
+    let lost = 0;
+    for (const [i, made] of all.entries()) {
+      const at = places[i];
+      // Not clear which one, or the AI saw only the beginning of it: adding a copy would only make the list longer.
+      if (at === 'unclear' || (at !== 'new' && !whole.includes(at + 1))) { lost++; continue; }
+      const old = at === 'new' ? undefined : numbered[at];
       if (old && !listNow.current.some((c) => c.id === old.id)) continue; // removed meanwhile
       ids.push(made.id);
       // The picture of a question read from a file stays with it.
-      if (old) setList((l) => l.map((c) => (c.id === old.id ? { ...made, imageUrl: old.imageUrl, figureFailed: made.figureFailed && !old.imageUrl } : c)));
+      if (old) setList((l) => l.map((c) => (c.id === old.id ? changed(old, made) : c)));
       else setList((l) => [...l, made]);
     }
+    if (lost) toast.warning(`${plural(lost)} not changed: it was not clear which one you mean. Name its number in the list, for example "change question 5".`);
     return ids;
   };
 
@@ -252,7 +288,7 @@ export default function AIQuestionAssistant() {
     const lost = made.filter((c) => c.figureFailed).length;
     const reply = [
       made.length ? `I read ${plural(made.length)} from the file. They are in the list.` : `I found no questions in the file.`,
-      open ? `${plural(open)} ${open === 1 ? 'is' : 'are'} not complete, mostly without an answer. Edit them, or write for example "solve question ${listNow.current.findIndex((c) => !c.isValid) + 1}".` : '',
+      open ? `${plural(open)} ${open === 1 ? 'is' : 'are'} not complete, mostly without an answer. Press "Find missing answers" above the list, or write "answer all questions".` : '',
       lost ? `The picture of ${plural(lost)} could not be stored. Look for "Needs a picture".` : '',
       failedPages.length ? `Page ${failedPages.join(', ')} could not be read${failedReason ? ` (${failedReason})` : ''}. Attach the same file again and only those pages are read.` : '',
     ].filter(Boolean).join('\n');
@@ -283,6 +319,7 @@ export default function AIQuestionAssistant() {
     const written: string[] = [];
     let left = 0;
     let empty = 0;
+    const message = all[all.length - 1].content;
     try {
       for (let round = 0; round < MAX_ROUNDS && !stopped(); round++) {
         const numbered = listNow.current;
@@ -297,9 +334,9 @@ export default function AIQuestionAssistant() {
           setMessages(shown);
           remember(shown);
         }
-        written.push(...place(res, numbered));
+        written.push(...place(res, numbered, message));
         empty = res.questions.length ? 0 : empty + 1;
-        left = res.left;
+        left = isEdit(message) && numbered.length ? 0 : res.left; // a change is one step, it never writes more questions
         if (!left || empty > 1) break;
       }
       if (left && !stopped()) toast.warning(`${plural(written.length)} written, ${left} could not be. Ask for the rest.`);
@@ -315,26 +352,50 @@ export default function AIQuestionAssistant() {
     }
   };
 
-  const run = async (all: Message[], f: File | null) => {
+  /** One piece of work at a time: it can be stopped, and says what went wrong. */
+  const work = async (job: () => Promise<void>) => {
     stop.current = new AbortController();
     setProblem('');
     setUndo(null);
     setStatus('Thinking');
-    try {
-      if (f) {
-        const words = all[all.length - 1].content.split('\n').slice(1).join('\n');
-        const read = await readFile(f, words, all);
-        const wish = wishFor(words);
-        if (wish && !stopped()) await talk(read, [...read, { role: 'user', content: wish }]);
-      }
-      else await talk(all);
-    } catch (e) {
+    try { await job(); } catch (e) {
       if (!stopped()) setProblem((e as Error).message || 'Something went wrong');
     } finally {
       setStatus('');
       setList((l) => l.map((c) => (c.check.status === 'checking' ? { ...c, check: { status: 'unchecked' } } : c)));
     }
   };
+
+  const say = (before: Message[], content: string) => {
+    const next: Message[] = [...before, { role: 'assistant', content }];
+    setMessages(next);
+    remember(next);
+  };
+
+  /** Asked for in the chat: "answer all questions", "solve 5 to 20". False when it is something for the chat AI. */
+  const answerInChat = async (text: string, before: Message[], among?: string[]) => {
+    const asked = wantsAnswers(text);
+    const list = listNow.current;
+    if (!asked || !list.length) return false;
+    const ids = asked === 'all' ? among ?? list.map((c) => c.id) : asked.map((n) => list[n - 1]?.id).filter(Boolean);
+    // One question that has an answer: the chat explains it.
+    if (!ids.length || (asked !== 'all' && !list.some((c) => ids.includes(c.id) && !answerOf(c)))) return false;
+    say(before, await solveOpen(ids));
+    return true;
+  };
+
+  const run = (all: Message[], f: File | null) => work(async () => {
+    const text = all[all.length - 1].content;
+    if (f) {
+      const words = text.split('\n').slice(1).join('\n');
+      const old = new Set(listNow.current.map((c) => c.id));
+      const read = await readFile(f, words, all);
+      const wish = wishFor(words);
+      if (!wish || stopped()) return;
+      const made = listNow.current.filter((c) => !old.has(c.id)).map((c) => c.id);
+      if (!(await answerInChat(wish, read, made))) await talk(read, [...read, { role: 'user', content: wish }]);
+    } else if (!(await answerInChat(text, all))) await talk(all);
+  });
 
   const send = (text = input) => {
     const words = text.trim();
@@ -356,18 +417,44 @@ export default function AIQuestionAssistant() {
   };
 
   const chosen = list.filter((c) => c.selected);
+  const ready = chosen.filter((c) => c.isValid);
+  // The buttons work on the ticked questions, or on the whole list when none is ticked.
+  const scope = chosen.length ? chosen : list;
+  const noAnswer = scope.filter((c) => !answerOf(c));
+  const toCheck = scope.filter((c) => c.isValid && c.check.status !== 'agrees');
+  const twice = copies(list);
+  const merge = () => {
+    const before = listNow.current;
+    const gone = new Set(twice.flatMap((t) => t.all));
+    const best = new Map(twice.map((t) => [t.keep, t.copy]));
+    setList(() => before.flatMap((c, i) => {
+      if (gone.has(i)) return [];
+      const from = best.get(i);
+      if (from === undefined || from === i) return [c];
+      const next = { ...changed(c, before[from]), id: c.id };
+      return [{ ...next, ...problems(next) }];
+    }));
+    setUndo({ text: `${gone.size} ${gone.size === 1 ? 'copy' : 'copies'} merged.`, run: () => { setList(() => before); setUndo(null); } });
+  };
+  const setSubjectOf = (name: string) => {
+    const old = new Map(scope.map((c) => [c.id, c]));
+    setList((l) => l.map((c) => (old.has(c.id) ? { ...c, sectionName: name, marks: marksFor(name, dbType(c)) } : c)));
+    setUndo({ text: `${plural(old.size)} moved to ${name}.`, run: () => {
+      setList((l) => l.map((c) => { const o = old.get(c.id); return o ? { ...c, sectionName: o.sectionName, marks: o.marks } : c; }));
+      setUndo(null);
+    } });
+  };
   const save = async () => {
-    const bad = chosen.find((c) => !c.isValid);
-    if (bad) return toast.error(`Question ${list.indexOf(bad) + 1} is not complete: ${bad.errors.join(', ')}`);
+    const left = chosen.length - ready.length;
     setSaving(true);
     try {
-      const ready: QuestionToSave[] = [];
-      for (const c of chosen) ready.push(await readyToSave(c, (imageUrl) => patch(c.id, { imageUrl })));
-      const n = await saveQuestions(examId, null, ready);
-      const ids = new Set(chosen.map((c) => c.id));
+      const rows: QuestionToSave[] = [];
+      for (const c of ready) rows.push(await readyToSave(c, (imageUrl) => patch(c.id, { imageUrl })));
+      const n = await saveQuestions(examId, null, rows);
+      const ids = new Set(ready.map((c) => c.id));
       setList((l) => l.filter((c) => !ids.has(c.id)));
       setUndo(null);
-      toast.success(`${plural(n)} added to ${exam?.exam_name ?? 'the exam'}`);
+      toast.success(`${plural(n)} added to ${exam?.exam_name ?? 'the exam'}.${left ? ` ${left} not complete, still in the list.` : ''}`);
     } catch (e) {
       toast.error((e as { message?: string })?.message || 'Could not save');
     } finally {
@@ -463,12 +550,38 @@ export default function AIQuestionAssistant() {
               <div className="rounded border border-dashed p-8 text-center text-sm text-muted-foreground">Questions you ask for appear here, numbered. You can then write "make question 2 harder".</div>
             ) : (
               <>
-                <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 rounded border bg-background p-3">
+                <div className="sticky top-0 z-10 space-y-3 rounded border bg-background p-3" role="toolbar" aria-label="Actions for the questions">
+                 <div className="flex flex-wrap items-center gap-3">
                   <span className="font-medium">{list.length} to review, {chosen.length} ticked</span>
                   <Button variant="outline" size="sm" onClick={() => setList((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
-                  <Button size="sm" className="ml-auto" disabled={!chosen.length || saving || busy || !examId} onClick={save}>
-                    {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{examId ? `Save ${chosen.length} to the exam` : 'Choose an exam to save'}
+                  <Button size="sm" className="ml-auto" disabled={!ready.length || saving || busy || !examId} onClick={save}>
+                    {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{examId ? `Save ${ready.length} to the exam` : 'Choose an exam to save'}
                   </Button>
+                 </div>
+                 <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                  <span className="text-sm text-muted-foreground">{chosen.length ? `${chosen.length} ticked:` : 'All:'}</span>
+                  <Button variant="outline" size="sm" disabled={busy || saving || !noAnswer.length} onClick={() => work(async () => say(messages, await solveOpen(noAnswer.map((c) => c.id))))}>
+                    <Sparkles className="mr-1.5 h-4 w-4" />Find missing answers ({noAnswer.length})
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={busy || saving || !toCheck.length} onClick={() => work(() => check(toCheck.map((c) => c.id)))}>
+                    <CheckCircle2 className="mr-1.5 h-4 w-4" />Check answers ({toCheck.length})
+                  </Button>
+                  <Select value="" onValueChange={setSubjectOf} disabled={busy || saving}>
+                    <SelectTrigger className="h-9 w-36" aria-label="Set the subject"><SelectValue placeholder="Set subject" /></SelectTrigger>
+                    <SelectContent>{subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Button variant="outline" size="sm" className="text-destructive" disabled={busy || saving || !chosen.length} onClick={() => remove(chosen.map((c) => c.id), `${plural(chosen.length)} deleted.`)}>
+                    <Trash2 className="mr-1.5 h-4 w-4" />Delete ({chosen.length})
+                  </Button>
+                  {busy && !reading && <Button variant="ghost" size="sm" onClick={() => stop.current.abort()}><Square className="mr-1.5 h-4 w-4" />Stop</Button>}
+                 </div>
+                 {twice.length > 0 && (
+                   <p className="flex flex-wrap items-center gap-2 text-sm text-warning">
+                     {plural(twice.length)} {twice.length === 1 ? 'is' : 'are'} in the list more than once.
+                     <Button variant="outline" size="sm" disabled={busy || saving} onClick={merge}>Merge the copies</Button>
+                   </p>
+                 )}
+                 {chosen.length > ready.length && <p className="text-sm text-warning">{plural(chosen.length - ready.length)} ticked {chosen.length - ready.length === 1 ? 'is' : 'are'} not complete and will stay in the list.</p>}
                 </div>
                 {list.map((c, i) => (
                   <CandidateCard key={c.id} number={i + 1} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onRemove={() => remove([c.id], `Question ${i + 1} removed.`)}

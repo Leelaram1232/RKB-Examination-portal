@@ -1,15 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Mic, MicOff, AlertTriangle } from 'lucide-react';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-
 interface AudioMonitorProps {
   onViolation: (type: string) => void;
   isEnabled: boolean;
@@ -25,7 +15,6 @@ export const AudioMonitor = ({
 }: AudioMonitorProps) => {
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [isDetectingVoice, setIsDetectingVoice] = useState(false);
-  const [showWarningDialog, setShowWarningDialog] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -104,7 +93,6 @@ export const AudioMonitor = ({
           cooldownRef.current = true;
           
           // Trigger violation
-          setShowWarningDialog(true);
           onViolation('Voice/Sound Detected');
           
           // Reset after cooldown
@@ -203,25 +191,6 @@ export const AudioMonitor = ({
         </div>
       </div>
 
-      {/* Warning Dialog - White with red border */}
-      <AlertDialog open={showWarningDialog} onOpenChange={setShowWarningDialog}>
-        <AlertDialogContent className="border-destructive">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertTriangle className="w-6 h-6" />
-              Silence Required!
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-base text-foreground">
-              Silence required during exam.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={() => setShowWarningDialog(false)}>
-              I Understand
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </>
   );
 };

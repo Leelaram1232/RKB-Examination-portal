@@ -14,7 +14,6 @@ interface SaveAnswerRequest {
 }
 
 Deno.serve(async (req) => {
-  console.log(`=== SAVE ANSWER: ${req.method} ${req.url} ===`);
 
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -26,15 +25,9 @@ Deno.serve(async (req) => {
 
     // Create primary client (where registrations live)
     const primaryClient = createClient(internalUrl, internalKey);
-    console.log('[save-answer] Using Portal Database');
 
     const body: SaveAnswerRequest = await req.json();
     
-    console.log('[save-answer] Parsed Data:', { 
-      session_id: body?.session_id, 
-      question_id: body?.question_id,
-      selected: body?.selected_option 
-    });
 
     if (!body?.session_id || !body?.question_id) {
       console.error('[save-answer] FAIL: Missing session_id or question_id');
@@ -48,7 +41,6 @@ Deno.serve(async (req) => {
     }
 
     // Step 1: Verify session is active
-    console.log('[save-answer] Step 1: Verifying session:', body.session_id);
     const { data: session, error: sessionError } = await primaryClient
       .from('exam_sessions')
       .select('id, is_completed, is_blocked, exam_status, start_time, registrations(exams(duration_minutes))')
@@ -71,7 +63,6 @@ Deno.serve(async (req) => {
       );
     }
 
-    console.log('[save-answer] Session state:', JSON.stringify(session));
 
     if (session.is_completed) {
       console.error('ERROR: Exam already submitted');
@@ -111,72 +102,31 @@ Deno.serve(async (req) => {
       }
     }
 
-    // Step 2: Check if answer already exists
-    console.log('[save-answer] Step 2: Checking for existing answer...');
-    const { data: existingAnswers, error: existingError } = await primaryClient
-      .from('student_answers')
-      .select('id')
-      .eq('session_id', body.session_id)
-      .eq('question_id', body.question_id)
-      .limit(1);
-
-    if (existingError) {
-      console.error('ERROR: Existing answer query failed:', existingError);
+    // Step 2: one write, new or changed
+    const answer = {
+      session_id: body.session_id,
+      question_id: body.question_id,
+      selected_option: body.selected_option,
+      text_answer: body.text_answer ?? null,
+      is_marked_for_review: body.is_marked_for_review,
+      answered_at: new Date().toISOString(),
+    };
+    let { error: saveError } = await primaryClient.from('student_answers').upsert(answer, { onConflict: 'session_id,question_id' });
+    if (saveError?.code === '42P10') {
+      // This database has no unique rule for (session, question): look first, then write.
+      const { data: existing, error: lookupError } = await primaryClient.from('student_answers').select('id')
+        .eq('session_id', body.session_id).eq('question_id', body.question_id).limit(1);
+      saveError = lookupError ?? (existing?.length
+        ? await primaryClient.from('student_answers').update(answer).eq('id', existing[0].id)
+        : await primaryClient.from('student_answers').insert(answer)).error;
+    }
+    if (saveError) {
+      console.error('[save-answer] not saved:', saveError.message);
       return new Response(
-        JSON.stringify({ success: false, error: 'Failed to check existing answer: ' + existingError.message }),
+        JSON.stringify({ success: false, error: 'Failed to save answer: ' + saveError.message }),
         { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    const existingAnswer = existingAnswers && existingAnswers.length > 0 ? existingAnswers[0] : null;
-
-    const now = new Date().toISOString();
-
-    // Step 3: Insert or update answer
-    if (existingAnswer) {
-      console.log('[save-answer] Step 3: Updating existing answer:', existingAnswer.id);
-      const { error: updateError } = await primaryClient
-        .from('student_answers')
-        .update({
-          selected_option: body.selected_option,
-          text_answer: body.text_answer ?? null,
-          is_marked_for_review: body.is_marked_for_review,
-          answered_at: now,
-        })
-        .eq('id', existingAnswer.id);
-
-      if (updateError) {
-        console.error('ERROR: Update failed:', updateError);
-        return new Response(
-          JSON.stringify({ success: false, error: 'Failed to update answer: ' + updateError.message }),
-          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
-      console.log('Answer updated successfully');
-    } else {
-      console.log('[save-answer] Step 3: Inserting new answer...');
-      const { error: insertError } = await primaryClient
-        .from('student_answers')
-        .insert({
-          session_id: body.session_id,
-          question_id: body.question_id,
-          selected_option: body.selected_option,
-          text_answer: body.text_answer ?? null,
-          is_marked_for_review: body.is_marked_for_review,
-          answered_at: now,
-        });
-
-      if (insertError) {
-        console.error('ERROR: Insert failed:', insertError);
-        return new Response(
-          JSON.stringify({ success: false, error: 'Failed to save answer: ' + insertError.message }),
-          { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-        );
-      }
-      console.log('Answer inserted successfully');
-    }
-
-    console.log('=== SAVE ANSWER SUCCESS ===');
 
     return new Response(
       JSON.stringify({ success: true }),

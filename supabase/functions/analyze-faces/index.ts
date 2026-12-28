@@ -9,6 +9,9 @@ const corsHeaders = {
 interface AnalyzeRequest {
   image_data: string; // base64 image data
   session_id: string;
+  /** The line in the student's record this picture belongs to, with what the computer saw. */
+  record_id?: string;
+  expect?: 'phone' | 'multiple_people';
 }
 
 type FaceAnalysis = {
@@ -124,7 +127,14 @@ Deno.serve(async (req) => {
 
     let analysis = UNSURE;
     try {
-      if (groqKeys().length) analysis = await callVision(data.image_data);
+      if (groqKeys().length) {
+        analysis = await callVision(data.image_data);
+        if (data.record_id && data.expect) {
+          const seen = data.expect === 'phone' ? /phone|mobile/i.test(analysis.suspicious_objects.join(' ')) : analysis.face_count > 1;
+          const { error: checkError } = await supabase.rpc('exam_check', { p_session: data.session_id, p_id: String(data.record_id), p_check: seen ? 'agrees' : 'not_seen' });
+          if (checkError) console.error('[FACES] Check not stored:', checkError.message);
+        }
+      }
     } catch (e) {
       console.error('[FACES] Analysis failed:', e);
     }

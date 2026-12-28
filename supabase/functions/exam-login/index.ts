@@ -178,19 +178,20 @@ Deno.serve(async (req) => {
     console.log('[exam-login] Exam end (UTC):', examEndUTC.toISOString());
     console.log('[exam-login] Current time (UTC):', now.toISOString());
 
-    if (now < examStartUTC || now > examEndUTC) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Exam is not available at this time. Please check the exam schedule.' }),
-        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-      );
-    }
-
     // Check for existing session (Primary DB)
     const { data: existingSession } = await primaryClient
       .from('exam_sessions')
       .select('id, start_time, is_completed, is_blocked, exam_status')
       .eq('registration_id', registration.id)
       .maybeSingle();
+
+    // Who already started may come back later than the planned end: a pause gives its time back. The time left is checked below.
+    if (now < examStartUTC || (now > examEndUTC && !existingSession)) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Exam is not available at this time. Please check the exam schedule.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
     // Fetch questions from primary DB
     const questionsClient = primaryClient;
@@ -343,9 +344,9 @@ Deno.serve(async (req) => {
       }
 
       // Check if blocked (without admin resume)
-      if (existingSession.is_blocked && existingSession.exam_status !== 'resumed') {
+      if (existingSession.is_blocked) {
         return new Response(
-          JSON.stringify({ success: false, error: 'Your exam session is blocked due to violations. Please contact administration.' }),
+          JSON.stringify({ success: false, error: 'Your exam is paused. Ask your teacher to allow you, then log in again.' }),
           { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
       }
@@ -418,6 +419,7 @@ Deno.serve(async (req) => {
             voice_monitoring_enabled: exam.voice_monitoring_enabled,
             screen_recording_enabled: exam.screen_recording_enabled,
             liberty_level: exam.liberty_level,
+            auto_warnings: exam.auto_warnings ?? true,
             calculator_enabled: exam.calculator_enabled ?? false,
             submit_only_at_end: exam.submit_only_at_end ?? false,
             shuffle_questions: exam.shuffle_questions ?? false,
@@ -482,6 +484,7 @@ Deno.serve(async (req) => {
           voice_monitoring_enabled: exam.voice_monitoring_enabled,
           screen_recording_enabled: exam.screen_recording_enabled,
           liberty_level: exam.liberty_level,
+          auto_warnings: exam.auto_warnings ?? true,
             calculator_enabled: exam.calculator_enabled ?? false,
             submit_only_at_end: exam.submit_only_at_end ?? false,
             shuffle_questions: exam.shuffle_questions ?? false,

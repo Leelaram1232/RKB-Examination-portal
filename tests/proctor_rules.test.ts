@@ -31,11 +31,12 @@ Deno.test('no grace-period triggers in first 8s', () => {
   assert(acts.length === 0, JSON.stringify(acts));
 });
 
-Deno.test('face missing: nudge at ~5s, violation if ignored, clear on return', () => {
-  const { acts } = run([...ok(20), ...rep(30, { faces: 0 }), ...ok(5)]);
+Deno.test('face missing: reminder at ~5s, then a warning to accept, then counted', () => {
+  const { acts } = run([...ok(20), ...rep(50, { faces: 0 }), ...ok(5)]);
   const kinds = acts.map((a) => a.kind);
   assert(kinds[0] === 'nudge' && acts[0].category === 'no_face', JSON.stringify(acts));
-  assert(kinds.includes('violation'), 'expected escalation');
+  assert(kinds.join() === 'nudge,accept,violation,clear', kinds.join());
+  assert(run([...ok(20), ...rep(24, { faces: 0 }), ...ok(5)]).acts.map((a) => a.kind).join() === 'nudge,accept,clear', 'back after accepting: not counted');
   const nudgeT = acts[0].t - 20 * 700;
   assert(nudgeT >= 5000 && nudgeT < 5800, 'nudge timing ' + nudgeT);
 });
@@ -53,11 +54,11 @@ Deno.test('looking away calibrated against student baseline (offset camera)', ()
   assert(r2.acts[0]?.category === 'looking_away' && r2.acts[0].kind === 'nudge', JSON.stringify(r2.acts));
 });
 
-Deno.test('repeat offender: third episode counts directly', () => {
+Deno.test('repeat offender: third time to accept, sixth time counted', () => {
   const ep = [...rep(9, { faces: 0 }), ...ok(5)];
-  const { acts } = run([...ok(20), ...ep, ...ep, ...ep]);
+  const { acts } = run([...ok(20), ...ep, ...ep, ...ep, ...ep, ...ep, ...ep]);
   const k = acts.filter((a) => a.kind !== 'clear').map((a) => a.kind).join();
-  assert(k === 'nudge,nudge,violation', k);
+  assert(k === 'nudge,nudge,accept,nudge,nudge,violation', k);
 });
 
 Deno.test('multiple people is critical: violation without nudge, then cooldown', () => {
