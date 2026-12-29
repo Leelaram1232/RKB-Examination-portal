@@ -109,3 +109,46 @@ Deno.test('dark room: told to turn on a light, much later a warning; covered cam
 Deno.test('one wrong look at a second person is nothing', () => {
   assert(run([...ok(20), { persons: 2 }, {}, {}, { persons: 1 }, ...ok(20)]).acts.length === 0, 'one look');
 });
+
+Deno.test('looking away: says where, seen from the chair', () => {
+  const say = (f: object) => run([...ok(30), ...rep(9, f)]).acts[0]?.message;
+  assert(/left/.test(say({ yaw: 0.8 })!) && /right/.test(say({ yaw: 0.2 })!) && /down/.test(say({ pitch: 0.75 })!) && /up/.test(say({ pitch: 0.35 })!), 'directions');
+  assert(/Lift your head/.test(run([...ok(30), { pitch: 0.75 }, ...rep(9, { faces: 0 })]).acts[0].message!), 'head too low to see');
+});
+
+Deno.test('many short looks down: reminder, warning to accept, counted; a few are fine', () => {
+  const look = [...rep(3, { pitch: 0.75 }), ...ok(5)]; // 2 s down, 3.5 s up
+  const looks = (n: number) => Array.from({ length: n }, () => look).flat();
+  assert(run([...ok(30), ...looks(5)]).acts.length === 0, 'five are fine');
+  const { acts } = run([...ok(30), ...looks(18), ...ok(12)]);
+  assert(acts.filter((a) => a.kind !== 'clear').map((a) => a.kind).join() === 'nudge,accept,violation', JSON.stringify(acts));
+  assert(acts.every((a) => a.category === 'looking_down_often') && /6 times/.test(acts[0].message!), acts[0].message!);
+  assert(run([...ok(30), ...looks(6), ...ok(12)]).acts.map((a) => a.kind).join() === 'nudge,clear', 'obeyed');
+  const slowly = [...rep(3, { pitch: 0.75 }), ...ok(40)]; // rough work every half minute
+  assert(run([...ok(30), ...Array.from({ length: 20 }, () => slowly).flat()]).acts.length === 0, 'rough work now and then');
+});
+
+Deno.test('the open reminder shows how near the warning is', () => {
+  const { r } = run([...ok(30), ...rep(14, { yaw: 0.8 })]);
+  const { now, near, where } = r.live();
+  assert(now.join() === 'looking_away' && where === 'left' && near.looking_away! > 0.5 && near.looking_away! < 1, JSON.stringify(r.live()));
+});
+
+Deno.test('the AI on the server is asked now and then, sooner with a hint, never without end', async () => {
+  const { createCloudLooks } = await import('../src/lib/cloudLooks.ts');
+  const count = (hint: boolean) => { const ask = createCloudLooks(0); let n = 0; for (let t = 0; t < 3 * 3600_000; t += 700) if (ask(t, hint)) n++; return n; };
+  assert(count(false) === 30 && count(true) === 45, `${count(false)} ${count(true)}`);
+});
+
+Deno.test('rough work for a long time is counted once in ten minutes', () => {
+  const look = [...rep(3, { pitch: 0.75 }), ...ok(5)];
+  const { acts } = run([...ok(30), ...Array.from({ length: 80 }, () => look).flat()]); // 7.5 minutes
+  assert(acts.filter((a) => a.kind === 'violation').length === 1, JSON.stringify(acts));
+});
+
+Deno.test('headphones are not a phone', async () => {
+  const { isPhone } = await import('../supabase/functions/_shared/phone.ts');
+  for (const x of ['phone', 'Mobile phone', 'smartphone', 'cellphone', 'cell phone', 'mobile', 'black phone (corner)']) assert(isPhone(['paper', x]), x);
+  for (const x of ['headphones', 'Earphone', 'microphone', 'head phones', 'earbuds', 'television']) assert(!isPhone([x]), x);
+  assert(!isPhone(undefined), 'nothing');
+});

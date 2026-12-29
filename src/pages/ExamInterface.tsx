@@ -1,7 +1,7 @@
 import { optionLetters } from '../../supabase/functions/_shared/scoring';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useLocation, useParams, useNavigate } from 'react-router-dom';
-import { AlertTriangle, MessageSquare } from 'lucide-react';
+import { MessageSquare } from 'lucide-react';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -15,6 +15,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { WarningDialog, type Warning } from '@/components/exam/WarningDialog';
+import type { LiveState } from '@/lib/proctorRules';
 import { useToast } from '@/hooks/use-toast';
 import { ExamHeader } from '@/components/exam/ExamHeader';
 import { QuestionPanel } from '@/components/exam/QuestionPanel';
@@ -130,7 +132,9 @@ export default function ExamInterface() {
   
   // Fullscreen and violation tracking
   const [violationCount, setViolationCount] = useState(0);
-  const [showViolationWarning, setShowViolationWarning] = useState(false);
+  const [warning, setWarning] = useState<Warning | null>(null);
+  const [live, setLive] = useState<LiveState | null>(null); // what the camera check sees while a warning is open
+  const seen = useRef<{ live: LiveState | null; open: boolean }>({ live: null, open: false });
   const [lastViolationType, setLastViolationType] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
@@ -138,7 +142,6 @@ export default function ExamInterface() {
   const [blockReason, setBlockReason] = useState<string | null>(null);
   const [autoWarnings, setAutoWarnings] = useState(true);
   const [watched, setWatched] = useState(false);
-  const [accept, setAccept] = useState(''); // a warning the student has to accept, not counted
   const [messages, setMessages] = useState<{ id: string; body: string }[]>([]);
   const readIds = useRef(new Set<string>());
   const frames = useRef<Frames>({});
@@ -644,7 +647,8 @@ export default function ExamInterface() {
     const count = violationRef.current;
     setViolationCount(count);
     setLastViolationType(type);
-    setShowViolationWarning(true);
+    setWarning({ type, picture: event?.picture, cloud: event?.cloud });
+    setLive(seen.current.live);
     const last = count >= maxViolations;
     if (last && !autoSubmitOnViolations) {
       setBlockReason('warnings');
@@ -660,7 +664,8 @@ export default function ExamInterface() {
   }, [autoWarnings, note, record, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
 
   const handleAccept = useCallback((event: CameraEvent) => {
-    setAccept(event.message);
+    setWarning((open) => (open && !open.soft ? open : { type: event.type, message: event.message, picture: event.picture, soft: true }));
+    setLive(seen.current.live);
     record({ id: event.id, type: event.type, details: 'Had to accept a warning', picture: event.picture, counted: false });
   }, [record]);
 
@@ -824,8 +829,8 @@ export default function ExamInterface() {
     return { all: own.length, done: own.filter((q) => { const a = answers.get(q.id); return !!a?.selected_option || !!a?.text_answer?.trim(); }).length };
   };
 
-  const lastWarnings = maxViolations - violationCount;
   const afterLast = autoSubmitOnViolations ? 'submitted' : 'paused until your teacher allows it';
+  seen.current.open = !!warning;
   const needsFullscreen = !isFullscreen && !isSubmitting && !isBlocked;
 
   // The covers lie over the page, so the camera, the clock and the screen sharing go on underneath.
@@ -877,6 +882,8 @@ export default function ExamInterface() {
             paused={isBlocked || isSubmitting}
             watched={watched}
             frames={frames}
+            quiet={!!warning}
+            onLive={(state) => { seen.current.live = state; if (seen.current.open) setLive(state); }}
             onViolation={(event) => handleViolation(event.type, event)}
             onAccept={handleAccept}
             onNote={(event) => note(event.type, event.message, event.picture, event.id)}
@@ -1049,56 +1056,11 @@ export default function ExamInterface() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Violation Warning Dialog */}
-      <AlertDialog open={showViolationWarning && !isBlocked && !needsFullscreen} onOpenChange={setShowViolationWarning}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <AlertTriangle className="h-5 w-5" />
-              {lastWarnings === 1 ? 'Last warning' : `Warning ${violationCount} of ${maxViolations}`}: {lastViolationType}
-            </AlertDialogTitle>
-            <AlertDialogDescription className="space-y-4">
-              <p>
-                {lastWarnings <= 1 ? 'With the next warning' : `After ${maxViolations} warnings`} your exam is {afterLast}.
-              </p>
-              <div className="bg-destructive/10 p-4 rounded-lg text-sm">
-                <p className="font-medium">Please ensure:</p>
-                <ul className="list-disc list-inside mt-2 space-y-1">
-                  <li>Stay in fullscreen mode</li>
-                  <li>Do not switch tabs or windows</li>
-                  <li>Do not minimize the browser</li>
-                  {voiceMonitoringEnabled && <li>Maintain silence during the exam</li>}
-                </ul>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction 
-              onClick={() => {
-                setShowViolationWarning(false);
-                enterFullscreen();
-              }}
-            >
-              Continue exam
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <WarningDialog open={!!warning && !isBlocked && !needsFullscreen} warning={warning} count={violationCount} max={maxViolations} afterLast={afterLast}
+        live={warning?.cloud ? null : live} onClose={() => { if (!warning?.soft) enterFullscreen(); setWarning(null); }} />
 
       {showCalculator && <ScientificCalculator onClose={() => setShowCalculator(false)} />}
 
-      {/* A warning to accept. It does not count. */}
-      <AlertDialog open={!!accept && !showViolationWarning && !isBlocked && !needsFullscreen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Please follow the exam rules</AlertDialogTitle>
-            <AlertDialogDescription className="text-base text-foreground">{accept} This does not count yet. The next time it does.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogAction onClick={() => setAccept('')}>I understand</AlertDialogAction></AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* The teacher's messages, one after the other */}
       <AlertDialog open={messages.length > 0 && !isBlocked && !needsFullscreen}>
         <AlertDialogContent>
           <AlertDialogHeader>

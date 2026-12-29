@@ -258,3 +258,12 @@
     @apply focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background;
   }
 }
+
+/* Reminders of the camera check */
+.exam-notice { transform: translateX(-50%); animation: exam-notice .3s cubic-bezier(.2, .8, .3, 1); }
+@keyframes exam-notice { from { opacity: 0; transform: translate(-50%, -14px); } }
+.exam-back { animation: exam-back 1s ease-in-out infinite; }
+@keyframes exam-back { 50% { transform: translateX(5px); } }
+.exam-newest { animation: exam-newest .5s ease .2s backwards; }
+@keyframes exam-newest { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .exam-notice, .exam-back, .exam-newest { animation: none; } }

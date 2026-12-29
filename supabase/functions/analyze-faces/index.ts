@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { groqChat, groqKeys } from '../_shared/groq.ts';
+import { isPhone } from '../_shared/phone.ts';
 import { asDataUrl, PICTURES } from '../_shared/pictures.ts';
 
 const corsHeaders = {
@@ -44,6 +45,7 @@ Respond ONLY with a JSON object in this exact format:
 
 Rules:
 - suspicious_objects should be short labels (e.g. "phone", "paper", "book", "earbuds")
+- Look carefully at the lower corners and the hands: a phone counts also when only a corner, its back or its camera lenses are in the picture. Then the label is "phone". A television, a computer screen, a fan or a calculator is not a phone.
 - confidence must be 0.0..1.0
 - If unsure, return best estimate with lower confidence.`;
 
@@ -152,7 +154,7 @@ Deno.serve(async (req) => {
         analysis = await callVision(evidence ?? data.image_data);
         // An unsure answer changes nothing: the warning stays as it is.
         if (evidence && analysis.confidence >= 0.5) {
-          const seen = data.expect === 'phone' ? /phone|mobile/i.test(analysis.suspicious_objects.join(' ')) : Math.max(analysis.face_count, analysis.person_count ?? 0) > 1;
+          const seen = data.expect === 'phone' ? isPhone(analysis.suspicious_objects) : Math.max(analysis.face_count, analysis.person_count ?? 0) > 1;
           const known = seen || data.expect === 'phone' || analysis.person_count !== null;
           const { error: checkError } = !known ? { error: null } : await supabase.rpc('exam_check', { p_session: data.session_id, p_id: String(data.record_id), p_check: seen ? 'agrees' : 'not_seen' });
           if (checkError) console.error('[FACES] Check not stored:', checkError.message);

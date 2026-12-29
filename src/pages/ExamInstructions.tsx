@@ -106,7 +106,7 @@ export default function ExamInstructions() {
       <List title="Not allowed" items={[
         'Switching tabs, opening other windows or leaving full screen. Each time is counted as a warning, and too many warnings ' + (exam.auto_submit_on_violations === false ? 'pause your exam until your teacher allows it.' : 'end your exam.'),
         'Closing or reloading this page.',
-        ...(needsCamera ? ['Moving out of the camera picture, or having another person or a phone with you. Pictures of your camera are sent to your teacher during the exam.'] : []),
+        ...(needsCamera ? ['Moving out of the camera picture, or having another person or a phone with you. During the exam pictures of your camera are sent to your teacher, and some are checked by AI.'] : []),
       ]} />
 
       <label htmlFor="agree" className="mt-8 flex cursor-pointer items-start gap-3 rounded-md border p-4 text-sm">
