@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { DeskScene } from '@/components/motion/DeskScene';
+import { HowToTakePart } from '@/components/HowToTakePart';
 import { Loading } from '@/components/Loading';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { supabase } from '@/integrations/supabase/client';
@@ -43,13 +44,6 @@ const isComing = (e: Exam, now: Date) =>
   e.is_active && !['draft', 'results_published'].includes(e.status) && now < examStart(e.exam_date, e.exam_time);
 
 const fee = (e: Exam) => (e.registration_type === 'paid' && Number(e.registration_amount) > 0 ? `₹${Number(e.registration_amount).toLocaleString('en-IN')}` : 'Free');
-
-const steps = [
-  ['Register', 'Fill in your details and upload a photo if the exam asks for it.'],
-  ['Pay the fee', 'Free exams skip this. RKB students get their student price automatically.'],
-  ['Check your email', 'We send your login details and hall ticket once you are approved.'],
-  ['Write the exam', 'Open this page at the exam time on a laptop or desktop with a camera.'],
-];
 
 function ExamRow({ exam, now }: { exam: Exam; now: Date }) {
   const { day, month } = dayAndMonth(exam.exam_date);
@@ -112,20 +106,21 @@ const Index = () => {
   const byDate = (a: Exam, b: Exam) => examStart(a.exam_date, a.exam_time).getTime() - examStart(b.exam_date, b.exam_time).getTime();
   const listed = (exams ?? []).filter((e) => isRunning(e, now) || canRegister(e, now) || isComing(e, now))
     .sort((a, b) => Number(isRunning(b, now)) - Number(isRunning(a, now)) || byDate(a, b));
+  const next = listed[0];
   const results = (exams ?? []).filter((e) => e.results_published)
     .sort((a, b) => String(b.results_published_at).localeCompare(String(a.results_published_at))).slice(0, 5);
 
   return (
     <PublicLayout>
       <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
-        <div className="grid items-center gap-x-10 gap-y-2 md:grid-cols-[1fr_minmax(0,26rem)]">
+        <div className="grid items-center gap-x-10 gap-y-2 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
           <div>
             <h1 className="text-3xl font-semibold sm:text-4xl lg:text-5xl">Online exams</h1>
             <p className="mt-3 max-w-xl text-muted-foreground lg:text-lg">
               Mock tests and entrance practice exams by {CENTRE.name}, Guntur. Register here, write from home, and see your marks and rank.
             </p>
           </div>
-          <DeskScene className="h-48 md:-my-6 md:h-72" />
+          <DeskScene className="h-60 sm:h-72 md:-my-8 md:h-[25rem]" exam={next?.exam_name} starts={next && examStart(next.exam_date, next.exam_time).getTime()} running={!!next && isRunning(next, now)} />
         </div>
 
         <section aria-label="Exams" className="mt-4 md:mt-8 rounded border bg-card">
@@ -141,43 +136,28 @@ const Index = () => {
           )}
         </section>
 
-        <div className="mt-14 grid gap-12 lg:grid-cols-[3fr_2fr]">
-          <section aria-labelledby="how">
-            <h2 id="how" className="text-xl font-semibold">How to take part</h2>
-            <ol className="step-line relative mt-5 space-y-5">
-              {steps.map(([title, text], i) => (
-                <li key={title} className="reveal grid grid-cols-[2.75rem_1fr]">
-                  <span className="z-[1] flex h-7 w-7 items-center justify-center rounded-full border-2 border-gold bg-background text-sm font-semibold">{i + 1}</span>
-                  <div>
-                    <h3 className="font-medium">{title}</h3>
-                    <p className="mt-0.5 text-sm text-muted-foreground">{text}</p>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </section>
+        <HowToTakePart />
 
-          <section aria-labelledby="results">
-            <h2 id="results" className="text-xl font-semibold">Results</h2>
-            {results.length ? (
-              <>
-                <ul className="arrive-list mt-4 divide-y border-y">
-                  {results.map((exam) => (
-                    <li key={exam.id}>
-                      <Link to={`/results/${exam.id}/login`} className="flex items-baseline justify-between gap-4 py-3 text-sm hover:underline">
-                        <span className="font-medium">{exam.exam_name}</span>
-                        <span className="shrink-0 text-muted-foreground">{shortDate(exam.exam_date)}</span>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-                <Link to="/results" className="mt-3 inline-block text-sm font-medium underline underline-offset-4">All results</Link>
-              </>
-            ) : (
-              <p className="mt-4 text-sm text-muted-foreground">Results are listed here after each exam is published.</p>
-            )}
-          </section>
-        </div>
+        <section aria-labelledby="results" className="reveal mt-14 max-w-3xl md:mt-20">
+          <h2 id="results" className="text-2xl font-semibold">Results</h2>
+          {results.length ? (
+            <>
+              <ul className="arrive-list mt-4 divide-y border-y">
+                {results.map((exam) => (
+                  <li key={exam.id}>
+                    <Link to={`/results/${exam.id}/login`} className="flex items-baseline justify-between gap-4 py-3 text-sm hover:underline">
+                      <span className="font-medium">{exam.exam_name}</span>
+                      <span className="shrink-0 text-muted-foreground">{shortDate(exam.exam_date)}</span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              <Link to="/results" className="mt-3 inline-block text-sm font-medium underline underline-offset-4">All results</Link>
+            </>
+          ) : (
+            <p className="mt-4 text-sm text-muted-foreground">Results are listed here after each exam is published.</p>
+          )}
+        </section>
       </div>
     </PublicLayout>
   );

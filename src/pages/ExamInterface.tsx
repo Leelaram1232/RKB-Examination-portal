@@ -1,6 +1,6 @@
 import { optionLetters } from '../../supabase/functions/_shared/scoring';
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { AlertTriangle, MessageSquare } from 'lucide-react';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { Button } from '@/components/ui/button';
@@ -29,7 +29,9 @@ import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useExamPulse } from '@/hooks/useExamPulse';
 import { blockExam, type ExamState, type Frames } from '@/lib/proctoring';
 import { PageLoader } from '@/components/PageLoader';
-import { useNudge } from '@/lib/motion';
+import { PageTurn } from '@/components/motion/PageTurn';
+import { Ring } from '@/components/motion/Ring';
+import { StartCount } from '@/components/exam/StartCount';
 import { cn } from '@/lib/utils';
 
 interface Question {
@@ -108,6 +110,10 @@ export default function ExamInterface() {
   const { examId } = useParams<{ examId: string }>();
   const navigate = useNavigate();
   const { toast } = useToast();
+  // Only right after Start, and once: not after a reload, a pause or coming back to full screen.
+  const [justStarted, setJustStarted] = useState(!!useLocation().state?.started);
+  const countDone = useCallback(() => setJustStarted(false), []);
+  useEffect(() => { if (justStarted) window.history.replaceState({ ...window.history.state, usr: null }, ''); }, [justStarted]);
 
   const [session, setSession] = useState<ExamSession | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -226,7 +232,6 @@ export default function ExamInterface() {
     });
     return optionPermutation(currentQuestion.id, session.session_id, present);
   }, [currentQuestion, session]);
-  const questionBox = useNudge<HTMLDivElement>(currentQuestion?.id);
   // With shuffling, number by position (matches the navigation grid) instead of the original number
   const currentDisplayNumber = session?.exam?.shuffle_questions && currentQuestion ? currentQuestionIndex + 1 : undefined;
 
@@ -814,6 +819,10 @@ export default function ExamInterface() {
   }
 
   const summary = getSummary();
+  const progress = (section: string) => {
+    const own = questions.filter((q) => (q.subject_name || q.section_name) === section);
+    return { all: own.length, done: own.filter((q) => { const a = answers.get(q.id); return !!a?.selected_option || !!a?.text_answer?.trim(); }).length };
+  };
 
   const lastWarnings = maxViolations - violationCount;
   const afterLast = autoSubmitOnViolations ? 'submitted' : 'paused until your teacher allows it';
@@ -851,7 +860,10 @@ export default function ExamInterface() {
         maxViolations={maxViolations}
         syncStatus={syncStatus}
         unsyncedCount={unsyncedAnswers.size}
+        totalSeconds={session.exam.duration_minutes * 60}
       />
+
+      {justStarted && !isBlocked && !needsFullscreen && <StartCount onDone={countDone} />}
 
       {/* Main Content */}
       <div className="pt-16" {...(isBlocked || needsFullscreen ? { inert: '' } : {})}>
@@ -901,20 +913,25 @@ export default function ExamInterface() {
                 className="border-b bg-card px-4 lg:px-6"
               >
                 <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none bg-transparent p-0">
-                  {sections.map((section) => (
+                  {sections.map((section) => {
+                    const { all, done } = progress(section);
+                    return (
                     <TabsTrigger
                       key={section}
                       value={section}
                       className="rounded-none border-b-2 border-transparent px-4 py-3 data-[state=active]:border-gold data-[state=active]:bg-transparent data-[state=active]:font-semibold data-[state=active]:shadow-none"
                     >
+                      <Ring part={done / all} className="mr-2 text-success" />
                       {section}
+                      <span className="sr-only">, {done} of {all} answered</span>
                     </TabsTrigger>
-                  ))}
+                    );
+                  })}
                 </TabsList>
               </Tabs>
             )}
 
-            <div ref={questionBox} className="flex-1 bg-card px-4 py-6 lg:px-6">
+            <PageTurn page={currentQuestion?.id} place={questions.indexOf(currentQuestion)}>
               {currentQuestion && (
                 <QuestionPanel
                   question={currentQuestion}
@@ -930,7 +947,7 @@ export default function ExamInterface() {
                   displayNumber={currentDisplayNumber}
                 />
               )}
-            </div>
+            </PageTurn>
 
             <div className={cn('sticky bottom-0 z-30 flex flex-wrap items-center justify-between gap-2 border-t bg-card px-4 py-3 lg:px-6', voiceMonitoringEnabled && 'lg:pl-52')}>
               <div className="flex flex-wrap items-center gap-2">
@@ -975,6 +992,10 @@ export default function ExamInterface() {
               questionStatuses={getQuestionStatuses()}
               onNavigate={handleNavigate}
             />
+            <div className="flex items-center gap-3 border-t px-4 py-3 text-sm">
+              <Ring part={summary.answered / summary.total} size={34} width={5} className="text-success" />
+              <p><span className="font-semibold tabular-nums">{summary.answered} of {summary.total}</span> answered{sections.length > 1 && ' in the whole exam'}</p>
+            </div>
             <div className="border-t p-4">
               <Button className="w-full" onClick={askToSubmit} disabled={submitLocked || isSubmitting}>Submit Exam</Button>
               {submitLocked && (

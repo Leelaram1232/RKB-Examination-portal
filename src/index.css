@@ -124,6 +124,33 @@
   .drawn-tick > * { stroke-dasharray: 1; animation: draw 0.55s ease-out backwards; }
   .drawn-tick > path { animation-duration: 0.35s; animation-delay: 0.45s; }
 
+  /* The bubble of an answer sheet: the pen fills it */
+  .bubble { @apply relative flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden border-2 border-foreground/50 bg-white text-xs font-semibold text-foreground outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2; }
+  .bubble > span { position: relative; }
+  .bubble.is-chosen { border-color: hsl(var(--foreground)); color: #fff; }
+  .bubble .ink { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+  .bubble .ink path { fill: none; stroke: hsl(var(--foreground)); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; }
+  .bubble.is-chosen .ink { opacity: 1; }
+  .bubble.is-chosen { background: hsl(var(--foreground)); }
+  .bubble.is-fresh { animation: ink-dry 0.12s linear 0.26s backwards; }
+  .bubble.is-fresh .ink path { animation: draw 0.3s ease-in-out backwards; }
+  @keyframes ink-dry { from { background: #fff; } }
+  .step-time { transform-origin: left; animation: grow-right linear backwards; }
+  /* The old question turns away as a sheet of paper, see PageTurn.tsx */
+  .turning-page { position: absolute; inset: 0; z-index: 1; pointer-events: none; perspective: 1900px; perspective-origin: 35% 45%; transform-style: preserve-3d; }
+  .turning-page__strip { position: absolute; top: 0; height: 100%; transform-origin: left; transform-style: preserve-3d; will-change: transform; }
+  .turning-page__front, .turning-page__back { position: absolute; inset: 0 -0.6px; }
+  .turning-page__front, .turning-page__back { overflow: hidden; backface-visibility: hidden; background: hsl(var(--card)); }
+  .turning-page__back { transform: rotateY(180deg); background: linear-gradient(90deg, #efeadd, #fbf9f2 40%, #e6e0d0); }
+  .turning-page__shade { position: absolute; inset: 0; transform: translateZ(0.4px); opacity: 0; }
+  .turning-page__fall { position: absolute; inset: 0; transform-origin: left; background: linear-gradient(90deg, hsl(70 8% 13% / 0.32), hsl(70 8% 13% / 0.16) 70%, hsl(70 8% 13% / 0.3) 97%, transparent); opacity: 0; }
+  .saved-tick path { stroke-dasharray: 30; animation: tick 0.4s ease-out backwards; }
+  @keyframes tick { from { stroke-dashoffset: 30; } to { stroke-dashoffset: 0; } }
+  .start-count { position: relative; width: 8.5rem; height: 8.5rem; display: grid; place-items: center; border-radius: 50%; background: hsl(var(--card) / 0.94); box-shadow: 0 16px 50px hsl(70 8% 13% / 0.25); }
+  .start-count span { font-size: 4.5rem; font-weight: 700; line-height: 1; animation: count-in 0.48s cubic-bezier(0.2, 0.9, 0.2, 1) backwards; }
+  .start-count circle { stroke: hsl(var(--gold)); stroke-width: 6; stroke-linecap: round; stroke-dasharray: 1; animation: draw 0.46s linear backwards; }
+  @keyframes count-in { from { opacity: 0; transform: perspective(300px) rotateX(-80deg) scale(1.3); } }
+
   /* The line through the numbered steps. Where the browser can, it grows while the page is scrolled. */
   /* Leans to the mouse and catches the light, see Tilt.tsx */
   .tilt { position: relative; transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform 0.18s ease-out, box-shadow 0.25s; }

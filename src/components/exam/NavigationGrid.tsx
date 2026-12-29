@@ -1,3 +1,5 @@
+import { memo, useCallback, useLayoutEffect, useRef } from 'react';
+import { calm } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
 export type QuestionStatus =
@@ -25,7 +27,38 @@ const STATUS: Record<QuestionStatus, { label: string; style: string }> = {
 
 const Dot = () => <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border border-white bg-green-500" />;
 
+/** One number. It turns over when its answer changes, and only this one is drawn again. */
+const Tile = memo(function Tile({ n, status, current, open }: { n: number; status: QuestionStatus; current: boolean; open: (n: number) => void }) {
+  const el = useRef<HTMLButtonElement>(null), was = useRef(status);
+  useLayoutEffect(() => {
+    // Only looking at a question is not worth a movement.
+    const turns = was.current !== status && !(was.current === 'not_visited' && status === 'not_answered');
+    was.current = status;
+    if (turns && !calm()) el.current?.animate([{ transform: 'perspective(260px) rotateX(-95deg)' }, { transform: 'perspective(260px) rotateX(14deg)', offset: 0.7 }, { transform: 'none' }], { duration: 380, easing: 'ease-out' });
+  }, [status]);
+  return (
+    <button
+      ref={el}
+      type="button"
+      onClick={() => open(n)}
+      aria-label={`Question ${n}, ${STATUS[status].label.toLowerCase()}`}
+      aria-current={current || undefined}
+      className={cn(
+        'relative h-9 w-10 rounded-sm border text-sm font-medium tabular-nums hover:opacity-85',
+        STATUS[status].style,
+        current && 'outline outline-2 outline-offset-2 outline-foreground'
+      )}
+    >
+      {n}
+      {status === 'answered_marked' && <Dot />}
+    </button>
+  );
+});
+
 export function NavigationGrid({ totalQuestions, currentQuestion, questionStatuses, onNavigate }: NavigationGridProps) {
+  const latest = useRef(onNavigate);
+  latest.current = onNavigate;
+  const open = useCallback((n: number) => latest.current(n), []);
   const statuses = Array.from({ length: totalQuestions }, (_, i) => questionStatuses.get(i + 1) || 'not_visited');
 
   return (
@@ -43,21 +76,7 @@ export function NavigationGrid({ totalQuestions, currentQuestion, questionStatus
       </ul>
       <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,2.5rem)] gap-2 overflow-y-auto p-4">
         {statuses.map((status, i) => (
-          <button
-            key={i}
-            type="button"
-            onClick={() => onNavigate(i + 1)}
-            aria-label={`Question ${i + 1}, ${STATUS[status].label.toLowerCase()}`}
-            aria-current={i + 1 === currentQuestion || undefined}
-            className={cn(
-              'relative h-9 w-10 rounded-sm border text-sm font-medium tabular-nums transition-colors duration-200 hover:opacity-85',
-              STATUS[status].style,
-              i + 1 === currentQuestion && 'outline outline-2 outline-offset-2 outline-foreground'
-            )}
-          >
-            {i + 1}
-            {status === 'answered_marked' && <Dot />}
-          </button>
+          <Tile key={i} n={i + 1} status={status} current={i + 1 === currentQuestion} open={open} />
         ))}
       </div>
     </>

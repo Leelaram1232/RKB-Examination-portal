@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { CameraCheck } from '@/components/exam/CameraCheck';
 import { CameraGate } from '@/components/exam/CameraGate';
+import { EntranceScene } from '@/components/motion/EntranceScene';
 import { Details } from '@/components/Details';
 import { Panel } from '@/components/layout/Panel';
 import { duration } from '@/lib/dates';
@@ -61,6 +62,7 @@ export default function ExamInstructions() {
 
   return (
     <Panel size="wide" title={exam.exam_name} intro="Read this before you start.">
+      <EntranceScene lit={!needsCamera || cameraReady} className="mb-6" />
       {needsCamera && !cameraReady && (
         <CameraGate
           onCameraReady={() => {
@@ -114,7 +116,7 @@ export default function ExamInstructions() {
       {needsCamera && !cameraReady && cameraRefused && (
         <p className="mt-4 text-sm font-medium text-destructive" role="alert">This exam needs your camera. Allow it in the browser and reload this page.</p>
       )}
-      <Button size="lg" className="mt-6 w-full sm:w-auto sm:px-10" disabled={!agreed || (needsCamera && !cameraReady)} onClick={() => navigate(`/exam/${examId}/take`)}>
+      <Button size="lg" className="mt-6 w-full sm:w-auto sm:px-10" disabled={!agreed || (needsCamera && !cameraReady)} onClick={() => navigate(`/exam/${examId}/take`, { state: { started: !session.is_resume } })}>
         {session.is_resume ? 'Continue the exam' : 'Start the exam'}
       </Button>
     </Panel>

@@ -1,6 +1,7 @@
+import { useMemo } from 'react';
+import type { DeskProps } from '@/three/desk';
 import { Scene3D } from './Scene3D';
 
-const NONE = {};
 const load = () => import('@/three/desk');
 
 /** The answer sheet as a still picture. */
@@ -16,4 +17,8 @@ const Sheet = () => (
   </svg>
 );
 
-export const DeskScene = ({ className }: { className?: string }) => <Scene3D load={load} props={NONE} simple={<Sheet />} className={className} />;
+/** The desk before an exam. The laptop on it counts down to `exam`. */
+export function DeskScene({ className, exam, starts, running }: DeskProps & { className?: string }) {
+  const props = useMemo(() => ({ exam, starts, running }), [exam, starts, running]);
+  return <Scene3D load={load} props={props} simple={<Sheet />} className={className} />;
+}

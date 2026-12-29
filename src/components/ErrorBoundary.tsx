@@ -8,6 +8,13 @@ interface State {
   error: Error | null;
 }
 
+/** The website was updated while this page was open, so the files it knows are gone. Loading it again brings the new ones. */
+const isOldPage = (e: Error) => /dynamically imported module|importing a module script|module script failed|preload CSS|MIME type/i.test(e.message);
+const RELOADED = 'rkb-reloaded-at';
+const mayReload = () => {
+  try { return Date.now() - Number(sessionStorage.getItem(RELOADED) || 0) > 30_000; } catch { return false; }
+};
+
 /**
  * Catches render errors so a bug in one page shows a recoverable message
  * instead of a blank white screen (important mid-exam).
@@ -20,6 +27,11 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isOldPage(error) && navigator.onLine && mayReload()) {
+      sessionStorage.setItem(RELOADED, String(Date.now()));
+      window.location.reload();
+      return;
+    }
     console.error('[ErrorBoundary] Uncaught render error:', error, info.componentStack);
   }
 

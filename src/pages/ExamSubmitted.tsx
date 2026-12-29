@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { BarePanel } from '@/components/layout/Panel';
+import { SealScene } from '@/components/motion/SealScene';
 import { Button } from '@/components/ui/button';
 import { cameFromApp } from '@/lib/examSession';
 import { invokeExternalFunction } from '@/lib/supabase';
@@ -53,7 +54,7 @@ export default function ExamSubmitted() {
   }
 
   return (
-    <BarePanel done title="Thank you. Your exam is submitted.">
+    <BarePanel top={<SealScene />} title="Thank you. Your exam is submitted.">
       <p>Your answers are saved. You cannot change them now.</p>
       <div className="border-l-2 border-gold pl-4">
         <p className="font-medium">Results will be published 15 to 20 minutes after the exam time is over.</p>

@@ -28,6 +28,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { toast } from 'sonner';
+import { publishResults, unpublishResults } from '@/lib/publishResults';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import { rankListPdf, scorecardPdf } from '@/lib/resultPdfs';
 import { downloadCsv } from '@/lib/downloadCsv';
@@ -214,71 +215,26 @@ export default function ExamResults() {
   }, [examId, navigate, refreshKey]);
 
   const handlePublishResults = async () => {
-    if (!examId) return;
-
+    if (!examInfo) return;
     setIsPublishing(true);
-
-    // Ranks are calculated on the server first; nothing is published if that fails.
-    const { data: published, error } = await invokeExternalFunction<any>('publish-results', { exam_id: examId });
-
+    const at = await publishResults(examInfo);
     setIsPublishing(false);
     setShowPublishDialog(false);
-
-    if (error || !published?.success) {
-      console.error('[Results] Publish failed:', error || published?.error);
-      toast.error(published?.error || 'Failed to publish results');
-      return;
-    }
-
-    toast.success(`Results published. Ranks calculated for ${published.ranks_updated} students.`);
-    if (published.app_sync?.linked && !published.app_sync.ok) {
-      toast.error(`The results did not reach the RKB app. ${published.app_sync.message}`);
-    }
-    setExamInfo((prev) => prev ? { ...prev, results_published: true, results_published_at: published.results_published_at } : null);
+    if (!at) return;
+    setExamInfo((prev) => prev && { ...prev, results_published: true, results_published_at: at });
     setRefreshKey((k) => k + 1); // show the new ranks
     setParty((n) => n + 1);
-
-    // Students of the RKB app are told by the app; they have no email here.
-    if (examInfo?.app_test_id && !examInfo.public_registration) return;
-
-    // Trigger email notifications in background
-    invokeExternalFunction('send-result-emails', { exam_id: examId })
-      .then(({ data, error }) => {
-        if (error) {
-          console.error('[Results] Failed to send emails:', error);
-          toast.error('Results published, but failed to trigger email notifications.');
-        } else {
-          toast.info('Email notifications are being sent to all registered students.');
-        }
-      })
-      .catch(err => {
-        console.error('[Results] Unexpected error triggering emails:', err);
-      });
   };
 
   const handleUnpublishResults = async () => {
-    if (!examId) return;
-
+    if (!examInfo) return;
     setIsPublishing(true);
-
-    const { data: undone, error } = await invokeExternalFunction<any>('publish-results', { exam_id: examId, action: 'unpublish' });
-
+    const done = await unpublishResults(examInfo);
     setIsPublishing(false);
     setShowUnpublishDialog(false);
-
-    if (error || !undone?.success) {
-      toast.error(undone?.error || 'Failed to unpublish results');
-      return;
-    }
-    if (undone.app_sync?.linked && !undone.app_sync.ok) {
-      toast.error(`The RKB app still shows the old results. ${undone.app_sync.message}`);
-    }
+    if (!done) return;
     setRefreshKey((k) => k + 1);
-
-    toast.success('Results unpublished. You can make changes and publish again.');
-    setExamInfo((prev) =>
-      prev ? { ...prev, results_published: false, results_published_at: null } : null
-    );
+    setExamInfo((prev) => prev && { ...prev, results_published: false, results_published_at: null });
   };
 
   const handleRecalculate = async (sessionId: string) => {
@@ -522,6 +478,7 @@ export default function ExamResults() {
           <span className={`status-badge ${examInfo.results_published ? 'status-approved' : 'status-pending'}`}>{examInfo.results_published ? 'Published' : 'Not published'}</span>
           {examInfo.results_published && examInfo.results_published_at && <span className="ml-2 text-muted-foreground">on {formatDate(examInfo.results_published_at)}</span>}
         </p>
+        {!results.length && examInfo.results_published && <Button variant="outline" onClick={() => setShowUnpublishDialog(true)} disabled={isPublishing}>Unpublish</Button>}
         {results.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {selectedStudents.size > 0 && (
@@ -611,7 +568,7 @@ export default function ExamResults() {
                       {sections.map((section) => (
                         <TableCell key={section} className="text-center">
                           <span className="font-medium">
-                            {result.section_wise_scores?.[section]?.marks.toFixed(1) || '-'}
+                            {result.section_wise_scores?.[section]?.marks?.toFixed(1) ?? '-'}
                           </span>
                         </TableCell>
                       ))}

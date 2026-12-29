@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Loading } from '@/components/Loading';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { allRows } from '@/lib/rows';
+import { publishResults, unpublishResults } from '@/lib/publishResults';
 import { shortDate } from '@/lib/dates';
 import { toast } from 'sonner';
 
@@ -16,6 +19,8 @@ interface Row {
   exam_date: string;
   results_published: boolean | null;
   total_marks: number;
+  app_test_id: string | null;
+  public_registration: boolean | null;
   registered: number;
   wrote: number;
   passed: number;
@@ -25,12 +30,27 @@ interface Row {
 export default function ResultsManagement() {
   const [exams, setExams] = useState<Row[] | null>(null);
   const [round, setRound] = useState(0);
+  const [asked, setAsked] = useState<Row | null>(null);
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+
+  const change = async () => {
+    if (!asked) return;
+    setBusy(true);
+    const done = asked.results_published ? await unpublishResults(asked) : !!(await publishResults(asked));
+    setBusy(false);
+    setAsked(null);
+    if (done) {
+      setExams((all) => all && all.map((e) => (e.id === asked.id ? { ...e, results_published: !asked.results_published } : e)));
+      setRound((n) => n + 1);
+    }
+  };
   useOnReturn(() => setRound((n) => n + 1));
 
   useEffect(() => {
     const load = async () => {
       const [exams, regs, results] = await Promise.all([
-        supabase.from('exams').select('id, exam_name, exam_code, exam_date, results_published, total_marks').order('exam_date', { ascending: false }),
+        supabase.from('exams').select('id, exam_name, exam_code, exam_date, results_published, total_marks, app_test_id, public_registration').order('exam_date', { ascending: false }),
         allRows<{ exam_id: string }>(() => supabase.from('registrations').select('exam_id').eq('approval_status', 'approved').order('id')),
         allRows<{ exam_id: string; obtained_marks: number | null; is_pass: boolean | null }>(() => supabase.from('results').select('exam_id, obtained_marks, is_pass').order('id')),
       ]);
@@ -70,11 +90,13 @@ export default function ResultsManagement() {
                 <TableHead className="text-right">Passed</TableHead>
                 <TableHead className="text-right">Average</TableHead>
                 <TableHead>Results</TableHead>
+                <TableHead><span className="sr-only">Actions</span></TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {exams.map((e) => (
-                <TableRow key={e.id}>
+                // The whole row opens the exam, not only its name.
+                <TableRow key={e.id} className="cursor-pointer" onClick={(ev) => { if (!(ev.target as HTMLElement).closest('a,button')) navigate(`/admin/results/${e.id}`); }}>
                   <TableCell>
                     <Link to={`/admin/results/${e.id}`} className="font-medium underline-offset-4 hover:underline">{e.exam_name}</Link>
                     <p className="text-xs text-muted-foreground">{e.exam_code}</p>
@@ -89,12 +111,36 @@ export default function ResultsManagement() {
                       {e.results_published ? 'Published' : e.wrote ? 'Not published' : 'No results'}
                     </span>
                   </TableCell>
+                  <TableCell>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" asChild><Link to={`/admin/results/${e.id}`}>Open</Link></Button>
+                      {(e.results_published || e.wrote > 0) && (
+                        <Button size="sm" variant={e.results_published ? 'outline' : 'default'} disabled={busy} onClick={() => setAsked(e)}>{e.results_published ? 'Unpublish' : 'Publish'}</Button>
+                      )}
+                    </div>
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         )}
       </div>
+      <AlertDialog open={!!asked} onOpenChange={(open) => { if (!open && !busy) setAsked(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{asked?.results_published ? 'Unpublish the results?' : 'Publish the results?'}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {asked?.results_published
+                ? `Students can no longer see their results of ${asked.exam_name}. Nothing is deleted.`
+                : `Ranks are calculated, then the ${asked?.wrote} students of ${asked?.exam_name} can see their marks and get a message.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction disabled={busy} onClick={(ev) => { ev.preventDefault(); void change(); }}>{busy ? 'Please wait...' : asked?.results_published ? 'Unpublish' : 'Publish'}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </AdminLayout>
   );
 }

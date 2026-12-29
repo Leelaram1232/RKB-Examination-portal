@@ -28,10 +28,10 @@ export const Panel = ({ title, done, intro, size = 'form', children }: Props) =>
 );
 
 /** The same panel without the website's menu, for the pages around an exam. */
-export const BarePanel = ({ title, done, children }: { title: ReactNode; done?: boolean; children: ReactNode }) => (
+export const BarePanel = ({ title, done, top, children }: { title: ReactNode; done?: boolean; /** Instead of the tick or the logo. */ top?: ReactNode; children: ReactNode }) => (
   <div className="flex min-h-screen items-center justify-center bg-background p-4">
     <main className="arrive-self w-full max-w-lg rounded-md border bg-card p-6 sm:p-8">
-      {done ? <DrawnTick /> : <img src="/icon-192.png" alt="RKB" width={48} height={48} className="mb-5" />}
+      {top ?? (done ? <DrawnTick /> : <img src="/icon-192.png" alt="RKB" width={48} height={48} className="mb-5" />)}
       <h1 className="text-2xl font-semibold">{title}</h1>
       <div className="mt-4 space-y-5">{children}</div>
     </main>

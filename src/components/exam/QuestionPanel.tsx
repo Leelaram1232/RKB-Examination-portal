@@ -1,7 +1,8 @@
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { useState } from 'react';
+import { RadioGroup } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
-import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
+import { Bubble, SquareBubble } from './Bubble';
 import { MathRenderer, containsLatex } from './MathRenderer';
 import { QuestionImage } from './QuestionImage';
 
@@ -81,6 +82,9 @@ export function QuestionPanel({
   const isMulti = questionType === 'MULTI';
   const isChosen = (answerKey: string) => (isMulti ? !!selectedOption?.includes(answerKey) : selectedOption === answerKey);
 
+  const [fresh, setFresh] = useState('');
+  const choose = (answerKey: string) => { setFresh(question.id + answerKey); onSelectOption(answerKey); };
+
   // Check if question text contains LaTeX
   const questionHasLatex = containsLatex(questionText);
 
@@ -139,7 +143,7 @@ export function QuestionPanel({
           aria-label={isMulti ? 'Choose all correct options' : 'Choose one option'}
           role={isMulti ? 'group' : 'radiogroup'}
           value={options.find((o) => o.answerKey === selectedOption)?.key || ''}
-          onValueChange={(displayKey) => onSelectOption(options.find((o) => o.key === displayKey)?.answerKey || displayKey)}
+          onValueChange={(displayKey) => choose(options.find((o) => o.key === displayKey)?.answerKey || displayKey)}
           className="gap-0 divide-y rounded-md border"
         >
           {options.map((option) => {
@@ -149,31 +153,20 @@ export function QuestionPanel({
               <div
                 key={option.key}
                 className={cn(
-                  'flex cursor-pointer items-start gap-3 px-4 py-3',
+                  'flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors duration-200',
                   isChosen(option.answerKey) ? 'bg-gold/15' : 'hover:bg-muted/50'
                 )}
-                onClick={() => onSelectOption(option.answerKey)}
+                onClick={() => choose(option.answerKey)}
               >
-                {isMulti ? (
+                {isMulti
                   // The whole row handles the click.
-                  <Checkbox
-                    checked={isChosen(option.answerKey)}
-                    aria-label={`Option ${option.key}`}
-                    className="mt-1"
-                    onClick={(e) => { e.stopPropagation(); onSelectOption(option.answerKey); }}
-                  />
-                ) : (
-                  <RadioGroupItem
-                    value={option.key}
-                    id={`option-${option.key}`}
-                    className="mt-1"
-                  />
-                )}
+                  ? <SquareBubble letter={option.key} chosen={isChosen(option.answerKey)} fresh={fresh === question.id + option.answerKey} onClick={(e) => { e.stopPropagation(); choose(option.answerKey); }} />
+                  : <Bubble letter={option.key} chosen={isChosen(option.answerKey)} fresh={fresh === question.id + option.answerKey} />}
                 <Label
                   htmlFor={isMulti ? undefined : `option-${option.key}`}
-                  className="flex-1 cursor-pointer text-base leading-relaxed"
+                  className="min-w-0 flex-1 cursor-pointer pt-0.5 text-base leading-relaxed"
                 >
-                  <span className="mr-2 font-semibold">{option.key}.</span>
+                  <span className="sr-only">{option.key}. </span>
                   {optionHasLatex ? (
                     <MathRenderer content={option.value} />
                   ) : (
@@ -185,7 +178,6 @@ export function QuestionPanel({
                       <QuestionImage 
                         imageUrl={option.imageUrl} 
                         altText={`Option ${option.key} diagram`}
-                        className="max-h-32"
                         compact
                       />
                     </div>

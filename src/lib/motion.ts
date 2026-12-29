@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 
 /** The person asked their device for less movement. */
 export const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -29,15 +29,4 @@ export function useGlide<T extends HTMLElement>(order: string): RefObject<T> {
     }
   }, [order]);
   return list;
-}
-
-/** A very small movement when `what` changes. The element stays the same, so nothing typed in it is lost. */
-export function useNudge<T extends HTMLElement>(what: unknown): RefObject<T> {
-  const el = useRef<T>(null);
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) { first.current = false; return; }
-    if (!calm()) el.current?.animate([{ opacity: 0.35, transform: 'translateX(6px)' }, { opacity: 1, transform: 'none' }], { duration: 160, easing: 'ease-out' });
-  }, [what]);
-  return el;
 }

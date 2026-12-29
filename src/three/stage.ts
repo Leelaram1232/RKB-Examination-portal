@@ -1,7 +1,8 @@
 import {
-  AmbientLight, Color, DirectionalLight, HemisphereLight, Mesh, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, Scene, ShadowMaterial, SRGBColorSpace, WebGLRenderer,
+  AmbientLight, Color, DirectionalLight, HemisphereLight, Mesh, PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial, SRGBColorSpace, ACESFilmicToneMapping, WebGLRenderer,
   type BufferGeometry, type Material, type Object3D, type Texture,
 } from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /** The colours of the website. */
 export const INK = 0x2b2b26, GOLD = 0xf1b92d, PAPER = 0xfdfcf8, GREEN = 0x22714a, AMBER = 0xe0a100, RED = 0xb52a22, STONE = 0xd9d7cf;
@@ -14,7 +15,7 @@ export type OpenScene<P> = (box: HTMLElement, props: P, tooSlow: () => void) => 
  * Light, shadow, size and the clock of a small scene. It draws only while it can be seen, and only while something moves.
  * When the computer is too slow for it, `tooSlow` puts the simple picture back.
  */
-export function createStage(box: HTMLElement, tooSlow: () => void, view: { fov?: number; shadow?: number } = {}) {
+export function createStage(box: HTMLElement, tooSlow: () => void, view: { fov?: number; shadow?: number; /** Light from a whole room: metal shines, paper and wood look real. */ real?: boolean } = {}) {
   const renderer = new WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' });
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = true;
@@ -26,7 +27,19 @@ export function createStage(box: HTMLElement, tooSlow: () => void, view: { fov?:
   box.appendChild(canvas);
 
   const scene = new Scene(), camera = new PerspectiveCamera(view.fov ?? 32, 1, 0.1, 200);
-  scene.add(new AmbientLight(0xffffff, 0.7), new HemisphereLight(0xffffff, 0xe9e2d0, 1.1));
+  const soft = new AmbientLight(0xffffff, view.real ? 0.15 : 0.7), sky = new HemisphereLight(0xffffff, 0xe9e2d0, view.real ? 0.35 : 1.1);
+  scene.add(soft, sky);
+  let room: Texture | null = null;
+  if (view.real) {
+    const maker = new PMREMGenerator(renderer), walls = new RoomEnvironment();
+    room = maker.fromScene(walls, 0.04).texture;
+    walls.dispose();
+    maker.dispose();
+    scene.environment = room;
+    scene.environmentIntensity = 0.55;
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+  }
   const sun = new DirectionalLight(0xfff4dc, 2.1), reach = view.shadow ?? 6;
   sun.position.set(-4, 9, 5);
   sun.castShadow = true;
@@ -81,7 +94,7 @@ export function createStage(box: HTMLElement, tooSlow: () => void, view: { fov?:
   canvas.addEventListener('webglcontextlost', lost);
 
   return {
-    scene, camera, canvas, pointer, redraw,
+    scene, camera, canvas, pointer, redraw, lights: { soft, sky, sun },
     onFrame(fn: typeof step) { step = fn; redraw(); },
     onSize(fn: (wide: number) => void) { fit = fn; size(); },
     close() {
@@ -95,6 +108,7 @@ export function createStage(box: HTMLElement, tooSlow: () => void, view: { fov?:
         o.geometry?.dispose();
         for (const m of [o.material].flat()) if (m) { (m as Material & { map?: Texture | null }).map?.dispose(); m.dispose(); }
       });
+      room?.dispose();
       renderer.dispose();
       renderer.forceContextLoss(); // browsers allow only a few at a time
       canvas.remove();
