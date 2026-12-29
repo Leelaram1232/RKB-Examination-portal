@@ -26,3 +26,11 @@ export function picturesToDelete(names: string[], startedAt: number, violations:
     return !taken || !times.some((t) => Math.abs(t - taken) <= 15_000);
   });
 }
+
+/** A stored picture the way the AIs take it. */
+export async function asDataUrl(file: Blob): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return `data:${/^image\//.test(file.type) ? file.type : 'image/jpeg'};base64,${btoa(text)}`;
+}

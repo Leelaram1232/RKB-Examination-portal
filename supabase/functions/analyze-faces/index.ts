@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { groqChat, groqKeys } from '../_shared/groq.ts';
+import { asDataUrl, PICTURES } from '../_shared/pictures.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,6 +17,8 @@ interface AnalyzeRequest {
 
 type FaceAnalysis = {
   face_count: number;
+  /** Also a person whose face cannot be seen. Null: the AI did not say. */
+  person_count: number | null;
   looking_at_screen: boolean;
   head_rotation: 'none' | 'slight' | 'significant';
   suspicious_objects: string[];
@@ -24,7 +27,7 @@ type FaceAnalysis = {
 
 async function callVision(imageDataUrl: string): Promise<FaceAnalysis> {
   const system = `You are an exam proctoring AI that analyzes webcam images to detect:
-1) Number of faces visible (0, 1, 2+)
+1) Number of faces visible (0, 1, 2+), and number of people: also count a person who is turned away, partly in the picture or without a visible face
 2) Whether the primary face is looking at the screen/camera
 3) Head rotation level: none/slight/significant
 4) Suspicious objects: phone/mobile, paper, book, notes, earbuds, another device, etc.
@@ -32,6 +35,7 @@ async function callVision(imageDataUrl: string): Promise<FaceAnalysis> {
 Respond ONLY with a JSON object in this exact format:
 {
   "face_count": number,
+  "person_count": number,
   "looking_at_screen": boolean,
   "head_rotation": "none" | "slight" | "significant",
   "suspicious_objects": string[],
@@ -67,6 +71,7 @@ Rules:
   const parsed = JSON.parse(jsonMatch[0]) as Partial<FaceAnalysis>;
   return {
     face_count: typeof parsed.face_count === 'number' ? parsed.face_count : 1,
+    person_count: typeof parsed.person_count === 'number' ? parsed.person_count : null,
     looking_at_screen: typeof parsed.looking_at_screen === 'boolean' ? parsed.looking_at_screen : true,
     head_rotation:
       parsed.head_rotation === 'none' || parsed.head_rotation === 'slight' || parsed.head_rotation === 'significant'
@@ -75,12 +80,14 @@ Rules:
     suspicious_objects: Array.isArray(parsed.suspicious_objects)
       ? parsed.suspicious_objects.filter((s) => typeof s === 'string').slice(0, 10)
       : [],
-    confidence: typeof parsed.confidence === 'number' ? Math.max(0, Math.min(1, parsed.confidence)) : 0.5,
+    confidence: typeof parsed.confidence === 'number' ? Math.max(0, Math.min(1, parsed.confidence)) : 0, // not said: not sure
   };
 }
 
+const EXPECTS = { phone: 'Phone Detected', multiple_people: 'Multiple People Detected' };
+
 /** When the check cannot run, nothing is held against the student. */
-const UNSURE: FaceAnalysis = { face_count: 1, looking_at_screen: true, head_rotation: 'none', suspicious_objects: [], confidence: 0.4 };
+const UNSURE: FaceAnalysis = { face_count: 1, person_count: null, looking_at_screen: true, head_rotation: 'none', suspicious_objects: [], confidence: 0.4 };
 
 Deno.serve(async (req) => {
   console.log('=== ANALYZE FACES START ===');
@@ -125,13 +132,29 @@ Deno.serve(async (req) => {
       );
     }
 
+    const { data: allowed, error: limitError } = await supabase.rpc('exam_ai_allow', { p_session: data.session_id });
+    if (limitError) console.error('[FACES] No limit, the newest SQL is missing:', limitError.message);
+    else if (!allowed) return new Response(JSON.stringify({ error: 'Too many checks' }), { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
     let analysis = UNSURE;
     try {
       if (groqKeys().length) {
-        analysis = await callVision(data.image_data);
+        // The second look judges the picture that is stored with the warning, not one the student's page sends now.
+        let evidence: string | null = null;
         if (data.record_id && data.expect) {
-          const seen = data.expect === 'phone' ? /phone|mobile/i.test(analysis.suspicious_objects.join(' ')) : analysis.face_count > 1;
-          const { error: checkError } = await supabase.rpc('exam_check', { p_session: data.session_id, p_id: String(data.record_id), p_check: seen ? 'agrees' : 'not_seen' });
+          const { data: row } = await supabase.from('exam_sessions').select('proctoring_violations').eq('id', data.session_id).maybeSingle();
+          const line = (Array.isArray(row?.proctoring_violations) ? row.proctoring_violations : []).find((r: { id?: string }) => r?.id === data.record_id) as { picture?: string; type?: string } | undefined;
+          if (line?.picture && line.type === EXPECTS[data.expect]) {
+            const { data: file } = await supabase.storage.from(PICTURES).download(`${data.session_id}/${line.picture}`);
+            if (file) evidence = await asDataUrl(file);
+          }
+        }
+        analysis = await callVision(evidence ?? data.image_data);
+        // An unsure answer changes nothing: the warning stays as it is.
+        if (evidence && analysis.confidence >= 0.5) {
+          const seen = data.expect === 'phone' ? /phone|mobile/i.test(analysis.suspicious_objects.join(' ')) : Math.max(analysis.face_count, analysis.person_count ?? 0) > 1;
+          const known = seen || data.expect === 'phone' || analysis.person_count !== null;
+          const { error: checkError } = !known ? { error: null } : await supabase.rpc('exam_check', { p_session: data.session_id, p_id: String(data.record_id), p_check: seen ? 'agrees' : 'not_seen' });
           if (checkError) console.error('[FACES] Check not stored:', checkError.message);
         }
       }

@@ -1,9 +1,11 @@
 import { useExamMarks } from '@/hooks/useExamMarks';
-import { useState } from 'react';
-import { BrainCircuit, Check, Copy, Languages, Loader2, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { BrainCircuit, Copy, Languages, Loader2, Pencil, Sparkles, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { askAi } from '@/lib/aiQuestions';
+import { copyQuestions as copyAll } from '@/lib/newExam';
+import { chunks, examSessions } from '@/lib/rows';
 import { questionProblems } from '@/lib/questionProblems';
 import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { Button } from '@/components/ui/button';
@@ -28,13 +30,25 @@ interface VerifyResult {
   confidence: number;
   note: string;
   has_diagram: boolean;
+  /** Newer server: the AI saw the picture, how many AIs answered, how many the same, and whether that is enough. */
+  saw_diagram?: boolean;
+  votes?: number;
+  same?: number;
+  sure?: boolean;
+  text?: string;
+  options?: string[];
   question_type?: string | null;
   /** Mistakes found without AI: an empty option, no answer. */
   problems?: string[];
 }
 
-const BATCH = 10;
+const BATCH = 8;
+const PICTURE_BATCH = 2; // each one is its own request to an AI that can see
 const needsLook = (r: VerifyResult) => r.agrees === false || r.confidence < 0.6 || !!r.problems?.length;
+const lettersOf = (r: VerifyResult) => (r.question_type === 'NUMERICAL' ? '' : optionLetters(r.ai_answer));
+/** The AI has another answer, or there is none yet, and it can be used as it is. */
+const canFix = (r: VerifyResult) => !!r.ai_answer && r.agrees !== true && (r.question_type === 'NUMERICAL' || (r.question_type === 'MULTI' ? !!lettersOf(r) : lettersOf(r).length === 1));
+const ANSWER = ['correct_option', 'correct_answer'] as const;
 
 async function loadQuestions(examId: string): Promise<Row[]> {
   const { data, error } = await db.from('questions').select('*').eq('exam_id', examId).order('question_number');
@@ -49,6 +63,9 @@ interface Props {
   examId: string;
   exams: { id: string; exam_name: string }[];
   onChanged: () => void;
+  onEdit: (id: string) => void;
+  /** Start checking right away, once. */
+  autoCheck?: React.MutableRefObject<boolean>;
 }
 
 /**
@@ -58,19 +75,24 @@ interface Props {
  *  - Translations & solutions editor (second language + explanation)
  *  - Copy questions from another exam (question bank)
  */
-export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
+export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [progress, setProgress] = useState('');
 
   // ---- AI check
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verify, setVerify] = useState<VerifyResult[]>([]);
-
+  const [fixed, setFixed] = useState<{ result: VerifyResult; before: Row }[][]>([]); // for Undo, the newest last
+  const [wrote, setWrote] = useState(false);
+  const stopCheck = useRef(false);
 
   const runVerify = async () => {
     setBusy('verify');
     setVerify([]);
+    setFixed([]);
+    stopCheck.current = false;
     setVerifyOpen(true);
+    examSessions(examId, 'id, registration_id').then((s) => setWrote(s.length > 0)).catch(() => {});
     try {
       const qs = await loadQuestions(examId);
       if (!qs.length) throw new Error('This exam has no questions yet');
@@ -80,15 +102,20 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
         pictures: (pictures || []).filter((p) => p.question_id === q.id).map((p) => String(p.option_key)),
       })]));
       const out: VerifyResult[] = [];
-      for (let i = 0; i < qs.length; i += BATCH) {
-        setProgress(`Checking questions ${i + 1}–${Math.min(i + BATCH, qs.length)} of ${qs.length}…`);
-        const res = await callTool<VerifyResult>({ action: 'verify', exam_id: examId, question_ids: qs.slice(i, i + BATCH).map((q) => q.id) },
-          (s) => setProgress(`The free AI is busy. Trying again in ${s} s (${i} of ${qs.length} checked)`));
-        out.push(...res.results.map((r) => ({ ...r, problems: problemsOf.get(r.id) })));
+      const withPicture = (q: Row) => !!q.image_url || !!pictures?.some((p) => p.question_id === q.id);
+      const batches = [...chunks(qs.filter((q) => !withPicture(q)), BATCH), ...chunks(qs.filter(withPicture), PICTURE_BATCH)];
+      const byId = new Map(qs.map((q) => [q.id, q]));
+      for (const batch of batches) {
+        if (stopCheck.current) break;
+        setProgress(`${out.length} of ${qs.length} questions checked`);
+        const res = await callTool<VerifyResult>({ action: 'verify', exam_id: examId, question_ids: batch.map((q) => q.id) },
+          (s) => setProgress(`The free AI is busy. Trying again in ${s} s (${out.length} of ${qs.length} checked)`));
+        out.push(...res.results.map((r) => { const q = byId.get(r.id)!; return { ...r, problems: problemsOf.get(r.id), text: String(q.question_text ?? ''), options: [q.option_a, q.option_b, q.option_c, q.option_d].map((o) => String(o ?? '')) }; }));
         setVerify([...out]);
       }
+      if (!stopCheck.current) localStorage.setItem(`rkb-checked-${examId}`, new Date().toISOString()); // for the steps on the exam page
       const issues = out.filter((r) => needsLook(r)).length;
-      toast[issues ? 'warning' : 'success'](issues ? `${issues} question(s) need a look` : 'AI agrees with every answer');
+      toast[issues ? 'warning' : 'success'](issues ? `${issues} question(s) need a look` : stopCheck.current ? 'No problem in the questions checked so far' : 'AI agrees with every answer');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'AI check failed');
     } finally {
@@ -97,15 +124,50 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
     }
   };
 
-  const acceptAi = async (r: VerifyResult) => {
-    const patch = r.question_type === 'NUMERICAL' ? { correct_answer: r.ai_answer }
-      : r.question_type === 'MULTI' ? { correct_answer: optionLetters(r.ai_answer).split('').join(',') } : { correct_option: r.ai_answer?.toUpperCase().replace(/[^A-D]/g, '') };
-    const { error } = await db.from('questions').update(patch as never).eq('id', r.id);
-    if (error) return toast.error(error.message);
-    toast.success(`Question ${r.question_number}: answer changed`);
-    setVerify((v) => v.map((x) => (x.id === r.id ? { ...x, key: r.ai_answer, agrees: true } : x)));
-    onChanged();
+  /** Puts the AI's answer in the place of the old one. */
+  const fix = async (list: VerifyResult[]) => {
+    if (!list.length) return;
+    setBusy('fix');
+    const done: { result: VerifyResult; before: Row }[] = [];
+    try {
+      const { data, error } = await db.from('questions').select('id, question_number, correct_option, correct_answer').in('id', list.map((r) => r.id));
+      if (error) throw new Error(error.message);
+      const now = new Map((data as unknown as Row[]).map((q) => [q.id, q]));
+      for (const r of list) {
+        const before = now.get(r.id);
+        if (!before) continue; // deleted in the meantime
+        const patch = r.question_type === 'NUMERICAL' ? { correct_answer: r.ai_answer } : r.question_type === 'MULTI' ? { correct_answer: lettersOf(r).split('').join(',') } : { correct_option: lettersOf(r) };
+        const { error: failed } = await db.from('questions').update(patch as never).eq('id', r.id);
+        if (failed) throw new Error(`Question ${r.question_number}: ${failed.message}`);
+        done.push({ result: r, before });
+      }
+      toast.success(done.length === 1 ? `Question ${done[0].result.question_number}: answer is now ${done[0].result.ai_answer}` : `${done.length} answers fixed`);
+    } catch (e) { toast.error((e as Error).message); }
+    if (done.length) {
+      const ids = new Set(done.map((d) => d.result.id));
+      setVerify((v) => v.map((x) => (ids.has(x.id) ? { ...x, key: x.ai_answer, agrees: true, problems: x.problems?.filter((p) => !/answer/i.test(p)) } : x)));
+      setFixed((f) => [...f, done]);
+      onChanged();
+    }
+    setBusy(null);
   };
+  const undoFix = async () => {
+    const last = fixed[fixed.length - 1];
+    setBusy('fix');
+    try {
+      for (const { result, before } of last) {
+        const { error } = await db.from('questions').update(Object.fromEntries(ANSWER.map((k) => [k, before[k] ?? null])) as never).eq('id', result.id);
+        if (error) throw new Error(error.message);
+      }
+      const old = new Map(last.map((d) => [d.result.id, d.result]));
+      setVerify((v) => v.map((x) => old.get(x.id) ?? x));
+      setFixed((f) => f.slice(0, -1));
+      toast.success('The old answers are back');
+    } catch (e) { toast.error(`${(e as Error).message}. Try Undo again.`); }
+    onChanged();
+    setBusy(null);
+  };
+  const sureFixes = verify.filter((r) => canFix(r) && r.sure);
 
   // ---- Solutions + translations editor
   const [editorOpen, setEditorOpen] = useState(false);
@@ -177,32 +239,11 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
     if (!sourceExam) return;
     setBusy('copy');
     try {
-      const [src, existing] = await Promise.all([loadQuestions(sourceExam), loadQuestions(examId)]);
-      if (!src.length) throw new Error('The selected exam has no questions');
-      let next = existing.reduce((m, q) => Math.max(m, Number(q.question_number) || 0), 0);
-      const skip = new Set(['id', 'exam_id', 'created_at', 'updated_at', 'question_number', 'subjects']);
-      const payload = src.map((q) => ({
-        ...Object.fromEntries(Object.entries(q).filter(([k]) => !skip.has(k))),
-        exam_id: examId,
-        marks: examMarks, // a 4-mark JEE question is worth 1 in an EAPCET exam
-        question_number: ++next,
-      }));
-      const { data: inserted, error } = await db.from('questions').insert(payload as never).select('id');
-      if (error) throw new Error(error.message);
-
-      // Option images follow their question (same order as inserted)
-      const newIds = ((inserted as unknown as { id: string }[]) || []).map((r) => r.id);
-      const idMap = new Map(src.map((q, i) => [q.id, newIds[i]]));
-      const { data: imgs } = await supabase.from('question_images').select('*').in('question_id', src.map((q) => q.id));
-      const imgRows = (imgs || [])
-        .map((im) => {
-          const { id: _id, created_at: _c, ...rest } = im as Record<string, unknown>;
-          return { ...rest, question_id: idMap.get(String(im.question_id)) };
-        })
-        .filter((im) => im.question_id);
-      if (imgRows.length) await supabase.from('question_images').insert(imgRows as never);
-
-      toast.success(`Copied ${src.length} question(s)`);
+      const existing = await loadQuestions(examId);
+      const after = existing.reduce((m, q) => Math.max(m, Number(q.question_number) || 0), 0);
+      const n = await copyAll(sourceExam, examId, { marks: examMarks, after }); // a 4-mark JEE question is worth 1 in an EAPCET exam
+      if (!n) throw new Error('The selected exam has no questions');
+      toast.success(`Copied ${n} question(s)`);
       setCopyOpen(false);
       onChanged();
     } catch (e) {
@@ -211,6 +252,12 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
       setBusy(null);
     }
   };
+
+  useEffect(() => {
+    if (!autoCheck?.current || !examId) return;
+    autoCheck.current = false;
+    void runVerify();
+  }, [examId]);
 
   const rowsById = new Map(rows.map((r) => [r.id, r]));
 
@@ -229,39 +276,53 @@ export function QuestionToolsPanel({ examId, exams, onChanged }: Props) {
       </Button>
 
       {/* AI key check */}
-      <Dialog open={verifyOpen} onOpenChange={(o) => busy !== 'verify' && setVerifyOpen(o)}>
+      <Dialog open={verifyOpen} onOpenChange={(o) => { if (busy !== 'verify' && busy !== 'fix') setVerifyOpen(o); }}>
         <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Check the answers</DialogTitle>
             <DialogDescription>
-              The AI solves every question without seeing your answer, then the two are compared. Look at the ones that differ yourself. Nothing changes unless you accept it.
+              The AI solves every question without seeing your answer. Where it gets another one, a second AI solves it too, and a third try decides. Nothing changes until you press Fix.
             </DialogDescription>
           </DialogHeader>
-          {progress && <p className="text-sm flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {progress}</p>}
+          {busy === 'verify' && (
+            <p className="flex items-center gap-2 text-sm"><Loader2 className="h-4 w-4 animate-spin" /><span className="flex-1">{progress || 'Starting'}</span>
+              <Button size="sm" variant="outline" onClick={() => { stopCheck.current = true; setProgress('Stopping after this step'); }}>Stop</Button></p>
+          )}
+          {wrote && <p className="rounded border border-warning bg-warning/10 p-3 text-sm">Students have already written this exam. After fixing an answer, recalculate their marks on the Results page.</p>}
+          {(sureFixes.length > 0 || fixed.length > 0) && (
+            <div className="flex flex-wrap items-center gap-2 rounded border p-3 text-sm">
+              <span className="min-w-0 flex-1 basis-56">{sureFixes.length ? `${sureFixes.length} answer${sureFixes.length === 1 ? '' : 's'} where two AIs got the same other result` : 'The fixes are saved.'}</span>
+              {fixed.length > 0 && <Button size="sm" variant="outline" disabled={!!busy} onClick={undoFix}><Undo2 className="mr-1.5 h-4 w-4" />Undo last fix</Button>}
+              {sureFixes.length > 0 && <Button size="sm" disabled={!!busy} onClick={() => fix(sureFixes)}>{busy === 'fix' ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Wand2 className="mr-1.5 h-4 w-4" />}Fix all {sureFixes.length}</Button>}
+            </div>
+          )}
           <div className="space-y-2">
             {verify
               .slice()
               .sort((a, b) => Number(needsLook(b)) - Number(needsLook(a)) || Number(a.agrees !== false) - Number(b.agrees !== false) || a.confidence - b.confidence)
               .map((r) => {
                 const issue = needsLook(r);
+                const option = (key: string | null) => (r.question_type === 'NUMERICAL' || r.question_type === 'MULTI' ? '' : r.options?.['ABCD'.indexOf(optionLetters(key)[0])] || '');
                 return (
-                  <div key={r.id} className={`rounded border p-3 text-sm ${r.agrees === false ? 'border-destructive/40 bg-destructive/10' : issue ? 'border-warning/40 bg-warning/10' : ''}`}>
+                  <div key={r.id} className={`space-y-2 rounded border p-3 text-sm ${r.agrees === false ? 'border-destructive/40 bg-destructive/5' : issue ? 'border-warning/40 bg-warning/10' : ''}`}>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold">Q{r.question_number}</span>
-                      <span>Key: <strong>{r.key ?? '—'}</strong></span>
-                      <span>AI: <strong>{r.ai_answer ?? '—'}</strong></span>
-                      <Badge variant="outline">{Math.round(r.confidence * 100)}% sure</Badge>
+                      <span className="font-semibold">{r.question_number}.</span>
                       {r.agrees === true && <Badge className="bg-success">Agrees</Badge>}
-                      {r.agrees === false && <Badge variant="destructive">Disagrees</Badge>}
-                      {r.has_diagram && <Badge variant="outline">Has diagram (AI can't see it)</Badge>}
-                      {r.agrees === false && r.ai_answer && (
-                        <Button size="sm" variant="outline" className="ml-auto" onClick={() => acceptAi(r)}>
-                          <Check className="w-3 h-3 mr-1" /> Use AI answer
-                        </Button>
-                      )}
+                      {r.agrees === false && <Badge variant="destructive">{r.sure ? 'Different' : 'Different, please check'}</Badge>}
+                      {r.votes ? <Badge variant="outline">{r.votes === 1 ? '1 AI' : `${r.same} of ${r.votes} AIs`}, {Math.round(r.confidence * 100)}% sure</Badge> : <Badge variant="outline">{Math.round(r.confidence * 100)}% sure</Badge>}
+                      {r.has_diagram && !r.saw_diagram && <Badge variant="outline">The AI did not see the picture</Badge>}
+                      <span className="ml-auto flex flex-wrap gap-2">
+                        {canFix(r) && <Button size="sm" disabled={!!busy && busy !== 'verify'} onClick={() => fix([r])}><Wand2 className="mr-1.5 h-4 w-4" />Fix: use {r.ai_answer}</Button>}
+                        {issue && <Button size="sm" variant="outline" disabled={busy === 'fix'} onClick={() => { stopCheck.current = true; setVerifyOpen(false); onEdit(r.id); }}><Pencil className="mr-1.5 h-4 w-4" />Edit</Button>}
+                      </span>
                     </div>
-                    {!!r.problems?.length && <p className="mt-1 font-medium text-destructive">{r.problems.join('. ')}</p>}
-                    {r.note && <p className="text-muted-foreground mt-1">{r.note}</p>}
+                    {issue && r.text && <div className="scroll-math"><MathRenderer content={r.text} /></div>}
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      <p>Your answer: <strong>{r.key ?? 'none'}</strong> {issue && <MathRenderer content={option(r.key)} />}</p>
+                      <p>AI: <strong>{r.ai_answer ?? 'none'}</strong> {issue && <MathRenderer content={option(r.ai_answer)} />}</p>
+                    </div>
+                    {!!r.problems?.length && <p className="font-medium text-destructive">{r.problems.join('. ')}</p>}
+                    {r.note && <p className="text-muted-foreground"><MathRenderer content={r.note} /></p>}
                   </div>
                 );
               })}

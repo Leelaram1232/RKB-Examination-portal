@@ -9,7 +9,7 @@ import { judgeAnswer, optionLetters } from '../../supabase/functions/_shared/sco
 
 /** What the AI pages (Write new questions, Chat) share. */
 export type Check =
-  | { status: 'checking' | 'edited' | 'unchecked' }
+  | { status: 'checking' | 'edited' | 'fixed' | 'unchecked' }
   | { status: 'agrees' | 'differs' | 'unsure'; answer: string | null; note: string; independent: boolean };
 
 /** A question on the page that is not saved yet. */
@@ -21,6 +21,8 @@ export interface Candidate extends QuestionToSave {
   /** The AI that wrote it or found its answer; empty when both were copied or read from a file. */
   writer: string;
   check: Check;
+  /** Part of it could not be read clearly in the PDF. */
+  unclear?: boolean;
   /** Name of the exam or file it comes from. */
   from?: string;
 }
@@ -119,5 +121,5 @@ export async function readyToSave(c: Candidate, onUploaded: (imageUrl: string) =
     rememberLocalPreview(imageUrl, blob);
     onUploaded(imageUrl); // not uploaded twice if the save has to be repeated
   }
-  return { ...c, imageUrl, needsReview: (!c.from || !!c.writer) && c.check.status !== 'agrees' && c.check.status !== 'edited' };
+  return { ...c, imageUrl, needsReview: !!c.unclear || ((!c.from || !!c.writer) && !['agrees', 'edited', 'fixed'].includes(c.check.status)) };
 }

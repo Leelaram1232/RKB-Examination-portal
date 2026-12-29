@@ -64,7 +64,7 @@ function formula(math: string, displayMode: boolean): string | null {
   let html = made.get(key);
   if (html === undefined) {
     try {
-      html = katex.renderToString(fixCommonTypos(math), { displayMode, throwOnError: false, errorColor: 'inherit', strict: false, trust: true });
+      html = katex.renderToString(fixCommonTypos(math), { displayMode, throwOnError: false, errorColor: 'inherit', strict: false, trust: false });
     } catch {
       html = null;
     }

@@ -125,6 +125,24 @@
   .drawn-tick > path { animation-duration: 0.35s; animation-delay: 0.45s; }
 
   /* The line through the numbered steps. Where the browser can, it grows while the page is scrolled. */
+  /* Leans to the mouse and catches the light, see Tilt.tsx */
+  .tilt { position: relative; transform: perspective(700px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform 0.18s ease-out, box-shadow 0.25s; }
+  .tilt::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity 0.25s; background: radial-gradient(180px circle at var(--lx, 50%) var(--ly, 50%), hsl(var(--gold) / 0.2), transparent 70%); }
+  .tilt:hover { box-shadow: 0 10px 24px -12px hsl(70 8% 13% / 0.35); }
+  .tilt:hover::after { opacity: 1; }
+  /* The steps of an exam: the line reaches as far as things are done */
+  .steps > li:not(:last-child)::before, .steps > li:not(:last-child)::after { content: ''; position: absolute; left: 13px; top: 28px; bottom: 0; width: 2px; background: hsl(var(--border)); }
+  .steps > li:not(:last-child)::after { background: hsl(var(--gold)); transform: scaleY(0); transform-origin: top; transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 0.12s); }
+  .steps > li[data-done]:not(:last-child)::after { transform: none; animation: grow-down 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 0.12s) backwards; }
+  @media (min-width: 768px) {
+    .steps > li:not(:last-child)::before, .steps > li:not(:last-child)::after { left: 28px; right: 0; top: 13px; bottom: auto; width: auto; height: 2px; transform-origin: left; }
+    .steps > li:not(:last-child)::after { transform: scaleX(0); }
+    .steps > li[data-done]:not(:last-child)::after { animation-name: grow-right; }
+  }
+  @keyframes grow-right { from { transform: scaleX(0); } }
+  .swipe-row { touch-action: pan-y; transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .swipe-row[data-swipe='yes'] { background: hsl(var(--success) / calc(var(--far, 0) * 0.22)) !important; }
+  .swipe-row[data-swipe='no'] { background: hsl(var(--destructive) / calc(var(--far, 0) * 0.18)) !important; }
   .step-line::before { content: ''; position: absolute; left: 13px; top: 10px; bottom: 24px; width: 2px; background: hsl(var(--gold)); transform-origin: top; }
   @supports (animation-timeline: view()) {
     .step-line::before { animation: grow-down linear both; animation-timeline: view(); animation-range: entry 20% cover 45%; }
@@ -188,7 +206,7 @@
 }
 
 @media print {
-  .arrive-self, .arrive > * > *, .reveal, .step-line::before { animation: none !important; }
+  .arrive-self, .arrive > * > *, .reveal, .step-line::before, .steps > li::after { animation: none !important; }
 }
 
 @layer utilities {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { CameraCheck } from '@/components/exam/CameraCheck';
 import { CameraGate } from '@/components/exam/CameraGate';
 import { Details } from '@/components/Details';
 import { Panel } from '@/components/layout/Panel';
@@ -82,6 +83,8 @@ export default function ExamInstructions() {
         ['Duration', duration(exam.duration_minutes)],
         ['Total marks', exam.total_marks],
       ]} />
+
+      {needsCamera && cameraReady && <CameraCheck />}
 
       {exam.instructions && (
         <section className="mt-8">

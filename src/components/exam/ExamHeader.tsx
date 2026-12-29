@@ -27,8 +27,8 @@ export function ExamHeader({
   const saving = {
     synced: ['All answers saved', 'text-muted-foreground'],
     syncing: [`Saving ${unsyncedCount} answer${unsyncedCount === 1 ? '' : 's'}`, 'text-muted-foreground'],
-    offline: ['No internet. Answers are kept on this computer.', 'text-warning font-medium'],
-    error: ['Not saved yet. Trying again.', 'text-destructive font-medium'],
+    offline: [unsyncedCount ? `No internet. ${unsyncedCount} answer${unsyncedCount === 1 ? '' : 's'} waiting, kept on this computer.` : 'No internet. All answers so far are saved.', 'text-warning font-medium'],
+    error: [`${unsyncedCount} answer${unsyncedCount === 1 ? '' : 's'} not saved yet. Trying again.`, 'text-destructive font-medium'],
   }[syncStatus];
 
   return (
@@ -42,7 +42,7 @@ export function ExamHeader({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-4">
-          <div className="hidden text-right text-xs sm:block" role="status">
+          <div className={`text-right text-xs ${syncStatus === 'offline' || syncStatus === 'error' ? 'max-w-[9rem] sm:max-w-none' : 'hidden sm:block'}`} role="status">
             <p className={saving[1]}>{saving[0]}</p>
             {violationCount > 0 && (
               <p className="font-medium text-destructive">Warnings: {violationCount} of {maxViolations}</p>

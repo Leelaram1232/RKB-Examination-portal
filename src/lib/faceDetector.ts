@@ -1,113 +1,53 @@
-/**
- * On-device proctoring detector (Google MediaPipe Tasks, Apache-2.0).
- * Runs entirely in the student's browser — no video frames leave the device for this.
- *
- *  - FaceLandmarker: number of faces + head direction (yaw/pitch ratios from landmarks)
- *  - ObjectDetector (EfficientDet-Lite0, COCO): "cell phone" and "person" counts,
- *    run every few frames to keep CPU low.
- *
- * The library is dynamically imported so it only downloads for proctored exams.
- */
 import type { Observation } from './proctorRules';
 
-const VERSION = '0.10.35'; // keep in sync with package.json
-const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}/wasm`;
-const FACE_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
-const OBJECT_MODEL =
-  'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite';
-
-const OBJECT_EVERY_N_FRAMES = 3;
-
+/** On-device camera check. No video leaves the computer for this. Beside the page when the browser can, see detectorCore.ts. */
 export interface ProctorDetector {
-  detect(video: HTMLVideoElement): Observation | null;
+  /** Null while there is no picture, or while the picture before is still being looked at. */
+  detect(video: HTMLVideoElement): Promise<Observation | null>;
   close(): void;
 }
 
-// Landmark indices (MediaPipe 468-point face mesh)
-const NOSE = 1;
-const FACE_LEFT = 234;
-const FACE_RIGHT = 454;
-const FOREHEAD = 10;
-const CHIN = 152;
+const START_MS = 60_000;
+const hasPicture = (video: HTMLVideoElement) => video.readyState >= 2 && !!video.videoWidth;
+
+async function inWorker(): Promise<ProctorDetector> {
+  if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') throw new Error('not possible in this browser');
+  const worker = new Worker(new URL('./detector.worker.ts', import.meta.url));
+  const answer = (send: () => void) => new Promise<{ seen?: Observation }>((resolve, reject) => {
+    const stop = setTimeout(() => reject(new Error('The camera check did not answer')), START_MS);
+    worker.onmessage = ({ data }) => { clearTimeout(stop); if (data.error) reject(new Error(data.error)); else resolve(data); };
+    worker.onerror = (e) => { clearTimeout(stop); reject(new Error(e.message || 'worker failed')); };
+    send();
+  });
+  try {
+    await answer(() => worker.postMessage({ origin: location.origin }));
+  } catch (e) {
+    worker.terminate();
+    throw e;
+  }
+  let busy = false;
+  return {
+    async detect(video) {
+      if (busy || !hasPicture(video)) return null;
+      busy = true;
+      try {
+        const picture = await createImageBitmap(video);
+        return (await answer(() => worker.postMessage({ picture, t: performance.now() }, [picture]))).seen ?? null;
+      } finally {
+        busy = false;
+      }
+    },
+    close: () => worker.terminate(),
+  };
+}
 
 export async function createProctorDetector(): Promise<ProctorDetector> {
-  const vision = await import('@mediapipe/tasks-vision');
-  const fileset = await vision.FilesetResolver.forVisionTasks(WASM_URL);
-
-  const make = async (delegate: 'GPU' | 'CPU') => {
-    const face = await vision.FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: FACE_MODEL, delegate },
-      runningMode: 'VIDEO',
-      numFaces: 3,
-      minFaceDetectionConfidence: 0.5,
-      minFacePresenceConfidence: 0.5,
-    });
-    // Object detection is optional: face checks still work without it.
-    const objects = await vision.ObjectDetector.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: OBJECT_MODEL, delegate },
-      runningMode: 'VIDEO',
-      scoreThreshold: 0.45,
-      maxResults: 5,
-      categoryAllowlist: ['cell phone', 'person'],
-    }).catch((e) => {
-      console.warn('[proctor] object detector unavailable:', e);
-      return null;
-    });
-    return { face, objects };
-  };
-
-  let models: Awaited<ReturnType<typeof make>>;
   try {
-    models = await make('GPU');
+    return await inWorker();
   } catch (e) {
-    console.warn('[proctor] GPU delegate failed, using CPU:', e);
-    models = await make('CPU');
+    console.warn('[proctor] camera check runs in the page:', e);
+    const { createDetectorCore } = await import('./detectorCore');
+    const core = await createDetectorCore(location.origin);
+    return { detect: async (video) => (hasPicture(video) ? core.detect(video, performance.now()) : null), close: () => core.close() };
   }
-
-  let frame = 0;
-  let lastTs = 0;
-
-  return {
-    detect(video) {
-      if (video.readyState < 2 || !video.videoWidth) return null;
-      // MediaPipe requires strictly increasing timestamps
-      const ts = Math.max(performance.now(), lastTs + 1);
-      lastTs = ts;
-      frame++;
-
-      const res = models.face.detectForVideo(video, ts);
-      const faces = res.faceLandmarks?.length ?? 0;
-      const obs: Observation = { t: ts, faces };
-
-      if (faces === 1) {
-        const lm = res.faceLandmarks[0];
-        const w = lm[FACE_RIGHT].x - lm[FACE_LEFT].x;
-        const h = lm[CHIN].y - lm[FOREHEAD].y;
-        if (Math.abs(w) > 1e-3 && Math.abs(h) > 1e-3) {
-          obs.yaw = (lm[NOSE].x - lm[FACE_LEFT].x) / w;
-          obs.pitch = (lm[NOSE].y - lm[FOREHEAD].y) / h;
-        }
-      }
-
-      if (models.objects && frame % OBJECT_EVERY_N_FRAMES === 0) {
-        const det = models.objects.detectForVideo(video, ts + 0.5);
-        let persons = 0;
-        let phone = false;
-        for (const d of det.detections) {
-          const name = d.categories?.[0]?.categoryName;
-          const score = d.categories?.[0]?.score ?? 0;
-          if (name === 'person' && score >= 0.5) persons++;
-          if (name === 'cell phone' && score >= 0.45) phone = true;
-        }
-        obs.persons = persons;
-        obs.phone = phone;
-      }
-      return obs;
-    },
-    close() {
-      models.face.close();
-      models.objects?.close();
-    },
-  };
 }

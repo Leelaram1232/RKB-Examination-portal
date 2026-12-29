@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { QuickExam } from '@/components/admin/QuickExam';
 import { ExamStatus } from '@/components/admin/ExamStatus';
 import { Loading } from '@/components/Loading';
 import { useOnReturn } from '@/hooks/useOnReturn';
@@ -24,12 +25,14 @@ interface Exam {
   exam_time: string;
   duration_minutes: number;
   total_marks: number;
+  registration_amount?: number | null;
   status: string;
 }
 
 const ExamList = () => {
   const [exams, setExams] = useState<Exam[] | null>(null);
   const [search, setSearch] = useState('');
+  const [newExam, setNewExam] = useState<{ copy?: Exam } | null>(null);
   const [toDelete, setToDelete] = useState<Exam | null>(null);
 
   const fetchExams = async () => {
@@ -68,7 +71,7 @@ const ExamList = () => {
       <div className="mx-auto max-w-6xl space-y-4">
         <div className="flex items-center justify-between gap-3">
           <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name or code" aria-label="Search exams" className="max-w-xs" />
-          <Button asChild><Link to="/admin/exams/new"><Plus className="mr-1.5 h-4 w-4" />New exam</Link></Button>
+          <Button onClick={() => setNewExam({})}><Plus className="mr-1.5 h-4 w-4" />New exam</Button>
         </div>
 
         <div className="rounded border bg-card">
@@ -106,6 +109,7 @@ const ExamList = () => {
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}`}>Open</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/edit`}>Edit</Link></DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => setNewExam({ copy: exam })}>Copy</DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/questions?exam=${exam.id}`}>Questions</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/sessions`}>Students writing</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/results/${exam.id}`}>Results</Link></DropdownMenuItem>
@@ -123,6 +127,8 @@ const ExamList = () => {
           )}
         </div>
       </div>
+
+      <QuickExam open={!!newExam} copy={newExam?.copy} onClose={() => setNewExam(null)} />
 
       <AlertDialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>
         <AlertDialogContent>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
+import { DeskScene } from '@/components/motion/DeskScene';
 import { Loading } from '@/components/Loading';
 import { PublicLayout } from '@/components/layout/PublicLayout';
 import { supabase } from '@/integrations/supabase/client';
@@ -117,12 +118,17 @@ const Index = () => {
   return (
     <PublicLayout>
       <div className="mx-auto max-w-6xl px-4 py-10 sm:py-14">
-        <h1 className="text-3xl font-semibold sm:text-4xl">Online exams</h1>
-        <p className="mt-3 max-w-xl text-muted-foreground">
-          Mock tests and entrance practice exams by {CENTRE.name}, Guntur. Register here, write from home, and see your marks and rank.
-        </p>
+        <div className="grid items-center gap-x-10 gap-y-2 md:grid-cols-[1fr_minmax(0,26rem)]">
+          <div>
+            <h1 className="text-3xl font-semibold sm:text-4xl lg:text-5xl">Online exams</h1>
+            <p className="mt-3 max-w-xl text-muted-foreground lg:text-lg">
+              Mock tests and entrance practice exams by {CENTRE.name}, Guntur. Register here, write from home, and see your marks and rank.
+            </p>
+          </div>
+          <DeskScene className="h-48 md:-my-6 md:h-72" />
+        </div>
 
-        <section aria-label="Exams" className="mt-8 rounded border bg-card">
+        <section aria-label="Exams" className="mt-4 md:mt-8 rounded border bg-card">
           {!exams ? <Loading label="Loading exams" className="min-h-[12rem]" /> : listed.length ? (
             <ul className="arrive-list">{listed.map((exam) => <ExamRow key={exam.id} exam={exam} now={now} />)}</ul>
           ) : (

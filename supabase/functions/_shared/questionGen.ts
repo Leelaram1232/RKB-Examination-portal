@@ -131,10 +131,10 @@ export function cleanGenerated(raw: any, type: QuestionType, random = Math.rando
 }
 
 export const SOLVE_PROMPT = `You sit a competitive exam. Solve every question yourself, carefully, and check the working once more.
-Return ONLY JSON: {"results":[{"n":number,"answer":string,"confidence":number,"note":string}]}
+Return ONLY JSON: {"results":[{"n":number,"answer":string,"calc":string,"confidence":number,"note":string}]}
 - MCQ and MATCH_COLUMN: "answer" is one letter A, B, C or D.
 - MULTI: one or more options are correct; judge each option separately. "answer" is every correct letter, e.g. "A,C".
-- NUMERICAL: "answer" is the final number only.
+- NUMERICAL: "answer" is the final number only. "calc" is one line of plain arithmetic that gives this number (numbers, + - * / ^ ! ( ), sqrt, sin, cos, tan in radians, ln, log, exp, pi). Leave "calc" out for other types.
 - If a question is unclear, has missing data, has no correct option, or its figure does not match the text: "confidence" below 0.5 and say why in "note" (at most 25 words). Otherwise "confidence" is how sure you are, 0 to 1.
 - A figure is given as drawing data. In "sketch" figures y grows downwards.`;
 

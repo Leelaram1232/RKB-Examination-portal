@@ -101,6 +101,8 @@ interface Answer {
 
 const ACCEPTED_FOR_MS = 10 * 60_000;
 const NOTE_EVERY_MS = 60_000;
+/** A message of the computer takes the focus for a moment. Longer is another window. */
+const BLUR_MS = 1500;
 
 export default function ExamInterface() {
   const { examId } = useParams<{ examId: string }>();
@@ -204,6 +206,10 @@ export default function ExamInterface() {
   );
 
   const currentQuestion = sectionQuestions[currentQuestionIndex];
+  // The pictures of the next questions are fetched early, so Next shows them at once.
+  const nextPictures = sectionQuestions.slice(currentQuestionIndex + 1, currentQuestionIndex + 3)
+    .flatMap((q) => Object.entries(q).filter(([k, v]) => /image/.test(k) && typeof v === 'string' && /^https?:/.test(v)).map(([, v]) => v as string)).join(' ');
+  useEffect(() => { for (const url of nextPictures.split(' ').filter(Boolean)) new Image().src = url; }, [nextPictures]);
   const lastInSection = currentQuestionIndex >= sectionQuestions.length - 1;
   const nextSection = sections[sections.indexOf(activeSection) + 1];
   // The exam's setting. The timer submits by itself at the end.
@@ -704,11 +710,16 @@ export default function ExamInterface() {
     };
 
     // Window blur handler
+    let blurTimer: ReturnType<typeof setTimeout> | undefined;
     const handleBlur = () => {
       // Only trigger if we're in fullscreen to avoid false positives
-      if (document.fullscreenElement) {
-        handleViolation('Window Focus Lost');
-      }
+      if (!document.fullscreenElement || screenPickerOpenRef.current) return;
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (document.hidden) return; // counted as a tab switch already
+        if (document.hasFocus()) note('Window Focus Lost', 'For a moment, not counted');
+        else handleViolation('Window Focus Lost');
+      }, BLUR_MS);
     };
 
     // Fullscreen exit handler
@@ -729,10 +740,11 @@ export default function ExamInterface() {
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearTimeout(blurTimer);
       window.removeEventListener('blur', handleBlur);
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
-  }, [session, isLoading, isSubmitting, isBlocked, handleViolation, enterFullscreen]);
+  }, [session, isLoading, isSubmitting, isBlocked, handleViolation, enterFullscreen, note]);
 
   // Get question statuses for navigation grid (using section-relative indices)
   const getQuestionStatuses = useCallback((): Map<number, QuestionStatus> => {
@@ -863,8 +875,7 @@ export default function ExamInterface() {
         {voiceMonitoringEnabled && (
           <AudioMonitor
             onViolation={handleAudioViolation}
-            isEnabled={voiceMonitoringEnabled}
-            sessionId={session.session_id}
+            paused={isBlocked || isSubmitting}
           />
         )}
 

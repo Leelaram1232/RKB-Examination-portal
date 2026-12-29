@@ -58,6 +58,7 @@ function fromFile(q: OcrQuestion, file: string, marks: number): Candidate {
     questionType: q.question_type === 'NUMERICAL' ? 'FILL_BLANK' : q.question_type, correctOption: q.correct_option ?? '', correctAnswer: q.correct_answer,
     marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: q.image_url, solution: q.solution_text,
     figure: null, figureFailed: q.picture_failed, writer: '', selected: false, check: { status: 'unchecked' }, from: file,
+    unclear: q.read_confidence < 0.7 || [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].some((t) => t?.includes('[?]')),
   };
   const p = problems(c);
   return { ...c, ...p, selected: p.isValid && !c.figureFailed };

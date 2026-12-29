@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, MessageSquare, Pause, Play, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { ExamHall } from '@/components/admin/ExamHall';
 import { Figures } from '@/components/admin/Figures';
 import { MessageStudents } from '@/components/admin/MessageStudents';
 import { EventLine, StudentRecord } from '@/components/admin/StudentRecord';
@@ -12,7 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { allowExam, isOnline, loadLive, pauseExam, signPictures, timeLeft, type LiveStudent } from '@/lib/liveExam';
-import { useGlide } from '@/lib/motion';
+import { calm, useGlide } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
 interface Exam { exam_name: string; max_violations: number | null; proctoring_enabled: boolean | null; screen_recording_enabled: boolean | null }
@@ -86,6 +87,12 @@ const LiveMonitoring = () => {
     setBusy('');
   };
 
+  const showCard = (id: string) => {
+    const card = document.getElementById(`seat-${id}`);
+    card?.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'center' });
+    card?.animate([{ boxShadow: '0 0 0 4px hsl(var(--gold))' }, { boxShadow: '0 0 0 4px hsl(var(--gold) / 0)' }], { duration: 1600, delay: 350, fill: 'backwards' });
+  };
+
   if (!students && !problem) return <AdminLayout title="Live exam"><Loading /></AdminLayout>;
 
   const now = Date.now();
@@ -107,6 +114,8 @@ const LiveMonitoring = () => {
         {problem && <p role="alert" className="rounded border border-destructive/40 bg-destructive/10 p-3 text-sm">{problem}</p>}
 
         <Figures items={[['Writing now', writing.length], ['Connected', writing.filter(isOnline).length], ['Paused', paused.length], ['Finished', (students ?? []).length - writing.length]]} />
+
+        {writing.length > 0 && <ExamHall onOpen={showCard} seats={writing.map((s) => ({ id: s.id, name: s.name, warnings: s.violation_count, state: s.is_blocked ? 'paused' : !isOnline(s) || (s.camera_ok === false && exam?.proctoring_enabled) ? 'off' : 'ok' }))} />}
 
         {(paused.length > 0 || recent.length > 0) && (
           <section aria-labelledby="attention" className="rounded border bg-card">
@@ -145,7 +154,7 @@ const LiveMonitoring = () => {
             const screen = urls[`${s.id}/screen.jpg`];
             const left = timeLeft(s, now);
             return (
-              <li key={s.id} className={cn('overflow-hidden rounded border bg-card transition-[border-color,box-shadow] duration-300', s.is_blocked && 'border-warning ring-1 ring-warning')}>
+              <li key={s.id} id={`seat-${s.id}`} className={cn('scroll-mt-4 overflow-hidden rounded border bg-card transition-[border-color,box-shadow] duration-300', s.is_blocked && 'border-warning ring-1 ring-warning')}>
                 <div className="relative aspect-[4/3] bg-muted">
                   {picture && s.snapshot_at
                     ? <img src={picture} alt={`Camera of ${s.name}`} className={cn('h-full w-full object-cover', !online && 'opacity-50')} />

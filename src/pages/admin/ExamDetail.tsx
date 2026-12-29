@@ -1,7 +1,7 @@
 import { shareLink } from '@/lib/androidApp';
 import { ReactNode, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { AlertCircle, Edit, Share2 } from 'lucide-react';
+import { AlertCircle, Copy, Edit, Share2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AdminLayout } from '@/components/admin/AdminLayout';
@@ -9,6 +9,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import { FormatCheckCard } from '@/components/admin/FormatCheckCard';
+import { ExamSteps } from '@/components/admin/ExamSteps';
+import { QuickExam } from '@/components/admin/QuickExam';
 import { ExamStatus } from '@/components/admin/ExamStatus';
 import { Figures } from '@/components/admin/Figures';
 import { Loading } from '@/components/Loading';
@@ -43,6 +45,7 @@ interface Exam {
   public_registration?: boolean | null;
   exam_format?: string | null;
   results_published?: boolean | null;
+  registration_amount?: number | null;
 }
 
 interface Stats {
@@ -65,6 +68,7 @@ const ExamDetail = () => {
   const [isLoading, setIsLoading] = useState(true);
 
   const [reload, setReload] = useState(0);
+  const [copying, setCopying] = useState(false);
   useEffect(() => {
     const fetchExamDetails = async () => {
       if (!id) return;
@@ -157,11 +161,14 @@ const ExamDetail = () => {
             {exam.status === 'published' && (!exam.app_test_id || exam.public_registration) && (
               <Button variant="outline" size="sm" onClick={() => shareLink(exam.exam_name, `Register for ${exam.exam_name} on ${longDate(exam.exam_date)}`, `${PORTAL_SITE}/exam/${exam.id}/register`)}><Share2 className="mr-1.5 h-4 w-4" />Share registration link</Button>
             )}
+            <Button variant="outline" size="sm" onClick={() => setCopying(true)}><Copy className="mr-1.5 h-4 w-4" />Copy exam</Button>
             <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
           </div>
         </div>
 
         <AppConnectionCard exam={exam} onOpened={(changes) => setExam((prev) => (prev ? { ...prev, ...changes } : prev))} />
+
+        <ExamSteps exam={exam} approved={stats.approvedRegistrations} pending={stats.pendingRegistrations} reload={reload} onChanged={(c) => setExam((prev) => (prev ? { ...prev, ...c } : prev))} />
 
         <Figures items={[
           ['Status', <ExamStatus key="s" status={exam.status} />],
@@ -187,6 +194,7 @@ const ExamDetail = () => {
           </CardContent>
         </Card>
       </div>
+      <QuickExam open={copying} onClose={() => setCopying(false)} copy={exam} />
     </AdminLayout>
   );
 };

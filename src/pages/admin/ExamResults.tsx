@@ -33,6 +33,7 @@ import { rankListPdf, scorecardPdf } from '@/lib/resultPdfs';
 import { downloadCsv } from '@/lib/downloadCsv';
 import { generateCertificates } from '@/lib/certificates';
 import { allRows, rowsFor } from '@/lib/rows';
+import { Podium } from '@/components/admin/Podium';
 import { Figures } from '@/components/admin/Figures';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 
@@ -92,6 +93,7 @@ export default function ExamResults() {
   const [isPublishing, setIsPublishing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [showPublishDialog, setShowPublishDialog] = useState(false);
+  const [party, setParty] = useState(0);
   const [showUnpublishDialog, setShowUnpublishDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [sections, setSections] = useState<string[]>([]);
@@ -234,6 +236,7 @@ export default function ExamResults() {
     }
     setExamInfo((prev) => prev ? { ...prev, results_published: true, results_published_at: published.results_published_at } : null);
     setRefreshKey((k) => k + 1); // show the new ranks
+    setParty((n) => n + 1);
 
     // Students of the RKB app are told by the app; they have no email here.
     if (examInfo?.app_test_id && !examInfo.public_registration) return;
@@ -501,10 +504,14 @@ export default function ExamResults() {
     ? (results.reduce((sum, r) => sum + r.obtained_marks, 0) / results.length).toFixed(1)
     : '0';
 
+  const winners = results.filter((r) => r.rank && r.rank <= 3).sort((a, b) => a.rank! - b.rank!).slice(0, 3).map((r) => ({ name: r.student_name, marks: r.obtained_marks }));
+
   return (
     <AdminLayout title={examInfo.exam_name} description={`${examInfo.exam_code}, ${formatDate(examInfo.exam_date)}`}>
       <div className="mx-auto max-w-6xl">
       <Figures className="mb-6" items={[['Wrote the exam', results.length], ['Passed', passedCount], ['Not passed', failedCount], ['Average marks', `${avgScore} / ${examInfo.total_marks}`]]} />
+
+      {winners.length > 0 && <Podium winners={winners} total={examInfo.total_marks} party={party} />}
 
       {examInfo.app_test_id && (
         <div className="mb-6"><AppConnectionCard exam={examInfo} refreshKey={refreshKey} onOpened={(changes) => setExamInfo((prev) => (prev ? { ...prev, ...changes } : prev))} /></div>

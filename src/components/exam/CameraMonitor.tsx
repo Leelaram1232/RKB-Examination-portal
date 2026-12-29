@@ -30,6 +30,7 @@ interface CameraMonitorProps {
 
 const DETECT_INTERVAL_MS = 700;
 const CLOUD_INTERVAL_MS = 30_000;
+const CLOUD_AGAIN_MS = 12_000; // a second picture before a phone or another person is counted
 const SECOND_OPINION_COOLDOWN_MS = 25_000;
 const CRITICAL: Partial<Record<Category, string>> = { multiple_people: 'Multiple People Detected', phone: 'Phone Detected' };
 
@@ -133,11 +134,11 @@ export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, pa
         detector = await createProctorDetector();
         if (cancelled) return detector.close();
         setLocalStatus('ready');
-        timer = setInterval(() => {
+        timer = setInterval(async () => {
           if (!videoRef.current || !detector || now.current.paused) return;
           try {
-            const seen = detector.detect(videoRef.current);
-            if (!seen) return;
+            const seen = await detector.detect(videoRef.current);
+            if (!seen || cancelled || now.current.paused) return;
             rules.update(seen).forEach(handle);
             setCalibrating(!rules.isCalibrated());
           } catch (e) {
@@ -162,16 +163,25 @@ export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, pa
   useEffect(() => {
     if (!hasPermission || localStatus !== 'failed') return;
     const last: Partial<Record<Category, boolean>> = {};
+    let stopped = false;
     const look = async () => {
       const picture = frames.current.camera?.(true);
       if (!picture || now.current.paused) return;
       try {
-        const reply = await askCloud(picture);
-        const objects = (reply?.analysis?.suspicious_objects ?? []).join(' ').toLowerCase();
-        const seen: Partial<Record<Category, boolean>> = {
-          multiple_people: !!reply?.multiple_faces, phone: /phone|mobile/.test(objects), no_face: !!reply?.face_not_visible,
-          looking_away: reply?.analysis?.head_rotation === 'significant' || reply?.analysis?.looking_at_screen === false,
-        };
+        const read = (reply: CloudReply | null): Partial<Record<Category, boolean>> => ({
+          multiple_people: !!reply?.multiple_faces, phone: /phone|mobile/.test((reply?.analysis?.suspicious_objects ?? []).join(' ').toLowerCase()), no_face: !!reply?.face_not_visible,
+          looking_away: reply?.analysis?.head_rotation === 'significant' && reply?.analysis?.looking_at_screen === false,
+        });
+        const seen = read(await askCloud(picture));
+        const doubt = (Object.keys(CRITICAL) as Category[]).filter((c) => seen[c] && !last[c]);
+        if (doubt.length) {
+          await new Promise((r) => setTimeout(r, CLOUD_AGAIN_MS));
+          const again = frames.current.camera?.(true);
+          if (!again || stopped) return;
+          const second = read(await askCloud(again));
+          for (const c of doubt) seen[c] = !!second[c];
+        }
+        if (stopped || now.current.paused) return;
         for (const category of Object.keys(seen) as Category[]) {
           if (seen[category] && !last[category]) {
             if (CRITICAL[category]) handle({ kind: 'violation', category, type: CRITICAL[category]!, message: '' });
@@ -185,7 +195,7 @@ export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, pa
     };
     const first = setTimeout(look, 5000);
     const timer = setInterval(look, CLOUD_INTERVAL_MS);
-    return () => { clearTimeout(first); clearInterval(timer); };
+    return () => { stopped = true; clearTimeout(first); clearInterval(timer); };
   }, [hasPermission, localStatus, askCloud, handle, frames]);
 
   if (hasPermission === false) {

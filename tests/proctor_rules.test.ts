@@ -3,12 +3,12 @@ import { createProctorRules } from '../src/lib/proctorRules.ts';
 const assert = (c: unknown, m: string) => { if (!c) throw new Error(m); };
 
 // Feed frames every 700ms; returns all actions
-function run(frames: Array<Partial<{ faces: number; yaw: number; pitch: number; persons: number; phone: boolean }>>, level: 'strict' | 'moderate' | 'relaxed' = 'moderate') {
+function run(frames: Array<Partial<{ faces: number; yaw: number; pitch: number; persons: number; phone: boolean; gaze: number; light: number }>>, level: 'strict' | 'moderate' | 'relaxed' = 'moderate') {
   const r = createProctorRules(level);
-  const acts: { t: number; kind: string; category: string }[] = [];
+  const acts: { t: number; kind: string; category: string; message?: string }[] = [];
   frames.forEach((f, i) => {
     const t = i * 700;
-    r.update({ t, faces: 1, yaw: 0.5, pitch: 0.55, ...f }).forEach((a) => acts.push({ t, kind: a.kind, category: a.category }));
+    r.update({ t, faces: 1, yaw: 0.5, pitch: 0.55, ...f }).forEach((a) => acts.push({ t, kind: a.kind, category: a.category, message: a.message }));
   });
   return { acts, r };
 }
@@ -67,10 +67,11 @@ Deno.test('multiple people is critical: violation without nudge, then cooldown',
   assert(acts.filter((a) => a.kind === 'violation').length === 1, 'one violation per episode');
 });
 
-Deno.test('phone needs consecutive hits', () => {
+Deno.test('phone: three of the last five looks', () => {
   const single = run([...ok(20), { phone: true }, { phone: false }, ...ok(10)]);
   assert(single.acts.length === 0, 'single hit triggered');
-  const two = run([...ok(20), { phone: true }, { phone: true }, ...ok(2)]);
+  const two = run([...ok(20), { phone: true }, { phone: false }, { phone: true }, { phone: true }, ...ok(2)]);
+  assert(run([...ok(20), { phone: true }, { phone: true }, { phone: false }, ...ok(10)]).acts.length === 0, 'two looks are not enough');
   assert(two.acts[0]?.category === 'phone' && two.acts[0].kind === 'violation', JSON.stringify(two.acts));
 });
 
@@ -78,4 +79,33 @@ Deno.test('relaxed waits longer than strict', () => {
   const frames = [...ok(20), ...rep(8, { faces: 0 })]; // 5.6s missing
   assert(run(frames, 'strict').acts.length === 1, 'strict should nudge');
   assert(run(frames, 'relaxed').acts.length === 0, 'relaxed should not');
+});
+
+Deno.test('eyes: back on the screen is fine, the same way as the head is not', () => {
+  assert(run([...ok(30), ...rep(40, { yaw: 0.72, gaze: 0.38 })]).acts.length === 0, 'eyes on the screen');
+  assert(run([...ok(30), ...rep(40, { yaw: 0.72, gaze: 0.55 })]).acts[0]?.category === 'looking_away', 'head and eyes');
+  assert(run([...ok(30), ...rep(40, { yaw: 0.65, gaze: 0.7 })]).acts[0]?.category === 'looking_away', 'a bit of head, a lot of eyes');
+  assert(run([...ok(30), ...rep(40, { yaw: 0.65 })]).acts.length === 0, 'a bit of head only');
+});
+
+Deno.test('sat badly at the start: facing the camera later is not looking away', () => {
+  assert(run([...rep(20, { yaw: 0.75 }), ...ok(100)]).acts.length === 0, 'front');
+});
+
+Deno.test('slowly sitting differently is learned, but only a little', () => {
+  const slow = Array.from({ length: 1500 }, (_, i) => ({ yaw: 0.7 + Math.min(0.1, i / 10000) }));
+  assert(run([...rep(30, { yaw: 0.7 }), ...slow, ...rep(100, { yaw: 0.9 })]).acts.length === 0, 'learned');
+  assert(run([...rep(30, { yaw: 0.7 }), ...slow, ...rep(100, { yaw: 1.05 })]).acts[0]?.category === 'looking_away', 'still caught');
+});
+
+Deno.test('dark room: told to turn on a light, much later a warning; covered camera as before', () => {
+  const dark = run([...ok(20), ...rep(50, { faces: 0, light: 30 })]).acts;
+  assert(dark.length === 1 && /light/.test(dark[0].message!), JSON.stringify(dark));
+  assert(run([...ok(20), ...rep(90, { faces: 0, light: 30 })]).acts.some((a) => a.kind === 'accept'), 'not for ever');
+  const covered = run([...ok(20), ...rep(50, { faces: 0, light: 3 })]).acts;
+  assert(/covered/.test(covered[0].message!) && covered.some((a) => a.kind === 'violation'), JSON.stringify(covered));
+});
+
+Deno.test('one wrong look at a second person is nothing', () => {
+  assert(run([...ok(20), { persons: 2 }, {}, {}, { persons: 1 }, ...ok(20)]).acts.length === 0, 'one look');
 });

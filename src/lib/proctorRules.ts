@@ -22,6 +22,10 @@ export interface Observation {
   yaw?: number;
   /** ~0.5 = level; from landmarks (only when faces === 1) */
   pitch?: number;
+  /** where the eyes look between the corners of the eyes, 0.5 = middle, more = to the right in the picture */
+  gaze?: number;
+  /** 0 black, 255 white */
+  light?: number;
   /** people detected by the object detector (undefined when not run this frame) */
   persons?: number;
   /** phone detected by the object detector (undefined when not run this frame) */
@@ -43,9 +47,9 @@ interface Profile {
 }
 
 export const PROFILES: Record<Sensitivity, Profile> = {
-  strict: { persistMs: { no_face: 3000, looking_away: 3000, multiple_people: 1500, phone: 0 }, yawDev: 0.14, pitchDev: 0.11, phoneHits: 2 },
-  moderate: { persistMs: { no_face: 5000, looking_away: 5000, multiple_people: 2000, phone: 0 }, yawDev: 0.18, pitchDev: 0.14, phoneHits: 2 },
-  relaxed: { persistMs: { no_face: 8000, looking_away: 8000, multiple_people: 3000, phone: 0 }, yawDev: 0.22, pitchDev: 0.17, phoneHits: 3 },
+  strict: { persistMs: { no_face: 3000, looking_away: 3000, multiple_people: 1500, phone: 0 }, yawDev: 0.14, pitchDev: 0.11, phoneHits: 3 },
+  moderate: { persistMs: { no_face: 5000, looking_away: 5000, multiple_people: 2000, phone: 0 }, yawDev: 0.18, pitchDev: 0.14, phoneHits: 3 },
+  relaxed: { persistMs: { no_face: 8000, looking_away: 8000, multiple_people: 3000, phone: 0 }, yawDev: 0.22, pitchDev: 0.17, phoneHits: 4 },
 };
 
 const TEXT: Record<Category, { type: string; nudge: string; accept?: string; violation: string }> = {
@@ -84,6 +88,15 @@ const VIOLATION_COOLDOWN_MS = 20_000;
 const ESCALATE_FACTOR = 2.5;
 /** After an accepted warning, the same thing within this time is counted. */
 const ACCEPTED_FOR_MS = 10 * 60_000;
+/** A phone or a second person must be there in most of the last looks, not in one. */
+const LOOKS = 5;
+/** People slowly sit differently in three hours. */
+const DRIFT = 0.01, MAX_DRIFT = 0.12;
+/** Facing the camera is never looking away, also when the student sat badly while the position was learned. */
+const FRONT = { yaw: 0.5, pitch: 0.55 };
+const DARK = 45, COVERED = 12, DARK_FACTOR = 4;
+const DARK_NUDGE = 'It is too dark to see your face. Turn on a light.';
+const COVERED_NUDGE = 'The camera is covered. Uncover it.';
 
 export function normalizeSensitivity(v: unknown): Sensitivity {
   return v === 'strict' || v === 'relaxed' ? v : 'moderate';
@@ -93,6 +106,9 @@ function median(a: number[]) {
   const s = [...a].sort((x, y) => x - y);
   return s[Math.floor(s.length / 2)];
 }
+
+/** Seen in enough of the last looks, and still there in one of the last two. */
+const often = (looks: boolean[], hits: number) => looks.filter(Boolean).length >= hits && looks.slice(-2).some(Boolean);
 
 export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
   const p = PROFILES[sensitivity];
@@ -106,29 +122,41 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
   const nudgeTimes: Record<Category, number[]> = { no_face: [], looking_away: [], multiple_people: [], phone: [] };
   const lastViolation: Partial<Record<Category, number>> = {};
   const lastAccept: Partial<Record<Category, number>> = {};
-  let phoneStreak = 0;
-  let lastPersons = 0;
+  let phoneLooks: boolean[] = [];
+  let personLooks: boolean[] = [];
+  let learned: { yaw: number; pitch: number } | null = null;
 
   function active(o: Observation): Record<Category, boolean> {
-    if (o.phone !== undefined) phoneStreak = o.phone ? phoneStreak + 1 : 0;
-    if (o.persons !== undefined) lastPersons = o.persons;
+    if (o.phone !== undefined) phoneLooks = [...phoneLooks, o.phone].slice(-LOOKS);
+    if (o.persons !== undefined) personLooks = [...personLooks, o.persons >= 2].slice(-LOOKS);
 
     let away = false;
     if (o.faces === 1 && o.yaw !== undefined && o.pitch !== undefined) {
       if (!baseline) {
         calib.yaw.push(o.yaw);
         calib.pitch.push(o.pitch);
-        if (calib.yaw.length >= CALIBRATION_FRAMES) baseline = { yaw: median(calib.yaw), pitch: median(calib.pitch) };
+        if (calib.yaw.length >= CALIBRATION_FRAMES) learned = baseline = { yaw: median(calib.yaw), pitch: median(calib.pitch) };
       } else {
-        away = Math.abs(o.yaw - baseline.yaw) > p.yawDev || Math.abs(o.pitch - baseline.pitch) > p.pitchDev;
+        const side = o.yaw - baseline.yaw, up = o.pitch - baseline.pitch;
+        const turned = Math.abs(side) > p.yawDev && Math.abs(o.yaw - FRONT.yaw) > p.yawDev * 0.8;
+        const tilted = Math.abs(up) > p.pitchDev && Math.abs(o.pitch - FRONT.pitch) > p.pitchDev * 0.8;
+        const eyes = o.gaze === undefined ? 0 : (o.gaze - 0.5) * Math.sign(side); // more than 0: the same way as the head
+        // The head a little to the side with the eyes back on the screen is not looking away.
+        const eyesBack = eyes < -0.07 && Math.abs(side) < p.yawDev * 1.6;
+        away = (turned && !eyesBack) || tilted || (Math.abs(side) > p.yawDev * 0.7 && Math.abs(o.yaw - FRONT.yaw) > p.yawDev * 0.7 && eyes > 0.16);
+        if (!away && learned) {
+          const near = (now: number, seen: number, first: number) => Math.min(first + MAX_DRIFT, Math.max(first - MAX_DRIFT, now + (seen - now) * DRIFT));
+          baseline = { yaw: near(baseline.yaw, o.yaw, learned.yaw), pitch: near(baseline.pitch, o.pitch, learned.pitch) };
+        }
       }
     }
 
     return {
-      no_face: o.faces === 0,
+      // The model goes on "seeing" the last face in a black picture.
+      no_face: o.faces === 0 || (o.light !== undefined && o.light < COVERED),
       looking_away: away,
-      multiple_people: o.faces >= 2 || lastPersons >= 2,
-      phone: phoneStreak >= p.phoneHits,
+      multiple_people: o.faces >= 2 || often(personLooks, 3),
+      phone: often(phoneLooks, p.phoneHits),
     };
   }
 
@@ -137,6 +165,7 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
     const flags = active(o);
     const out: ProctorAction[] = [];
     const inGrace = o.t - startT < START_GRACE_MS;
+    const covered = o.light !== undefined && o.light < COVERED, dark = o.light !== undefined && !covered && o.light < DARK;
 
     for (const c of Object.keys(flags) as Category[]) {
       if (!flags[c]) {
@@ -149,14 +178,17 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
       if (inGrace) continue;
       if (since[c] === undefined) since[c] = o.t;
       const held = o.t - (since[c] as number);
-      if (held < p.persistMs[c] || escalated[c]) continue;
+      const persist = p.persistMs[c];
+      if (held < persist || escalated[c]) continue;
+      // A dark room is not the student leaving: first time to turn on a light.
+      const escalateAfter = persist * ESCALATE_FACTOR * (c === 'no_face' && dark ? DARK_FACTOR : 1);
 
       const coolingDown = lastViolation[c] !== undefined && o.t - (lastViolation[c] as number) < VIOLATION_COOLDOWN_MS;
       nudgeTimes[c] = nudgeTimes[c].filter((t) => o.t - t < NUDGE_WINDOW_MS);
       const repeatOffender = nudgeTimes[c].length >= NUDGES_BEFORE_DIRECT_VIOLATION;
 
       const shouldCount =
-        CRITICAL.includes(c) || (nudged[c] && held >= p.persistMs[c] * ESCALATE_FACTOR) || (!nudged[c] && repeatOffender);
+        CRITICAL.includes(c) || (nudged[c] && held >= escalateAfter) || (!nudged[c] && repeatOffender);
 
       const accepted = lastAccept[c] !== undefined && o.t - (lastAccept[c] as number) < ACCEPTED_FOR_MS;
 
@@ -172,7 +204,7 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
         escalated[c] = true;
         nudgeTimes[c] = [];
       } else if (!nudged[c]) {
-        out.push({ kind: 'nudge', category: c, type: TEXT[c].type, message: TEXT[c].nudge });
+        out.push({ kind: 'nudge', category: c, type: TEXT[c].type, message: c === 'no_face' && covered ? COVERED_NUDGE : c === 'no_face' && dark ? DARK_NUDGE : TEXT[c].nudge });
         nudged[c] = true;
         nudgeTimes[c].push(o.t);
       }

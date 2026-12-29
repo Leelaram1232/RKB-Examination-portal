@@ -10,6 +10,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
 import { OpenInApp } from '@/components/admin/OpenInApp';
+import { DeskScene } from '@/components/motion/DeskScene';
 import { Logo } from '@/components/Logo';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -79,8 +80,9 @@ const AdminLogin = () => {
   return (
     <div className="min-h-screen bg-background">
     <OpenInApp />
-    <div className="flex min-h-[85vh] items-center justify-center p-4">
-      <main className="w-full max-w-sm rounded-md border bg-card p-6 sm:p-8">
+    <div className="mx-auto flex min-h-[85vh] max-w-5xl items-center justify-center gap-12 p-4">
+      <DeskScene className="hidden h-[24rem] min-w-0 flex-1 md:block" />
+      <main className="w-full max-w-sm shrink-0 rounded-md border bg-card p-6 sm:p-8">
         <Logo className="mb-5 h-12 w-12" />
         <h1 className="mb-6 text-2xl font-semibold">Staff login</h1>
           {accessDenied && (

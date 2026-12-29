@@ -5,7 +5,7 @@
  * Models, retries and the second Groq key are handled in groq.ts.
  * Optional secrets: GEMINI_REASONING_MODEL, GROQ_REASONING_MODEL (tried before the defaults).
  */
-import { groqChat, groqKeys } from './groq.ts';
+import { groqChat, groqKeys, type ContentPart } from './groq.ts';
 
 /**
  * AIs often write LaTeX in JSON with one backslash: "\sigma" is invalid JSON and "\theta" silently becomes a tab + "heta".
@@ -33,20 +33,23 @@ export function parseJsonLoose(text: string): any {
   }
 }
 
-type Ask = { order?: ('gemini' | 'groq')[]; temperature?: number };
+type Ask = { order?: ('gemini' | 'groq')[]; temperature?: number; effort?: 'medium' | 'high'; budgetMs?: number; pictures?: string[] };
 
-async function ask(only: 'gemini' | 'groq', system: string, user: string, temperature = 0) {
+async function ask(only: 'gemini' | 'groq', system: string, user: string, { temperature = 0, effort = 'medium', budgetMs = 65_000, pictures }: Ask) {
   const { content, model } = await groqChat({
     only,
-    models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
-    envKey: 'GROQ_REASONING_MODEL',
+    models: pictures?.length ? ['qwen/qwen3.8-27b', 'qwen/qwen3.6-27b'] : ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
+    envKey: pictures?.length ? 'GROQ_VISION_MODEL' : 'GROQ_REASONING_MODEL',
     geminiEnvKey: 'GEMINI_REASONING_MODEL',
     temperature,
     maxTokens: 6000,
-    budgetMs: 65_000, // two providers have to fit in Supabase's 150 seconds
-    effort: 'medium',
+    budgetMs, // two providers have to fit in Supabase's 150 seconds
+    effort,
     json: true,
-    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+    messages: [{ role: 'system', content: system }, {
+      role: 'user',
+      content: pictures?.length ? [{ type: 'text', text: user } as ContentPart, ...pictures.map((url): ContentPart => ({ type: 'image_url', image_url: { url } }))] : user,
+    }],
   });
   return { data: parseJsonLoose(content), model: only === 'groq' ? `groq:${model}` : model.replace('/', ':') };
 }
@@ -55,7 +58,7 @@ export async function askJson(system: string, user: string, opts: Ask = {}): Pro
   const errors: string[] = [];
   for (const provider of opts.order ?? (['gemini', 'groq'] as const)) {
     try {
-      return await ask(provider, system, user, opts.temperature);
+      return await ask(provider, system, user, opts);
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e));
     }

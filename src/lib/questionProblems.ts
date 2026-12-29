@@ -15,6 +15,7 @@ export function questionProblems(q: Checked): string[] {
   const out: string[] = [];
   const key = String(q.key ?? '').trim();
   if (!String(q.text ?? '').trim()) out.push('No question text');
+  if ([q.text, ...q.options].some((t) => t?.includes('[?]'))) out.push('A part marked [?] could not be read');
   if (q.type === 'NUMERICAL' || q.type === 'FILL_BLANK') {
     if (!key) out.push('No answer');
     else if (q.type === 'NUMERICAL' && !/\||\bto\b/i.test(key) && parseNumber(key) === null) out.push(`The answer "${key}" is not a number`);

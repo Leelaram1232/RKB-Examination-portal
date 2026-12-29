@@ -67,6 +67,7 @@ Return ONLY JSON with this shape:
 
 Rules:
 - Copy text EXACTLY as printed. Do not solve, rephrase, translate or invent anything.
+- A number, sign or word you cannot read: write [?] in its place, never a guess, and lower "confidence".
 - Write all mathematics in LaTeX inside $...$ (e.g. $\\frac{1}{2}$, $x^2$, $\\sqrt{3}$).
 - Options: text only, without the "(A)"/"A." label. If an option is only a picture, use "" and give its option_boxes entry. Never give option_boxes for options that are text or formulas.
 - diagram_box: tight box around the figure/diagram/graph/table-image belonging to the question (exclude question text). null if none.

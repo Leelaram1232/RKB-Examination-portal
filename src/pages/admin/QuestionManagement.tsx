@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useState, useRef } from 'react';
+import { createContext, memo, startTransition, useContext, useEffect, useMemo, useState, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Edit, Trash2, Save, Loader2, Settings2, Image, ListOrdered, GripVertical } from 'lucide-react';
@@ -13,6 +13,7 @@ import { AdminLayout } from '@/components/admin/AdminLayout';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
+import { QuickEdit } from '@/components/admin/QuickEdit';
 import { QuestionToolsPanel } from '@/components/admin/QuestionToolsPanel';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -51,7 +52,7 @@ import { SectionPlanner } from '@/components/admin/SectionPlanner';
 import { SectionTabs } from '@/components/admin/SectionTabs';
 import { ExtraQuestions } from '@/components/admin/ExtraQuestions';
 import { renumber } from '@/lib/changeQuestions';
-import { bankSections, compareBank, sectionOf } from '@/lib/questionBank';
+import { bankSections, compareBank, NO_SECTION, sectionOf } from '@/lib/questionBank';
 import { subjectIn } from '@/lib/sectionPlan';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -121,9 +122,12 @@ const defaultQuestion = {
   option_d_image: null as string | null,
 };
 
+const FIRST_ROWS = 25, MORE_ROWS = 15;
+
 const QuestionManagement = () => {
   const [params, setParams] = useSearchParams();
   const examId = params.get('exam') || undefined;
+  const autoCheck = useRef(params.get('check') === '1');
   const navigate = useNavigate();
   const [exam, setExam] = useState<Exam | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -175,7 +179,16 @@ const QuestionManagement = () => {
     const ids = new Set(bank.filter((q) => sectionOf(q) === section).map((q) => q.id));
     return questions.filter((q) => ids.has(q.id));
   }, [questions, bank, section]);
+  // A long list is drawn piece by piece, so the page answers at once
+  const [howMany, setHowMany] = useState(FIRST_ROWS);
+  const drawn = useMemo(() => shown.slice(0, howMany), [shown, howMany]);
+  useEffect(() => {
+    if (howMany >= shown.length) return;
+    const timer = setTimeout(() => startTransition(() => setHowMany((n) => n + MORE_ROWS)), 60);
+    return () => clearTimeout(timer);
+  }, [howMany, shown.length]);
   const showSection = (name: string | null) => {
+    setHowMany(FIRST_ROWS);
     setChosenSection(name);
     // Nothing stays ticked that cannot be seen
     setSelectedQuestionIds(new Set());
@@ -724,13 +737,14 @@ const QuestionManagement = () => {
 
   // Always the newest functions, so a row is only drawn again when it changed itself
   const act = useRef<RowActions>(null!);
-  act.current = { onMouseEnterRow, startDragSelection, handleSelectQuestion, handleEditQuestion, handleDeleteQuestion };
+  act.current = { onMouseEnterRow, startDragSelection, handleSelectQuestion, handleEditQuestion, handleDeleteQuestion, sections: [...new Set([...sections.map((s) => s.name), ...subjects.map((s) => s.name)])].filter((s) => s !== NO_SECTION), subjects,
+    changed: (id, changes) => setQuestions((all) => all.map((q) => (q.id === id ? { ...q, ...changes } as Question : q))) };
 
   // Measuring all rows for dragging is slow, so ticks go to the rows by themselves and do not draw the list again
   const rows = useMemo(() => (
     <Reorder.Group 
       axis="y" 
-      values={shown} 
+      values={drawn} 
       onReorder={(newOrder) => {
         // The questions of this section change places, all others stay where they are
         const moving = new Set(newOrder.map((q) => q.id));
@@ -741,7 +755,7 @@ const QuestionManagement = () => {
       as="tbody"
       className="[&_tr:last-child]:border-0"
     >
-      {shown.map((question, index) => {
+      {drawn.map((question, index) => {
         const questionSubject = subjects.find(s => s.id === question.subject_id);
         return (
           <QuestionRow 
@@ -755,7 +769,7 @@ const QuestionManagement = () => {
         );
       })}
     </Reorder.Group>
-  ), [shown, subjects, extraIds]);
+  ), [drawn, subjects, extraIds]);
 
   if (isLoading) {
     return (
@@ -892,6 +906,8 @@ const QuestionManagement = () => {
                       <QuestionToolsPanel
                         examId={selectedExamId}
                         exams={exams}
+                        autoCheck={autoCheck}
+                        onEdit={(id) => { const q = questions.find((x) => x.id === id); if (q) handleEditQuestion(q); }}
                         onChanged={() => fetchExamAndQuestions(selectedExamId)}
                       />
                     )}
@@ -1524,6 +1540,9 @@ interface RowActions {
   handleSelectQuestion: (id: string, checked: boolean, index: number, isShiftKey?: boolean) => void;
   handleEditQuestion: (question: Question) => void;
   handleDeleteQuestion: (id: string) => void;
+  sections: string[];
+  subjects: Subject[];
+  changed: (id: string, changes: Partial<Question>) => void;
 }
 
 interface QuestionRowProps {
@@ -1630,11 +1649,7 @@ const QuestionRow = memo(function QuestionRow({ question, index, questionSubject
         <span>{question.section_name}{extra && <Badge variant="outline" className="ml-2 border-warning">Extra</Badge>}</span>
       </TableCell>
       <TableCell>
-        <span className="font-mono bg-primary/10 text-primary px-2 py-1 rounded">
-          {question.question_type === 'NUMERICAL'
-            ? <MathRenderer content={question.correct_answer ?? '-'} />
-            : answerKey(question)}
-        </span>
+        <QuickEdit question={question} sections={act.current.sections} subjectId={(name) => act.current.subjects.find((s) => s.name === name)?.id} onSaved={(c) => act.current.changed(question.id, c as Partial<Question>)} />
       </TableCell>
       <TableCell>{question.marks}</TableCell>
       <TableCell className="text-right">

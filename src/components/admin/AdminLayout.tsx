@@ -1,6 +1,9 @@
 import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
-import { BarChart3, BookOpen, ExternalLink, FileText, LayoutDashboard, LogOut, Menu, ScrollText, Users } from 'lucide-react';
+import { BarChart3, BookOpen, ExternalLink, FileText, LayoutDashboard, LogOut, Menu, Plus, ScrollText, Users } from 'lucide-react';
+import { QuickExam } from '@/components/admin/QuickExam';
+import { SearchEverywhere } from '@/components/admin/SearchEverywhere';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { OpenInApp } from '@/components/admin/OpenInApp';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Loading } from '@/components/Loading';
@@ -10,6 +13,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNewVersion } from '@/hooks/useNewVersion';
+import { sendWaitingEmails } from '@/lib/approve';
 import { loadAdminPagesQuietly } from '@/lib/adminPages';
 import { cn } from '@/lib/utils';
 
@@ -67,6 +71,24 @@ function AdminNav({ kind, onGo }: { kind: 'side' | 'menu' | 'bottom'; onGo?: () 
   );
 }
 
+/** On a phone the things done most are one thumb away. */
+function PlusButton() {
+  const [newExam, setNewExam] = useState(false);
+  return (
+    <div className="fixed right-4 z-30 md:hidden" style={{ bottom: 'calc(4.5rem + env(safe-area-inset-bottom))' }}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild><Button size="icon" className="group h-14 w-14 rounded-full shadow-lg" aria-label="Add"><Plus className="h-6 w-6 transition-transform group-data-[state=open]:rotate-45" /></Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end" side="top" className="min-w-52">
+          <DropdownMenuItem className="py-3" onSelect={() => setNewExam(true)}>New exam</DropdownMenuItem>
+          <DropdownMenuItem className="py-3" asChild><Link to="/admin/questions/generate">Write questions</Link></DropdownMenuItem>
+          <DropdownMenuItem className="py-3" asChild><Link to="/admin/questions/ai-assistant">Read questions from PDF</Link></DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <QuickExam open={newExam} onClose={() => setNewExam(false)} />
+    </div>
+  );
+}
+
 /** Stays on the screen while the admin goes from page to page. Only the part in the middle changes. */
 export function AdminShell() {
   const { user, signOut } = useAuth();
@@ -76,7 +98,7 @@ export function AdminShell() {
   const tabs = useRef<HTMLElement>(null);
   const exam = new URLSearchParams(search).get('exam');
 
-  useEffect(() => { void loadAdminPagesQuietly(); }, []);
+  useEffect(() => { void loadAdminPagesQuietly(); sendWaitingEmails(); }, []);
   useNewVersion(pathname);
 
   const menu = (kind: 'side' | 'menu') => {
@@ -124,6 +146,7 @@ export function AdminShell() {
                 <h1 className="truncate text-lg font-semibold">{head.title}</h1>
                 {head.description && <p className="hidden truncate text-sm text-muted-foreground sm:block">{head.description}</p>}
               </div>
+              <SearchEverywhere />
             </div>
             {pathname.startsWith('/admin/questions') && (
               <nav ref={tabs} className="relative flex gap-6 overflow-x-auto px-4 [scrollbar-width:none] lg:px-6" aria-label="Questions">
@@ -147,6 +170,7 @@ export function AdminShell() {
             <main key={pathname} className={cn('arrive', mainClass)}><ErrorBoundary><Outlet /></ErrorBoundary></main>
           </Suspense>
 
+          {/^\/admin\/(dashboard|exams)$/.test(pathname) && <PlusButton />}
           <div className="no-print shrink-0 border-t bg-card pb-[env(safe-area-inset-bottom)] md:hidden [@media(max-height:500px)]:hidden"><AdminNav kind="bottom" /></div>
         </div>
       </div>

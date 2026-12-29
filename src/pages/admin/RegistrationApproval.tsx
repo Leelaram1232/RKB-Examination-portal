@@ -8,6 +8,9 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { GoldBar } from '@/components/motion/GoldBar';
+import { SwipeRow } from '@/components/admin/SwipeRow';
+import { approveNow } from '@/lib/approve';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { Details } from '@/components/Details';
 import { longDate, shortDate } from '@/lib/dates';
@@ -122,8 +125,10 @@ const RegistrationApproval = () => {
   const [actionType, setActionType] = useState<'approve' | 'reject'>('approve');
   const [remarks, setRemarks] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
   const [params, setParams] = useSearchParams();
+  const [searchQuery, setSearchQuery] = useState(params.get('q') ?? '');
+  const asked = params.get('q');
+  useEffect(() => { if (asked !== null) setSearchQuery(asked); }, [asked]); // from the search of all pages
   const statusFilter = params.get('status') || 'all';
   const examFilter = params.get('exam') || 'all';
   const setFilter = (key: 'status' | 'exam', value: string) => {
@@ -422,6 +427,16 @@ const RegistrationApproval = () => {
     }
   };
 
+  const mark = (id: string, approval_status: 'approved' | 'pending') => {
+    setRegistrations((all) => all.map((r) => (r.id === id ? { ...r, approval_status, exam_login_enabled: approval_status === 'approved' } : r)));
+    setSelectedIds((ids) => { const next = new Set(ids); next.delete(id); return next; });
+  };
+  /** One tap. Only when the fee has not arrived does it ask first. */
+  const approve = (r: Registration) => {
+    if (unpaid(r)) return openActionDialog(r, 'approve');
+    void approveNow({ id: r.id, full_name: r.full_name, notify: r.exams?.notify_on_approval ?? true }, (status) => mark(r.id, status));
+  };
+
   const openActionDialog = (registration: Registration, action: 'approve' | 'reject') => {
     setSelectedRegistration(registration);
     setActionType(action);
@@ -452,6 +467,7 @@ const RegistrationApproval = () => {
     const matchesSearch = 
       reg.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       reg.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      reg.mobile?.includes(searchQuery.trim()) ||
       reg.registration_number?.toLowerCase().includes(searchQuery.toLowerCase());
     
     const matchesStatus = statusFilter === 'all' || reg.approval_status === statusFilter;
@@ -475,23 +491,25 @@ const RegistrationApproval = () => {
   return (
     <AdminLayout title="Registrations">
       <div className="mx-auto max-w-6xl space-y-4">
-        <div className="flex gap-6 overflow-x-auto border-b" role="tablist" aria-label="Status">
+        <div className="relative flex gap-6 overflow-x-auto border-b" role="tablist" aria-label="Status">
           {([['all', 'All', registrations.filter(inExam).length], ['pending', 'Waiting', pendingCount], ['approved', 'Approved', approvedCount], ['rejected', 'Rejected', rejectedCount]] as const).map(([value, label, n]) => (
             <button
               key={value}
               type="button"
               role="tab"
               aria-selected={statusFilter === value}
+              aria-current={statusFilter === value ? 'true' : undefined}
               onClick={() => setFilter('status', value)}
-              className={cn('shrink-0 border-b-2 pb-2.5 text-sm', statusFilter === value ? 'border-gold font-semibold' : 'border-transparent text-muted-foreground hover:text-foreground')}
+              className={cn('shrink-0 pb-2.5 text-sm transition-colors', statusFilter === value ? 'font-semibold' : 'text-muted-foreground hover:text-foreground')}
             >
               {label} <span className="tabular-nums">{n}</span>
             </button>
           ))}
+          <GoldBar at={`${statusFilter} ${registrations.length}`} side="bottom" />
         </div>
 
         <div className="flex flex-col gap-3 md:flex-row">
-          <Input placeholder="Search by name, email or registration number" aria-label="Search registrations" value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setLimit(PAGE); }} className="md:max-w-sm" />
+          <Input placeholder="Search by name, phone, email or number" aria-label="Search registrations" value={searchQuery} onChange={(e) => { setSearchQuery(e.target.value); setLimit(PAGE); }} className="md:max-w-sm" />
           <Select value={examFilter} onValueChange={(v) => setFilter('exam', v)}>
             <SelectTrigger className="md:w-64" aria-label="Exam"><SelectValue /></SelectTrigger>
             <SelectContent>
@@ -581,7 +599,7 @@ const RegistrationApproval = () => {
               </TableHeader>
               <TableBody>
                 {filteredRegistrations.slice(0, limit).map((reg) => (
-                  <TableRow key={reg.id}>
+                  <SwipeRow key={reg.id} {...(reg.approval_status === 'pending' ? { onRight: () => approve(reg), onLeft: () => openActionDialog(reg, 'reject') } : {})}>
                     <TableCell>
                       {reg.approval_status === 'pending' && <Checkbox aria-label={`Select ${reg.full_name}`} checked={selectedIds.has(reg.id)} onCheckedChange={() => toggleSelect(reg.id)} />}
                     </TableCell>
@@ -607,7 +625,7 @@ const RegistrationApproval = () => {
                       <div className="flex items-center justify-end gap-2">
                         {reg.approval_status === 'pending' && (
                           <>
-                            <Button size="sm" onClick={() => openActionDialog(reg, 'approve')}>Approve</Button>
+                            <Button size="sm" onClick={() => approve(reg)}>Approve</Button>
                             <Button size="sm" variant="outline" onClick={() => openActionDialog(reg, 'reject')}>Reject</Button>
                           </>
                         )}
@@ -630,7 +648,7 @@ const RegistrationApproval = () => {
                         </DropdownMenu>
                       </div>
                     </TableCell>
-                  </TableRow>
+                  </SwipeRow>
                 ))}
               </TableBody>
             </Table>

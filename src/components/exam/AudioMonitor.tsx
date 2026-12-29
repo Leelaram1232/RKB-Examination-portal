@@ -1,196 +1,95 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic, MicOff, AlertTriangle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Mic, MicOff } from 'lucide-react';
+import { createRoomLevel, createSpeechRules } from '@/lib/speechRules';
+import type { createSpeechDetector } from '@/lib/speechDetector';
+
 interface AudioMonitorProps {
   onViolation: (type: string) => void;
-  isEnabled: boolean;
-  sessionId?: string;
-  sensitivity?: 'low' | 'medium' | 'high';
+  /** The exam is paused: nothing is listened to. */
+  paused: boolean;
 }
 
-export const AudioMonitor = ({ 
-  onViolation, 
-  isEnabled, 
-  sessionId,
-  sensitivity = 'medium' 
-}: AudioMonitorProps) => {
-  const [hasPermission, setHasPermission] = useState<boolean | null>(null);
-  const [isDetectingVoice, setIsDetectingVoice] = useState(false);
-  const [audioLevel, setAudioLevel] = useState(0);
-  
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const animationIdRef = useRef<number | null>(null);
-  const voiceDetectionCountRef = useRef(0);
-  const cooldownRef = useRef(false);
+const LOOK_MS = 500;
+const SPEECH_FROM = 0.5;
+/** Only when the sound model cannot run here: much louder than the room, and for longer. */
+const LOUD_DB = -30;
 
-  // Sensitivity thresholds
-  const thresholds = {
-    low: { level: 60, duration: 40 },
-    medium: { level: 45, duration: 25 },
-    high: { level: 30, duration: 15 }
-  };
+/** Listens for talking, not for noise. Nothing is recorded. */
+export const AudioMonitor = ({ onViolation, paused }: AudioMonitorProps) => {
+  const [microphone, setMicrophone] = useState<'starting' | 'on' | 'off'>('starting');
+  const [talking, setTalking] = useState(false);
+  const [round, setRound] = useState(0);
+  const bar = useRef<HTMLDivElement>(null);
+  const now = useRef({ onViolation, paused });
+  now.current = { onViolation, paused };
 
-  const threshold = thresholds[sensitivity];
-
-  const requestAudioAccess = useCallback(async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      });
-      
-      streamRef.current = stream;
-      
-      // Create audio context and analyser
-      const audioContext = new AudioContext();
-      const analyser = audioContext.createAnalyser();
-      const source = audioContext.createMediaStreamSource(stream);
-      
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.8;
-      source.connect(analyser);
-      
-      audioContextRef.current = audioContext;
-      analyserRef.current = analyser;
-      
-      setHasPermission(true);
-    } catch (error) {
-      console.error('Audio access denied:', error);
-      setHasPermission(false);
-    }
-  }, []);
-
-  // Monitor audio levels
   useEffect(() => {
-    if (!isEnabled || !hasPermission || !analyserRef.current) return;
+    let stopped = false, stream: MediaStream | null = null, context: AudioContext | null = null, timer: ReturnType<typeof setInterval> | undefined;
+    let model: Awaited<ReturnType<typeof createSpeechDetector>> | null = null;
+    (async () => {
+      try {
+        // Without automatic volume: it would make a quiet room loud.
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+        if (stopped) return stream.getTracks().forEach((t) => t.stop());
+        context = new AudioContext();
+        const ears = context.createAnalyser();
+        ears.fftSize = 32768;
+        context.createMediaStreamSource(stream).connect(ears);
+        stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (!stopped) setMicrophone('off'); });
+        setMicrophone('on');
 
-    const analyser = analyserRef.current;
-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        import('@/lib/speechDetector').then((m) => m.createSpeechDetector())
+          .then((m) => { if (stopped) m.close(); else model = m; })
+          .catch((e) => console.warn('[proctor] speech is not recognised on this computer, only loud noise:', e));
 
-    const checkAudio = () => {
-      analyser.getByteFrequencyData(dataArray);
-      
-      // Calculate average volume (focusing on voice frequencies 300-3400 Hz)
-      // With fftSize 256 and 44100 sample rate, each bin is ~172 Hz
-      // Voice range roughly bins 2-20
-      let sum = 0;
-      for (let i = 2; i < 20; i++) {
-        sum += dataArray[i];
+        const room = createRoomLevel(), rules = createSpeechRules(), rate = context.sampleRate;
+        const all = new Float32Array(ears.fftSize), second = Math.min(all.length, rate);
+        timer = setInterval(() => {
+          if (context?.state === 'suspended') void context.resume();
+          if (now.current.paused) return;
+          ears.getFloatTimeDomainData(all);
+          const sound = all.subarray(all.length - second);
+          let sum = 0;
+          for (const v of sound) sum += v * v;
+          const db = 10 * Math.log10(sum / sound.length + 1e-10);
+          if (bar.current) bar.current.style.transform = `scaleX(${Math.min(1, Math.max(0, (db + 70) / 55))})`;
+          const louder = room.louder(db);
+          let speech = false;
+          if (louder) {
+            try { speech = model ? model.speech(sound, rate) >= SPEECH_FROM : db > LOUD_DB; } catch (e) { console.warn('[proctor] sound check failed:', e); }
+          }
+          setTalking(speech);
+          if (rules.update(performance.now(), speech)) now.current.onViolation('Voice/Sound Detected');
+        }, LOOK_MS);
+      } catch (e) {
+        console.error('Audio access denied:', e);
+        if (!stopped) setMicrophone('off');
       }
-      const avgLevel = sum / 18;
-      setAudioLevel(avgLevel);
-
-      // Check if voice is detected
-      if (avgLevel > threshold.level) {
-        voiceDetectionCountRef.current++;
-        
-        if (voiceDetectionCountRef.current > threshold.duration && !cooldownRef.current) {
-          setIsDetectingVoice(true);
-          cooldownRef.current = true;
-          
-          // Trigger violation
-          onViolation('Voice/Sound Detected');
-          
-          // Reset after cooldown
-          setTimeout(() => {
-            voiceDetectionCountRef.current = 0;
-            setIsDetectingVoice(false);
-            cooldownRef.current = false;
-          }, 5000);
-        }
-      } else {
-        voiceDetectionCountRef.current = Math.max(0, voiceDetectionCountRef.current - 1);
-        if (voiceDetectionCountRef.current === 0) {
-          setIsDetectingVoice(false);
-        }
-      }
-
-      animationIdRef.current = requestAnimationFrame(checkAudio);
-    };
-
-    animationIdRef.current = requestAnimationFrame(checkAudio);
-
+    })();
     return () => {
-      if (animationIdRef.current) {
-        cancelAnimationFrame(animationIdRef.current);
-      }
+      stopped = true;
+      clearInterval(timer);
+      stream?.getTracks().forEach((t) => t.stop());
+      void context?.close().catch(() => {});
+      model?.close();
     };
-  }, [isEnabled, hasPermission, threshold, onViolation]);
+  }, [round]);
 
-  // Initialize audio on mount
-  useEffect(() => {
-    if (isEnabled) {
-      requestAudioAccess();
-    }
-
-    return () => {
-      // Cleanup
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach(track => track.stop());
-      }
-      if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-        audioContextRef.current.close();
-      }
-      if (animationIdRef.current) {
-        cancelAnimationFrame(animationIdRef.current);
-      }
-    };
-  }, [isEnabled, requestAudioAccess]);
-
-  if (!isEnabled) {
-    return null;
-  }
-
-  if (hasPermission === false) {
+  if (microphone === 'off') {
     return (
-      <div className="fixed bottom-4 left-4 z-50">
-        <div className="rounded-md border border-warning bg-card p-3 text-sm">
-          <div className="flex items-center gap-2">
-            <MicOff className="w-4 h-4 text-warning" />
-            <span className="font-medium">The microphone is off</span>
-          </div>
-        </div>
+      <div className="fixed bottom-4 left-4 z-50 rounded-md border border-warning bg-card p-3 text-sm">
+        <p className="flex items-center gap-2 font-medium"><MicOff className="h-4 w-4 text-warning" />The microphone is off</p>
+        <button type="button" className="mt-1 underline" onClick={() => { setMicrophone('starting'); setRound((n) => n + 1); }}>Try again</button>
       </div>
     );
   }
-
   return (
-    <>
-      {/* Audio Monitor Indicator */}
-      <div className={`fixed bottom-4 left-4 z-50 rounded-lg shadow-lg transition-all ${
-        isDetectingVoice ? 'ring-4 ring-destructive animate-pulse' : 'ring-2 ring-border'
-      }`}>
-        <div className="bg-card p-3 rounded-lg">
-          <div className="flex items-center gap-3">
-            <div className={`p-2 rounded-full ${isDetectingVoice ? 'bg-destructive' : 'bg-success'}`}>
-              {isDetectingVoice ? (
-                <AlertTriangle className="w-4 h-4 text-white" />
-              ) : (
-                <Mic className="w-4 h-4 text-white" />
-              )}
-            </div>
-            <div className="space-y-1">
-              <div className="text-xs font-medium">
-                {hasPermission === null ? 'Initializing...' : isDetectingVoice ? 'Voice Detected!' : 'Monitoring'}
-              </div>
-              {/* Audio level bar */}
-              <div className="w-20 h-1.5 bg-muted rounded-full overflow-hidden">
-                <div 
-                  className={`h-full transition-all duration-100 ${
-                    audioLevel > threshold.level ? 'bg-destructive' : 'bg-success'
-                  }`}
-                  style={{ width: `${Math.min(100, (audioLevel / 100) * 100)}%` }}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
+    <div className={`fixed bottom-4 left-4 z-50 flex items-center gap-2.5 rounded-lg bg-card p-3 text-xs shadow-lg ${talking ? 'ring-2 ring-warning' : 'ring-2 ring-border'}`}>
+      <Mic className={`h-4 w-4 ${talking ? 'text-warning' : 'text-success'}`} />
+      <div className="space-y-1">
+        <p className="font-medium">{microphone === 'starting' ? 'Starting the microphone' : talking ? 'Talking heard' : 'Microphone on'}</p>
+        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted"><div ref={bar} className={`h-full w-full origin-left transition-transform duration-300 ${talking ? 'bg-warning' : 'bg-success'}`} style={{ transform: 'scaleX(0)' }} /></div>
       </div>
-
-    </>
+    </div>
   );
 };

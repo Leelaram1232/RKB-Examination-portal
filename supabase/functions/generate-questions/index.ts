@@ -3,6 +3,7 @@
 import { requireAdmin } from '../_shared/auth.ts';
 import { askJson, searchWeb } from '../_shared/ai.ts';
 import { cleanGenerated, MAX_WRITE, researchPrompt, SOLVE_PROMPT, solveInput, writePrompt, type WriteRequest } from '../_shared/questionGen.ts';
+import { readVote } from '../_shared/verify.ts';
 import { TYPE_NAMES } from '../_shared/examFormats.ts';
 
 /**
@@ -52,12 +53,8 @@ Deno.serve(async (req) => {
       return json({
         success: true, model, independent: !model.startsWith(writer),
         results: questions.map((_: unknown, i: number) => {
-          const x: any = byN.get(i + 1);
-          return {
-            answer: x?.answer == null ? null : String(x.answer).replace(/\$/g, '').trim(),
-            confidence: Math.max(0, Math.min(1, Number(x?.confidence) || 0)),
-            note: String(x?.note ?? '').slice(0, 300),
-          };
+          const { answer, confidence, note } = readVote({ question_type: questions[i]?.question_type }, byN.get(i + 1) as never, model);
+          return { answer, confidence, note };
         }),
       });
     }
