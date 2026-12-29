@@ -41,10 +41,8 @@ import type { Json } from '@/integrations/supabase/types';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { Label } from '@/components/ui/label';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Calendar } from '@/components/ui/calendar';
-import { CalendarIcon } from 'lucide-react';
-import { format } from 'date-fns';
+import { DateField } from '@/components/DateField';
+import { examStart, indiaDay } from '@/lib/dates';
 import { AppStudentFee } from '@/components/admin/AppStudentFee';
 import { tellAppExamChanged } from '@/lib/appSync';
 import { EXAM_FORMATS, formatMarking, formatQuestions, formatTotal, getFormat } from '../../../supabase/functions/_shared/examFormats';
@@ -99,6 +97,9 @@ const examSchema = z.object({
   signature_required: z.boolean().default(false),
   approval_required: z.boolean().default(true),
   notify_on_approval: z.boolean().default(true),
+}).refine((exam) => exam.registration_end >= exam.registration_start, {
+  path: ['registration_end'],
+  message: 'Registration closes before it opens. Choose a later date.',
 });
 
 type ExamFormData = z.infer<typeof examSchema>;
@@ -271,8 +272,8 @@ const ExamForm = () => {
             total_marks: data.total_marks,
             passing_marks: data.passing_marks ?? 40,
             marks_per_question: data.marks_per_question ?? 4,
-            registration_start: data.registration_start.split('T')[0],
-            registration_end: data.registration_end.split('T')[0],
+            registration_start: indiaDay(data.registration_start),
+            registration_end: indiaDay(data.registration_end),
             eligibility_class: data.eligibility_class || '',
             eligibility_category: data.eligibility_category || '',
             eligibility_year: data.eligibility_year || '',
@@ -316,6 +317,9 @@ const ExamForm = () => {
     }
   }, [id, form, navigate]);
 
+  const examDate = form.watch('exam_date');
+  const opens = form.watch('registration_start');
+
   /** Fills in the official pattern. The marks of questions already in the exam change when the exam is saved. */
   const chooseFormat = (value: string) => {
     const chosen = getFormat(value);
@@ -351,12 +355,8 @@ const ExamForm = () => {
         ? { exam_format: chosenFormat?.id ?? null, marking: chosenFormat ? (formatMarking(chosenFormat) as unknown as Json) : null }
         : {}),
       marks_per_wrong: data.negative_mark_value, // the value scoring deducts
-      registration_start: new Date(data.registration_start).toISOString(),
-      registration_end: (() => {
-        const d = new Date(data.registration_end);
-        d.setHours(23, 59, 59, 999);
-        return d.toISOString();
-      })(),
+      registration_start: examStart(data.registration_start).toISOString(),
+      registration_end: new Date(examStart(data.registration_end, '23:59').getTime() + 59999).toISOString(), // the whole day
       eligibility_class: data.eligibility_class || null,
       eligibility_category: data.eligibility_category || null,
       eligibility_year: data.eligibility_year || null,
@@ -548,42 +548,15 @@ const ExamForm = () => {
                   <FormField
                     control={form.control}
                     name="exam_date"
-                    render={({ field }) => {
-                      const value = field.value ? new Date(field.value) : undefined;
-                      return (
-                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
-                          <FormLabel>Exam Date</FormLabel>
-                          <Popover>
-                            <PopoverTrigger asChild>
-                              <FormControl>
-                                <Button
-                                  variant="outline"
-                                  className="justify-start text-left font-normal"
-                                >
-                                  {value ? format(value, 'dd-MM-yyyy') : <span>Pick a date</span>}
-                                  <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-                                </Button>
-                              </FormControl>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-auto p-0" align="start">
-                              <Calendar
-                                mode="single"
-                                selected={value}
-                                onSelect={(date) => {
-                                  if (!date) {
-                                    field.onChange('');
-                                  } else {
-                                    // Store as local date string YYYY-MM-DD (avoid timezone shift)
-                                    field.onChange(format(date, 'yyyy-MM-dd'));
-                                  }
-                                }}
-                              />
-                            </PopoverContent>
-                          </Popover>
-                          <FormMessage />
-                        </FormItem>
-                      );
-                    }}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Exam Date</FormLabel>
+                        <FormControl>
+                          <DateField min={isEditing ? undefined : indiaDay(new Date())} {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
                   />
 
                   <FormField
@@ -619,81 +592,29 @@ const ExamForm = () => {
                   <FormField
                     control={form.control}
                     name="registration_start"
-                    render={({ field }) => {
-                      const value = field.value ? new Date(field.value) : undefined;
-                      return (
-                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
-                          <FormLabel>Registration Opens</FormLabel>
-                          <Popover>
-                            <PopoverTrigger asChild>
-                              <FormControl>
-                                <Button
-                                  variant="outline"
-                                  className="justify-start text-left font-normal"
-                                >
-                                  {value ? format(value, 'dd-MM-yyyy') : <span>Pick a date</span>}
-                                  <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-                                </Button>
-                              </FormControl>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-auto p-0" align="start">
-                              <Calendar
-                                mode="single"
-                                selected={value}
-                                onSelect={(date) => {
-                                  if (!date) {
-                                    field.onChange('');
-                                  } else {
-                                    field.onChange(format(date, 'yyyy-MM-dd'));
-                                  }
-                                }}
-                              />
-                            </PopoverContent>
-                          </Popover>
-                          <FormMessage />
-                        </FormItem>
-                      );
-                    }}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Registration Opens</FormLabel>
+                        <FormControl>
+                          <DateField max={examDate || undefined} {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
                   />
 
                   <FormField
                     control={form.control}
                     name="registration_end"
-                    render={({ field }) => {
-                      const value = field.value ? new Date(field.value) : undefined;
-                      return (
-                        <FormItem className="grid grid-rows-[1.5rem_auto] items-center gap-2 space-y-0">
-                          <FormLabel>Registration Closes</FormLabel>
-                          <Popover>
-                            <PopoverTrigger asChild>
-                              <FormControl>
-                                <Button
-                                  variant="outline"
-                                  className="justify-start text-left font-normal"
-                                >
-                                  {value ? format(value, 'dd-MM-yyyy') : <span>Pick a date</span>}
-                                  <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-                                </Button>
-                              </FormControl>
-                            </PopoverTrigger>
-                            <PopoverContent className="w-auto p-0" align="start">
-                              <Calendar
-                                mode="single"
-                                selected={value}
-                                onSelect={(date) => {
-                                  if (!date) {
-                                    field.onChange('');
-                                  } else {
-                                    field.onChange(format(date, 'yyyy-MM-dd'));
-                                  }
-                                }}
-                              />
-                            </PopoverContent>
-                          </Popover>
-                          <FormMessage />
-                        </FormItem>
-                      );
-                    }}
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Registration Closes</FormLabel>
+                        <FormControl>
+                          <DateField min={opens || undefined} max={examDate || undefined} {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
                   />
                 </div>
               </CardContent>

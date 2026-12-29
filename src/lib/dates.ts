@@ -7,6 +7,9 @@ export const examStart = (date: string, time?: string | null) => new Date(`${dat
 export const examEnd = (exam: { exam_date: string; exam_time: string; duration_minutes: number }) =>
   new Date(examStart(exam.exam_date, exam.exam_time).getTime() + exam.duration_minutes * 60000);
 
+/** The day of a moment in India, as YYYY-MM-DD. */
+export const indiaDay = (moment: string | Date) => new Date(moment).toLocaleDateString('en-CA', { timeZone: ZONE });
+
 const show = (value: string | Date, options: Intl.DateTimeFormatOptions) => {
   const d = typeof value === 'string' && value.length === 10 ? examStart(value) : new Date(value);
   return isNaN(d.getTime()) ? '-' : d.toLocaleString('en-IN', { timeZone: ZONE, ...options });

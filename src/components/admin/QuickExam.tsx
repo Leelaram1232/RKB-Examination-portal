@@ -9,13 +9,13 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { useAuth } from '@/contexts/AuthContext';
 import { copyExam, createExam } from '@/lib/newExam';
-import { duration } from '@/lib/dates';
+import { DateField } from '@/components/DateField';
+import { duration, examStart, indiaDay } from '@/lib/dates';
 import { cn } from '@/lib/utils';
 import { EXAM_FORMATS, formatQuestions, formatTotal, getFormat } from '../../../supabase/functions/_shared/examFormats';
 
 export interface CopyOf { id: string; exam_name: string; exam_time?: string | null; registration_amount?: number | null }
 
-const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 /** "Mock 4" becomes "Mock 5". */
 const nextName = (name: string) => (/\d+\s*$/.test(name) ? name.replace(/(\d+)(\s*)$/, (n) => String(Number(n) + 1).padStart(n.trim().length, '0')) : `${name} 2`);
 
@@ -43,7 +43,8 @@ export function QuickExam({ open, onClose, copy }: { open: boolean; onClose: () 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!copy && !chosen) { toast.error('Choose what kind of exam it is'); return; }
-    if (new Date(`${date}T${time}`) < new Date()) { toast.error('This date and time is over. Choose a later one.'); return; }
+    if (!date) { toast.error('Pick the exam date'); return; }
+    if (examStart(date, time) < new Date()) { toast.error('This date and time is over. Choose a later one.'); return; }
     setBusy(true);
     try {
       const values = { name, date, time, fee: Math.max(0, Number(fee) || 0) };
@@ -91,7 +92,7 @@ export function QuickExam({ open, onClose, copy }: { open: boolean; onClose: () 
           )}
           <div className="space-y-1.5"><Label htmlFor="q-name">Name</Label><Input id="q-name" required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} /></div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className="space-y-1.5"><Label htmlFor="q-date">Date</Label><Input id="q-date" type="date" required min={isoDay(new Date())} value={date} onChange={(e) => setDate(e.target.value)} /></div>
+            <div className="space-y-1.5"><Label htmlFor="q-date">Date</Label><DateField id="q-date" min={indiaDay(new Date())} value={date} onChange={setDate} /></div>
             <div className="space-y-1.5"><Label htmlFor="q-time">Start</Label><Input id="q-time" type="time" required value={time} onChange={(e) => setTime(e.target.value)} /></div>
             <div className="col-span-2 space-y-1.5 sm:col-span-1"><Label htmlFor="q-fee">Fee in ₹, 0 is free</Label><Input id="q-fee" type="number" inputMode="numeric" min={0} value={fee} onChange={(e) => setFee(e.target.value)} /></div>
           </div>
