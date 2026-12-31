@@ -2,16 +2,18 @@
 .pp {
   --ink: #1b1b19; --soft: #5d5b54; --gold: #b8860b; --line: #cfccc3;
   color: var(--ink); font: 10.5pt/1.42 "Times New Roman", Tinos, "Noto Serif", serif; text-align: left;
+  --pw: 210mm; --ph: 296.6mm; --cw: 184mm; --col: 88mm;
   -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-wrap: break-word;
 }
 .pp--large { font-size: 12.5pt; }
+.pp--wide { --pw: 297mm; --ph: 209.6mm; --cw: 271mm; --col: 131.5mm; }
 .pp *, .pp *::before { box-sizing: border-box; }
 .pp p, .pp ol, .pp table { margin: 0; }
 .pp .katex { font-size: 1.08em; }
 .pp .katex-display { margin: .25em 0; }
 
-.pp-sheet { position: relative; width: 210mm; height: 296.6mm; overflow: hidden; background: #fff; transform-origin: 0 0; }
-.pp-mark { position: absolute; left: 55mm; top: 98mm; width: 100mm; height: 100mm; object-fit: contain; opacity: .07; }
+.pp-sheet { position: relative; width: var(--pw); height: var(--ph); overflow: hidden; background: #fff; transform-origin: 0 0; }
+.pp-mark { position: absolute; left: calc(50% - 50mm); top: calc(50% - 50mm); width: 100mm; height: 100mm; object-fit: contain; opacity: .07; }
 .pp-top, .pp-foot { position: absolute; left: 13mm; right: 13mm; display: flex; justify-content: space-between; gap: 6mm; color: var(--soft); font-size: 8.5pt; line-height: 1.2; }
 .pp-top { top: 9mm; padding-bottom: 1.6mm; border-bottom: .3mm solid var(--gold); }
 .pp-top > :first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -19,11 +21,11 @@
 .pp-foot { bottom: 7mm; padding-top: 1.6mm; border-top: .2mm solid var(--line); }
 .pp-foot > * { flex: 1; } .pp-foot > :nth-child(2) { text-align: center; } .pp-foot > :last-child { text-align: right; }
 .pp-secret { position: absolute; top: 3.6mm; left: 0; right: 0; text-align: center; font: bold 8pt/1.2 Arial, sans-serif; letter-spacing: .06em; }
-.pp-body { position: absolute; left: 13mm; width: 184mm; top: 17mm; }
+.pp-body { position: absolute; left: 13mm; width: var(--cw); top: 17mm; }
 .pp-body--first { top: 10mm; }
 .pp-cols { position: relative; display: grid; grid-template-columns: 1fr; }
-.pp-cols--2 { grid-template-columns: 88mm 88mm; column-gap: 8mm; }
-.pp-cols--2::before { content: ""; position: absolute; left: 92mm; top: 1mm; bottom: 0; border-left: .2mm solid var(--line); }
+.pp-cols--2 { grid-template-columns: var(--col) var(--col); column-gap: 8mm; }
+.pp-cols--2::before { content: ""; position: absolute; left: calc(var(--col) + 4mm); top: 1mm; bottom: 0; border-left: .2mm solid var(--line); }
 .pp-block { min-width: 0; display: flow-root; }
 .pp-zoom { zoom: var(--z, 1); }
 
@@ -59,6 +61,7 @@
 .pp-tag { font-size: .86em; font-style: italic; color: var(--soft); }
 .pp-lists { display: grid; grid-template-columns: 1fr 1fr; gap: 0 4mm; } .pp-lists > div { min-width: 0; } .pp-lists p:first-child { font-weight: bold; }
 .pp-img { display: block; max-width: 100%; max-height: 62mm; margin: .8mm auto; object-fit: contain; }
+.pp--wide .pp-img { max-height: 44mm; }
 .pp-opts { display: grid; grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: .5mm 3mm; }
 .pp-opt { display: flex; gap: 1.4mm; min-width: 0; } .pp-opt > :last-child { min-width: 0; } .pp-opt .pp-img { max-height: 30mm; margin-left: 0; }
 .pp-opt--right { font-weight: bold; } .pp-opt--right > :last-child { text-decoration: underline; text-decoration-color: var(--gold); text-underline-offset: 2px; }
@@ -81,9 +84,17 @@
 }
 @media print {
   .pp-measure { display: none !important; }
+  /* The popup is what is printed, not the page behind it. */
+  body.pp-open { overflow: visible !important; margin: 0 !important; padding: 0 !important; }
+  body.pp-open > *:not(.pp-screen) { display: none !important; }
+  .pp-screen { position: static !important; transform: none !important; animation: none !important; width: auto !important; max-width: none !important; max-height: none !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+  .pp-screen > button { display: none !important; }
   .pp-screen, .pp-pages { display: block !important; height: auto !important; min-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: visible !important; background: none !important; }
-  .pp-place { width: 210mm !important; height: 296.6mm !important; margin: 0 !important; break-after: page; break-inside: avoid; }
+  .pp-place { width: var(--place-w) !important; height: var(--place-h) !important; margin: 0 !important; overflow: hidden; break-after: page; break-inside: avoid; }
   .pp-place:last-child { break-after: auto; }
+  /* The Android app prints on upright paper only, so a page on its side is turned. */
+  .pp-turn .pp-place { width: 210mm !important; height: 296.6mm !important; }
+  .pp-turn .pp-sheet { transform: translateX(209.8mm) rotate(90deg); }
   [data-sonner-toaster] { display: none !important; }
 }
 
@@ -110,3 +121,6 @@
 .omr-row > svg { height: calc(var(--row) - .5mm); max-height: 5.4mm; width: auto; }
 .omr-title { justify-content: center; overflow: hidden; white-space: nowrap; font-weight: bold; font-size: 8.5pt; border-bottom: .2mm solid var(--line); }
 .omr-write { display: block; width: 25mm; height: calc(var(--row) - 1mm); border: .22mm solid var(--ink); padding: 0 1mm; overflow: hidden; white-space: nowrap; font-size: 8pt; line-height: calc(var(--row) - 1.4mm); }
+.omr--wide .omr-who { height: 13mm; grid-template: 1fr / none; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.omr--wide .omr-who > div:nth-child(n) { grid-column: auto; }
+.omr--wide .omr-how { top: 43.5mm; } .omr--wide .omr-grid { top: 52mm; }

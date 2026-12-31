@@ -6,6 +6,8 @@ import { grab, type Frames } from '@/lib/proctoring';
 interface ScreenCaptureProps {
   isEnabled: boolean;
   frames: MutableRefObject<Frames>;
+  /** The shared screen, for the live video. */
+  onStream?: (stream: MediaStream | null) => void;
   /** Called when the student stops sharing their screen mid-exam. */
   onViolation?: (type: string) => void;
   /** True while the browser's share-picker is open (focus loss there is not a violation). */
@@ -20,6 +22,7 @@ interface ScreenCaptureProps {
 export const ScreenCapture = ({
   isEnabled,
   frames,
+  onStream,
   onViolation,
   onPickerOpenChange,
 }: ScreenCaptureProps) => {
@@ -33,14 +36,15 @@ export const ScreenCapture = ({
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     setIsSharing(false);
-  }, []);
+    onStream?.(null);
+  }, [onStream]);
 
   const startSharing = useCallback(async () => {
     setError(null);
     onPickerOpenChange?.(true);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { displaySurface: 'monitor', frameRate: 1 } as MediaTrackConstraints,
+        video: { displaySurface: 'monitor', frameRate: 5 } as MediaTrackConstraints,
         audio: false,
       });
       const track = stream.getVideoTracks()[0];
@@ -67,6 +71,7 @@ export const ScreenCapture = ({
 
       streamRef.current = stream;
       setIsSharing(true);
+      onStream?.(stream);
     } catch (e) {
       setError('Screen sharing is required for this exam. Click the button and choose "Entire screen".');
       console.warn('[ScreenCapture] getDisplayMedia failed:', e);
@@ -74,7 +79,7 @@ export const ScreenCapture = ({
       // Small delay so the focus change caused by the picker closing is ignored too
       setTimeout(() => onPickerOpenChange?.(false), 1500);
     }
-  }, [onPickerOpenChange, onViolation, stopStream]);
+  }, [onPickerOpenChange, onStream, onViolation, stopStream]);
 
   useEffect(() => {
     const shared = frames.current;
@@ -93,7 +98,7 @@ export const ScreenCapture = ({
         <Monitor className="w-12 h-12 mx-auto text-primary" />
         <h2 className="text-xl font-semibold">Share your screen to continue</h2>
         <p className="text-sm text-muted-foreground">
-          This exam records your screen. Click the button below and select <strong>Entire screen</strong>.
+          Your teacher can see your whole screen during this exam, live and as photos. Close everything private first. Click the button below and select <strong>Entire screen</strong>.
           Stopping screen sharing during the exam counts as a violation.
         </p>
         {!supported && (

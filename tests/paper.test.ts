@@ -6,7 +6,7 @@ const q = (x: object) => ({ id: 'q', question_text: 't', section_name: 'Physics'
 Deno.test('answers are off unless they were asked for', () => {
   const none = readOptions(new URLSearchParams(''));
   assert(!forTeachers(none) && none.columns === 2);
-  const all = { key: true, answers: false, columns: 1 as const, large: true, rough: true, notes: false, second: true, sets: ['A' as const, 'C' as const], mix: true, omr: true };
+  const all = { key: true, answers: false, columns: 1 as const, wide: true, large: true, rough: true, notes: false, second: true, sets: ['A' as const, 'C' as const], mix: true, omr: true };
   assertEquals(readOptions(new URLSearchParams(writeOptions(all))), all);
   assertEquals(readOptions(new URLSearchParams(writeOptions(none))), none);
 });

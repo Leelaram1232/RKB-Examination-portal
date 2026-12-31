@@ -7,12 +7,10 @@ import type { ProctorDetector } from '@/lib/faceDetector';
 import { createCloudLooks } from '@/lib/cloudLooks';
 import { WatchNotice, type Notice } from './WatchNotice';
 import { isPhone } from '../../../supabase/functions/_shared/phone';
-import { useLiveVideo } from '@/hooks/useLiveVideo';
 
 export interface CameraEvent { type: string; message: string; picture: string | null; id: string; cloud?: boolean }
 
 interface CameraMonitorProps {
-  examId: string;
   sessionId: string;
   /** exams.liberty_level: 'strict' | 'moderate' | 'relaxed' */
   sensitivity?: string | null;
@@ -22,6 +20,8 @@ interface CameraMonitorProps {
   paused: boolean;
   /** A teacher is watching live. */
   watched: boolean;
+  /** The camera, for the live video. */
+  onStream: (stream: MediaStream | null) => void;
   frames: MutableRefObject<Frames>;
   /** A warning is open: no reminder over it. */
   quiet: boolean;
@@ -44,7 +44,7 @@ const CRITICAL: Partial<Record<Category, string>> = { multiple_people: 'Multiple
 
 interface CloudReply { multiple_faces?: boolean; face_not_visible?: boolean; analysis?: { looking_at_screen?: boolean; head_rotation?: string; confidence?: number; suspicious_objects?: string[] } }
 
-export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, paused, watched, frames, quiet, onLive, onViolation, onAccept, onNote }: CameraMonitorProps) => {
+export const CameraMonitor = ({ sessionId, sensitivity, autoWarnings, paused, watched, onStream, frames, quiet, onLive, onViolation, onAccept, onNote }: CameraMonitorProps) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -65,7 +65,12 @@ export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, pa
   const now = useRef({ autoWarnings, paused, onLive, onViolation, onAccept, onNote });
   now.current = { autoWarnings, paused, onLive, onViolation, onAccept, onNote };
 
-  useLiveVideo(watched, examId, sessionId, stream);
+  const tellStream = useRef(onStream);
+  tellStream.current = onStream;
+  useEffect(() => {
+    tellStream.current(stream);
+    return () => tellStream.current(null);
+  }, [stream]);
 
   const alive = useRef(true);
   const openCamera = useCallback(async (retry = 0) => {
@@ -93,7 +98,7 @@ export const CameraMonitor = ({ examId, sessionId, sensitivity, autoWarnings, pa
     alive.current = true;
     openCamera();
     const shared = frames.current;
-    shared.camera = (large) => grab(videoRef.current, large ? 640 : 320, large ? 0.7 : 0.6);
+    shared.camera = (large) => grab(videoRef.current, 640, large ? 0.7 : 0.5);
     shared.cameraOk = () => !!streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live');
     return () => {
       alive.current = false;

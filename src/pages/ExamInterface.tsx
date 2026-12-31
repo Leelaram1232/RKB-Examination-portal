@@ -26,6 +26,7 @@ import { CameraMonitor, type CameraEvent } from '@/components/exam/CameraMonitor
 import { ScientificCalculator } from '@/components/exam/ScientificCalculator';
 import { shuffleQuestions, optionPermutation, type OptionKey } from '@/lib/shuffle';
 import { AudioMonitor } from '@/components/exam/AudioMonitor';
+import { useLiveVideo } from '@/hooks/useLiveVideo';
 import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useExamPulse } from '@/hooks/useExamPulse';
@@ -142,6 +143,8 @@ export default function ExamInterface() {
   const [blockReason, setBlockReason] = useState<string | null>(null);
   const [autoWarnings, setAutoWarnings] = useState(true);
   const [watched, setWatched] = useState(false);
+  const [camera, setCamera] = useState<MediaStream | null>(null);
+  const [screen, setScreen] = useState<MediaStream | null>(null);
   const [messages, setMessages] = useState<{ id: string; body: string }[]>([]);
   const readIds = useRef(new Set<string>());
   const frames = useRef<Frames>({});
@@ -196,6 +199,7 @@ export default function ExamInterface() {
     }
   }, [leave, toast]);
 
+  useLiveVideo(watched, session?.exam?.id, session?.session_id, camera, screen);
   const { record, markRead } = useExamPulse(session?.session_id, frames, handleState);
 
   const readMessage = () => {
@@ -875,12 +879,12 @@ export default function ExamInterface() {
         {/* Camera Monitor - only show if proctoring enabled */}
         {proctoringEnabled && (
           <CameraMonitor
-            examId={session.exam.id}
             sessionId={session.session_id}
             sensitivity={session.exam?.liberty_level}
             autoWarnings={autoWarnings}
             paused={isBlocked || isSubmitting}
             watched={watched}
+            onStream={setCamera}
             frames={frames}
             quiet={!!warning}
             onLive={(state) => { seen.current.live = state; if (seen.current.open) setLive(state); }}
@@ -903,6 +907,7 @@ export default function ExamInterface() {
           <ScreenCapture
             isEnabled={screenRecordingEnabled}
             frames={frames}
+            onStream={setScreen}
             onViolation={handleViolation}
             onPickerOpenChange={(open) => { screenPickerOpenRef.current = open; }}
           />

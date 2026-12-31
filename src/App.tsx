@@ -16,7 +16,7 @@ const AdminDashboard = lazy(adminPages.AdminDashboard);
 const ExamList = lazy(adminPages.ExamList);
 const ExamForm = lazy(adminPages.ExamForm);
 const ExamDetail = lazy(adminPages.ExamDetail);
-const ExamPaper = lazy(adminPages.ExamPaper);
+const PaperLink = lazy(adminPages.PaperLink);
 const RegistrationApproval = lazy(adminPages.RegistrationApproval);
 const QuestionManagement = lazy(adminPages.QuestionManagement);
 const SmartQuestionPaste = lazy(adminPages.SmartQuestionPaste);
@@ -104,7 +104,7 @@ const App = () => (
             </Route>
 
             {/* Only the paper itself is printed, so it is not in the admin frame. */}
-            <Route path="/admin/exams/:id/paper" element={<ProtectedRoute requiredRole="admin"><ExamPaper /></ProtectedRoute>} />
+            <Route path="/admin/exams/:id/paper" element={<ProtectedRoute requiredRole="admin"><PaperLink /></ProtectedRoute>} />
 
             {/* Catch-all */}
             <Route path="*" element={<NotFound />} />

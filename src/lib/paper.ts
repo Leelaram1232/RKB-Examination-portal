@@ -11,6 +11,8 @@ export interface PaperOptions {
   /** The correct option is marked in each question. */
   answers: boolean;
   columns: 1 | 2;
+  /** The pages lie on their long side. */
+  wide: boolean;
   large: boolean;
   /** An empty page for rough work. */
   rough: boolean;
@@ -30,6 +32,7 @@ export const readOptions = (p: URLSearchParams): PaperOptions => ({
   key: p.get('key') === '1',
   answers: p.get('answers') === '1',
   columns: p.get('columns') === '1' ? 1 : 2,
+  wide: p.get('wide') === '1',
   large: p.get('large') === '1',
   rough: p.get('rough') === '1',
   notes: p.get('notes') === '1',
@@ -153,7 +156,7 @@ export interface OmrRow { no?: number; title?: string; numerical?: boolean; answ
 export interface OmrPlan { columns: number; row: number; pages: OmrRow[][][] }
 
 /** Puts the circles of all questions into columns. `height` in mm. Circles are made as large as one page allows. */
-export function omrPlan(sections: PaperSection<PaperQuestion>[], height: number): OmrPlan {
+export function omrPlan(sections: PaperSection<PaperQuestion>[], height: number, most = 5): OmrPlan {
   const rows: OmrRow[] = sections.flatMap((s) => [
     ...(sections.length > 1 ? [{ title: s.name }] : []),
     ...s.questions.map((q) => ({ no: q.no, numerical: q.question_type === 'NUMERICAL', answer: printedAnswer(q) })),
@@ -167,15 +170,15 @@ export function omrPlan(sections: PaperSection<PaperQuestion>[], height: number)
     }
     return out;
   };
-  for (const columns of [2, 3, 4, 5]) {
+  for (let columns = 2; columns <= most; columns++) {
     for (let row = 7; row >= 5.2; row -= 0.1) {
       const all = pour(Math.floor(height / row));
       if (all.length <= columns) return { columns, row, pages: [all] };
     }
   }
   const row = 4.9, all = pour(Math.floor(height / row)), pages: OmrRow[][][] = [];
-  for (let i = 0; i < all.length; i += 5) pages.push(all.slice(i, i + 5));
-  return { columns: 5, row, pages };
+  for (let i = 0; i < all.length; i += most) pages.push(all.slice(i, i + most));
+  return { columns: most, row, pages };
 }
 
 const MATH = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[\s\S]+?\$|\\\([\s\S]+?\\\)/g;

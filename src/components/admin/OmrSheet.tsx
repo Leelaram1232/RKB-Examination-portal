@@ -6,7 +6,7 @@ import { omrPlan, paperSections, SETS, type OmrRow, type SetLetter } from '@/lib
 import type { Paper } from '@/lib/paperData';
 
 /** Room for the circles on one page, in mm. */
-const ROOM = 196;
+const ROOM = 196, ROOM_WIDE = 138;
 
 const Circle = ({ x, letter, full }: { x: number; letter: string; full?: boolean }) => (
   <g>
@@ -32,10 +32,10 @@ function Row({ row, answers }: { row: OmrRow; answers: boolean }) {
  * The OMR sheets of an exam as pages. With `answers` the right circles are full: the teacher's copy to check with.
  * `questions` are those of the set in the order they are printed.
  */
-export function omrPages({ exam, questions }: Paper, sets: SetLetter[], answers: false | SetLetter | 'one') {
-  const plan = omrPlan(paperSections(questions), ROOM);
+export function omrPages({ exam, questions }: Paper, sets: SetLetter[], answers: false | SetLetter | 'one', wide: boolean) {
+  const plan = omrPlan(paperSections(questions), wide ? ROOM_WIDE : ROOM, wide ? 7 : 5);
   return plan.pages.map((columns, page) => (
-    <div className="omr" key={page}>
+    <div className={wide ? 'omr omr--wide' : 'omr'} key={page}>
       {['tl', 'tr', 'bl', 'br'].map((c) => <i key={c} className={`omr-corner omr-corner--${c}`} />)}
       <div className="omr-head">
         <img src={logo} alt="" />

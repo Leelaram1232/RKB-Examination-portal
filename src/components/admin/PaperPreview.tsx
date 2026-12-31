@@ -1,25 +1,30 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Minus, Plus, Printer, SlidersHorizontal } from 'lucide-react';
+import { CheckCircle2, Download, FolderOpen, Loader2, Minus, Plus, Printer, Share2, SlidersHorizontal } from 'lucide-react';
+import { toast } from 'sonner';
 import './examPaper.css';
 import logo from '@/assets/logo.jpg';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Loading } from '@/components/Loading';
 import { PaperDialog } from '@/components/admin/DownloadPaper';
 import { omrPages } from '@/components/admin/OmrSheet';
 import { MathRenderer } from '@/components/exam/MathRenderer';
-import { printPage } from '@/lib/androidApp';
+import { inAndroidApp, printPage, storeFile, type StoredFile } from '@/lib/androidApp';
 import { CENTRE } from '@/lib/centre';
 import { clock, duration, longDate } from '@/lib/dates';
-import { forTeachers, paginate, paperSections, paperSet, printedAnswer, readOptions, textLines, twoLists, type Block, type PaperOptions, type SetLetter } from '@/lib/paper';
+import { forTeachers, paginate, paperSections, paperSet, printedAnswer, textLines, twoLists, type Block, type PaperOptions, type SetLetter } from '@/lib/paper';
+import { canMakePdf, pagesToPdf } from '@/lib/pagesToPdf';
 import { cn } from '@/lib/utils';
 import { loadPaper, loadPictures, type FullQuestion, type Letter, type Paper } from '@/lib/paperData';
 import { markingLines } from '../../../supabase/functions/_shared/examFormats';
 import { optionLetters } from '../../../supabase/functions/_shared/scoring';
 
-const MM = 96 / 25.4, SHEET = { w: 210 * MM, h: 296.6 * MM };
-/** What fits on a page, a little less than the space there is: printers place letters slightly differently. */
-const FIRST = 267 * MM, NEXT = 260 * MM;
+const MM = 96 / 25.4;
+/** `first` and `next` are what fits on a page, a little less than the space there is: printers place letters slightly differently. */
+const UPRIGHT = { w: 210 * MM, h: 296.6 * MM, first: 267 * MM, next: 260 * MM, body: '184mm', column: '88mm', place: { '--place-w': '210mm', '--place-h': '296.6mm' } };
+const WIDE = { w: 297 * MM, h: 209.6 * MM, first: 180 * MM, next: 173 * MM, body: '271mm', column: '131.5mm', place: { '--place-w': '297mm', '--place-h': '209.6mm' } };
+const sizeOf = (o: PaperOptions) => (o.wide ? WIDE : UPRIGHT);
+const lookOf = (o: PaperOptions) => `${o.large ? ' pp--large' : ''}${o.wide ? ' pp--wide' : ''}`;
 
 interface Part extends Omit<Block, 'h'> { node: ReactNode; flow: 'cover' | 'questions' | 'key' }
 interface Fit { n: number; zoom: number }
@@ -136,6 +141,7 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
 
 /** Measures the blocks as they will be printed and puts them on pages. */
 async function layOut(box: HTMLElement, parts: Part[], o: PaperOptions): Promise<{ pages: Page[]; fits: Map<string, Fit> }> {
+  const { first: FIRST, next: NEXT } = sizeOf(o);
   void box.offsetHeight; // the letters of the formulas start to load
   await document.fonts.ready;
   await Promise.all([...box.querySelectorAll('img')].map((i) => i.decode().catch(() => undefined)));
@@ -164,7 +170,7 @@ async function layOut(box: HTMLElement, parts: Part[], o: PaperOptions): Promise
   const cover = paginate(of('cover'), { columns: 1, height: NEXT, first: FIRST }).map((c) => c[0]);
   const pages: Page[] = cover.map((c) => ({ kind: 'questions', cover: c, columns: [] }));
   const left = (cover.length === 1 ? FIRST : NEXT) - cover[cover.length - 1].reduce((sum, id) => sum + blocks.get(id)!.h, 0);
-  const share = left > 60 * MM; // else the questions begin on a new page
+  const share = left > (o.wide ? 45 : 60) * MM; // else the questions begin on a new page
   const questions = paginate(of('questions'), { columns: o.columns, height: NEXT, first: share ? left : NEXT });
   if (share && questions.length) pages[pages.length - 1].columns = questions.shift()!;
   pages.push(...questions.map((columns): Page => ({ kind: 'questions', cover: [], columns })));
@@ -177,9 +183,10 @@ interface Frame { exam: Paper['exam']; o: PaperOptions; scale: number }
 
 /** One page on the screen, made smaller to fit. When it is printed it has its real size. */
 function Sheet({ exam, o, scale, no, total, set, bare, children }: Frame & { no: number; total: number; set?: SetLetter | null; /** An OMR sheet for students. */ bare?: boolean; children: ReactNode }) {
+  const size = sizeOf(o);
   return (
-    <div className="pp-place" style={{ width: SHEET.w * scale, height: SHEET.h * scale, '--scale': scale } as CSSProperties}>
-      <section className={`pp-sheet pp${o.large && !bare ? ' pp--large' : ''}`} aria-label={`Page ${no} of ${total}`}>
+    <div className="pp-place" style={{ width: size.w * scale, height: size.h * scale, '--scale': scale, ...size.place } as CSSProperties}>
+      <section className={`pp-sheet pp${lookOf(bare ? { ...o, large: false } : o)}`} aria-label={`Page ${no} of ${total}`}>
         {!bare && (
           <>
             <img className="pp-mark" src={logo} alt="" />
@@ -201,7 +208,7 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
   const mine = useMemo((): Paper => ({ exam: paper.exam, questions: paperSet(paper.questions, set, o.mix, paper.exam.id) }), [paper, set, o.mix]);
   const parts = useMemo(() => makeParts(mine, o, pictures, set), [mine, o, pictures, set]);
   const byId = useMemo(() => new Map(parts.map((p) => [p.id, p])), [parts]);
-  const omrKey = useMemo(() => (o.omr && o.key ? omrPages(mine, o.sets, set ?? 'one') : []), [mine, o, set]);
+  const omrKey = useMemo(() => (o.omr && o.key ? omrPages(mine, o.sets, set ?? 'one', o.wide) : []), [mine, o, set]);
   const ready = made && made.of === parts ? made : null, total = ready ? ready.pages.length + omrKey.length : 0;
 
   useEffect(() => {
@@ -215,8 +222,8 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
 
   if (!ready) {
     return (
-      <div ref={measure} className={`pp-measure pp${o.large ? ' pp--large' : ''}`} aria-hidden="true">
-        {parts.map((p, i) => <div key={p.id} className="pp-block" data-block={i} style={{ width: p.flow === 'questions' && o.columns === 2 ? '88mm' : '184mm' }}>{p.node}</div>)}
+      <div ref={measure} className={`pp-measure pp${lookOf(o)}`} aria-hidden="true">
+        {parts.map((p, i) => <div key={p.id} className="pp-block" data-block={i} style={{ width: p.flow === 'questions' && o.columns === 2 ? sizeOf(o).column : sizeOf(o).body }}>{p.node}</div>)}
       </div>
     );
   }
@@ -242,18 +249,25 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
 
 type View = SetLetter | 'paper' | 'all' | 'omr';
 
-export default function ExamPaper() {
-  const { id = '' } = useParams();
-  const [params] = useSearchParams();
-  const query = params.toString(), o = useMemo(() => readOptions(new URLSearchParams(query)), [query]);
+/** The finished paper in a popup: look at it, change it, save it or print it. */
+export default function PaperPreview({ examId: id, options, onClose }: { examId: string; options: PaperOptions; onClose: () => void }) {
+  const [o, setO] = useState(options), size = sizeOf(o);
   const [data, setData] = useState<{ paper: Paper; pictures: Map<string, string | null> } | null>(null);
   const [failed, setFailed] = useState('');
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [wanted, setWanted] = useState<View | null>(null);
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const [wide, setWide] = useState(SHEET.w);
-  const box = useRef<HTMLDivElement>(null), pagesBox = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(size.w);
+  const [making, setMaking] = useState<number | null>(null);
+  const [stored, setStored] = useState<StoredFile | null>(null);
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    document.body.classList.add('pp-open');
+    return () => { open.current = false; document.body.classList.remove('pp-open'); };
+  }, []);
+  const [box, setBox] = useState<HTMLDivElement | null>(null), pagesBox = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let here = true;
@@ -274,10 +288,10 @@ export default function ExamPaper() {
   const view = views.find(([v]) => v === wanted)?.[0] ?? views[0][0];
   const shown: (SetLetter | null)[] = view === 'omr' ? [] : view === 'all' ? o.sets : view === 'paper' ? [null] : [view];
   const onReady = useCallback((set: SetLetter | null, pages: number) => setCounts((c) => ({ ...c, [set ?? '']: pages })), []);
-  const omr = useMemo(() => (data && view === 'omr' ? omrPages(data.paper, o.sets, false) : []), [data, view, o]);
+  const omr = useMemo(() => (data && view === 'omr' ? omrPages(data.paper, o.sets, false, o.wide) : []), [data, view, o]);
   const ready = !!data && shown.every((s) => counts[s ?? ''] > 0), total = view === 'omr' ? omr.length : shown.reduce((n, s) => n + (counts[s ?? ''] ?? 0), 0);
 
-  // The name of the file when it is saved. A teacher copy must not look like the students' paper.
+  // The name of the file when it is saved or printed. A teacher copy must not look like the students' paper.
   const which = view === 'omr' ? 'OMR sheet' : `${view === 'all' ? `Sets ${o.sets.join(' ')} - ` : view === 'paper' ? '' : `Set ${view} - `}${forTeachers(o) ? 'TEACHER COPY with answers' : 'question paper'}`;
   const name = data ? `${data.paper.exam.exam_name} - ${which}`.replace(/[\\/:*?"<>|]+/g, ' ') : '';
   useEffect(() => {
@@ -289,12 +303,30 @@ export default function ExamPaper() {
 
   // Only the picture on the screen gets smaller. The pages stay as they are.
   useLayoutEffect(() => {
-    if (!box.current) return;
+    if (!box) return; // the popup is put on the screen a moment later
     const watch = new ResizeObserver(([e]) => { if (e.contentRect.width) setWide(e.contentRect.width); });
-    watch.observe(box.current);
+    watch.observe(box);
     return () => watch.disconnect();
-  }, []);
-  const scale = Math.min(1, wide / SHEET.w) * zoom;
+  }, [box]);
+  const scale = Math.min(1, wide / size.w) * zoom;
+
+  const save = async () => {
+    if (!canMakePdf()) {
+      toast.info('Choose "Save as PDF" in the print window');
+      printPage(name);
+      return;
+    }
+    setMaking(0);
+    try {
+      const pages = [...pagesBox.current!.querySelectorAll<HTMLElement>('.pp-place > .pp-sheet')];
+      const file = await pagesToPdf(pages, name, (n) => { if (!open.current) throw new Error('closed'); setMaking(n); });
+      const at = await storeFile(file, `${name}.pdf`);
+      if (at) setStored(at);
+      else if (!inAndroidApp()) toast.success('Saved to your downloads');
+    } catch (e) {
+      if (open.current) toast.error((e as Error)?.message || 'The file could not be made. Please use Print.');
+    } finally { setMaking(null); }
+  };
 
   const notes: string[] = [];
   if (data && view !== 'omr') {
@@ -310,48 +342,72 @@ export default function ExamPaper() {
   }
   const kind = view === 'omr' ? 'print one for each student' : forTeachers(o) ? 'teacher copy with answers' : 'questions only';
 
-  return (
-    <div className="pp-screen flex h-dvh flex-col bg-muted">
-      <style>{'@page { size: A4 portrait; margin: 0; }'}</style>
-      <header className="no-print z-10 shrink-0 border-b bg-card">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 lg:px-6">
-          <Button asChild variant="ghost" size="icon" className="-ml-1 h-11 w-11 shrink-0"><Link to={`/admin/exams/${id}`} aria-label="Back to the exam"><ArrowLeft className="h-5 w-5" /></Link></Button>
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate font-semibold">{data?.paper.exam.exam_name ?? 'Question paper'}</h1>
-            <p className="truncate text-sm text-muted-foreground" role="status">{ready ? `${total} page${total === 1 ? '' : 's'}, ${kind}` : failed ? 'Not ready' : 'Making the pages'}</p>
-          </div>
-          <div className="flex items-center">
-            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Smaller" disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z / 1.4))}><Minus className="h-4 w-4" /></Button>
-            <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Larger" disabled={scale >= 2} onClick={() => setZoom((z) => z * 1.4)}><Plus className="h-4 w-4" /></Button>
-          </div>
-          <div className="flex w-full gap-2 sm:w-auto">
-            <Button variant="outline" className="h-11 flex-1 sm:flex-none" disabled={!data} onClick={() => setAsking(true)}><SlidersHorizontal className="mr-2 h-4 w-4" />Change</Button>
-            <Button className="h-11 flex-[2] sm:flex-none" disabled={!ready} onClick={() => printPage(name)}><Printer className="mr-2 h-4 w-4" />Save as PDF or print</Button>
-          </div>
-        </div>
-        {views.length > 1 && (
-          <div role="group" aria-label="What to show and print" className="flex gap-2 overflow-x-auto px-3 pb-2 [scrollbar-width:none] lg:px-6">
-            {views.map(([v, label]) => (
-              <button
-                key={v} type="button" aria-pressed={v === view} onClick={() => { setWanted(v); pagesBox.current?.scrollTo(0, 0); }}
-                className={cn('min-h-10 shrink-0 rounded-full border px-4 text-sm transition-colors', v === view ? 'border-primary bg-primary font-medium text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
-              >{label}</button>
-            ))}
-          </div>
-        )}
-      </header>
+  const upright = o.wide && inAndroidApp();
 
-      <main ref={pagesBox} className="pp-pages min-h-0 flex-1 overflow-auto p-3 sm:p-6">
-        <div ref={box} className="no-print">
-          {notes.map((n) => <p key={n} className="mx-auto mb-3 max-w-3xl rounded-md border border-gold/60 bg-gold/15 px-3 py-2 text-sm" role="alert">{n}</p>)}
-          {failed && <p className="mx-auto max-w-3xl rounded-md border bg-card p-4 text-sm" role="alert">{failed} <Button variant="link" className="h-auto p-0" onClick={() => window.location.reload()}>Try again</Button></p>}
-          {!ready && !failed && <Loading />}
-          {ready && <p className="mx-auto mb-3 max-w-3xl text-center text-sm text-muted-foreground">{view === 'omr' ? 'Set the number of copies in the print window.' : 'To get a file, choose "Save as PDF" in the print window.'}</p>}
+  return (
+    <Dialog open onOpenChange={(on) => !on && onClose()}>
+      <DialogContent className="pp-screen flex h-[calc(100dvh-1.5rem)] max-w-5xl flex-col gap-0 overflow-hidden p-0 sm:h-[90dvh] sm:w-[92vw] sm:p-0" onOpenAutoFocus={(e) => { e.preventDefault(); pagesBox.current?.focus(); }}>
+        <header className="no-print z-10 shrink-0 border-b bg-card">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+            <div className="min-w-0 flex-1 basis-full pr-8 text-left md:basis-0 md:pr-0">
+              <DialogTitle className="truncate text-base leading-snug tracking-normal">{data?.paper.exam.exam_name ?? 'Question paper'}</DialogTitle>
+              <DialogDescription className="truncate" role="status">{ready ? `${total} page${total === 1 ? '' : 's'}, ${kind}` : failed ? 'Not ready' : 'Making the pages'}</DialogDescription>
+            </div>
+            <div className="flex w-full items-center gap-2 md:mr-8 md:w-auto">
+              <Button variant="outline" className="h-11 flex-1 px-3 md:flex-none" disabled={!data || making !== null} onClick={() => setAsking(true)}><SlidersHorizontal className="mr-1.5 h-4 w-4" />Change</Button>
+              <Button variant="outline" className="h-11 flex-1 px-3 md:flex-none" disabled={!ready || making !== null} onClick={() => printPage(name)}><Printer className="mr-1.5 h-4 w-4" />Print</Button>
+              <Button className="h-11 flex-1 px-3 md:flex-none" disabled={!ready || making !== null} onClick={() => void save()}>
+                {making === null ? <><Download className="mr-1.5 h-4 w-4" />Save</> : <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" /><span role="status">{making} of {total}</span></>}
+              </Button>
+            </div>
+          </div>
+          {views.length > 1 && (
+            <div role="group" aria-label="What to show, save and print" className="flex gap-2 overflow-x-auto px-4 pb-2 [scrollbar-width:none]">
+              {views.map(([v, label]) => (
+                <button
+                  key={v} type="button" aria-pressed={v === view} disabled={making !== null} onClick={() => { setWanted(v); pagesBox.current?.scrollTo(0, 0); }}
+                  className={cn('min-h-10 shrink-0 rounded-full border px-4 text-sm transition-colors', v === view ? 'border-primary bg-primary font-medium text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+                >{label}</button>
+              ))}
+            </div>
+          )}
+        </header>
+
+        <div ref={pagesBox} tabIndex={-1} className={cn('pp-pages min-h-0 flex-1 overflow-auto bg-muted p-3 outline-none sm:p-6', upright && 'pp-turn')}>
+          <style>{`@page { size: A4 ${o.wide && !upright ? 'landscape' : 'portrait'}; margin: 0; }`}</style>
+          <div ref={setBox} className="no-print">
+            {notes.map((n) => <p key={n} className="mx-auto mb-3 max-w-3xl rounded-md border border-gold/60 bg-gold/15 px-3 py-2 text-sm" role="alert">{n}</p>)}
+            {failed && <p className="mx-auto max-w-3xl rounded-md border bg-card p-4 text-sm" role="alert">{failed} <Button variant="link" className="h-auto p-0" onClick={onClose}>Close and try again</Button></p>}
+            {!ready && !failed && <Loading />}
+            {ready && view === 'omr' && <p className="mx-auto mb-3 max-w-3xl text-center text-sm text-muted-foreground">Set the number of copies in the print window.</p>}
+          </div>
+          {data && shown.map((s) => <SetPages key={s ?? ''} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={o} scale={scale} onReady={onReady} onFail={setFailed} />)}
+          {data && omr.map((sheet, i) => <Sheet key={i} exam={data.paper.exam} o={o} scale={scale} bare no={i + 1} total={omr.length}>{sheet}</Sheet>)}
         </div>
-        {data && shown.map((s) => <SetPages key={s ?? ''} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={o} scale={scale} onReady={onReady} onFail={setFailed} />)}
-        {data && omr.map((sheet, i) => <Sheet key={i} exam={data.paper.exam} o={o} scale={scale} bare no={i + 1} total={omr.length}>{sheet}</Sheet>)}
-      </main>
-      <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} start={o} known={data?.paper} />
-    </div>
+
+        <div className="no-print absolute bottom-4 right-4 z-10 flex rounded-md border bg-card shadow-md">
+          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Smaller" disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z / 1.4))}><Minus className="h-4 w-4" /></Button>
+          <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Larger" disabled={scale >= 2} onClick={() => setZoom((z) => z * 1.4)}><Plus className="h-4 w-4" /></Button>
+        </div>
+        <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} onMake={setO} start={o} known={data?.paper} />
+
+        <Dialog open={!!stored} onOpenChange={(on) => !on && setStored(null)}>
+          <DialogContent className="max-w-sm">
+            <div className="flex items-start gap-3 pr-6">
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
+              <div className="min-w-0">
+                <DialogTitle className="text-base leading-snug">The paper is saved</DialogTitle>
+                <DialogDescription className="mt-1 break-words">{stored?.place}</DialogDescription>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Button className="col-span-2 h-11" onClick={() => stored?.open()}><FolderOpen className="mr-2 h-4 w-4" />Open</Button>
+              <Button variant="outline" className="h-11" onClick={() => stored?.share()}><Share2 className="mr-2 h-4 w-4" />Share</Button>
+              <Button variant="outline" className="h-11" onClick={() => printPage(name)}><Printer className="mr-2 h-4 w-4" />Print</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </DialogContent>
+    </Dialog>
   );
 }

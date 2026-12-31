@@ -1058,7 +1058,7 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel>Screen sharing</FormLabel>
                           <FormDescription>
-                            Students share their screen. You get a picture every minute.
+                            Students share their whole screen. You can watch it live and get a photo every minute. Works on computers only.
                           </FormDescription>
                         </div>
                         <FormControl>

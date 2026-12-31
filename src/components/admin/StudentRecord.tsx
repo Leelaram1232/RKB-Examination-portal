@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
+import { PhotoViewer, type Photo } from '@/components/admin/PhotoViewer';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -9,7 +10,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { cancelWarning, eventLabel, signPictures, type ExamEvent } from '@/lib/liveExam';
 
 /** One warning or note, with the picture, what the second AI said and a way to cancel it. */
-export function EventLine({ sessionId, event: e, url, onChange }: { sessionId: string; event: ExamEvent; url?: string; onChange: () => void }) {
+export function EventLine({ sessionId, event: e, url, onZoom, onChange }: { sessionId: string; event: ExamEvent; url?: string; onZoom: () => void; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const cancel = async () => {
     setBusy(true);
@@ -22,7 +23,7 @@ export function EventLine({ sessionId, event: e, url, onChange }: { sessionId: s
   const counted = e.counted !== false;
   return (
     <div className="flex gap-3 text-sm">
-      {url && <a href={url} target="_blank" rel="noreferrer" className="shrink-0"><img src={url} alt={`Camera at: ${e.type}`} className="h-20 w-28 rounded border bg-muted object-cover" /></a>}
+      {url && <button type="button" onClick={onZoom} aria-label="Show the photo large" className="h-20 w-28 shrink-0 cursor-zoom-in overflow-hidden rounded border bg-muted"><img src={url} alt={`Camera at: ${e.type}`} className="h-full w-full object-cover" /></button>}
       <div className="min-w-0 flex-1 space-y-1">
         <p className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{e.type || 'Warning'}</span>
@@ -36,10 +37,18 @@ export function EventLine({ sessionId, event: e, url, onChange }: { sessionId: s
   );
 }
 
+/** The photos taken with warnings, the newest first. */
+export const eventPhotos = (sessionId: string, events: ExamEvent[], urls: Record<string, string>): Photo[] =>
+  events.flatMap((e) => {
+    const url = e.picture && urls[`${sessionId}/${e.picture}`];
+    return url ? [{ key: e.picture!, url, title: e.type || 'Warning', note: e.timestamp ? format(new Date(e.timestamp), 'p') : undefined }] : [];
+  });
+
 /** Everything recorded about one student during the exam. */
 export function StudentRecord({ sessionId, name, onClose, onChange }: { sessionId: string; name: string; onClose: () => void; onChange?: () => void }) {
   const [events, setEvents] = useState<ExamEvent[] | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
+  const [zoom, setZoom] = useState<string | null>(null);
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('exam_sessions').select('proctoring_violations').eq('id', sessionId).maybeSingle();
     if (error) toast.error(error.message);
@@ -58,10 +67,11 @@ export function StudentRecord({ sessionId, name, onClose, onChange }: { sessionI
         {!events ? <Loading className="min-h-[8rem]" /> : events.length === 0 ? <p className="py-6 text-center text-muted-foreground">Nothing was recorded.</p> : (
           <ul className="divide-y">
             {events.map((e, i) => (
-              <li key={e.id ?? i} className="py-3"><EventLine sessionId={sessionId} event={e} url={urls[`${sessionId}/${e.picture}`]} onChange={() => { load(); onChange?.(); }} /></li>
+              <li key={e.id ?? i} className="py-3"><EventLine sessionId={sessionId} event={e} url={urls[`${sessionId}/${e.picture}`]} onZoom={() => setZoom(e.picture!)} onChange={() => { load(); onChange?.(); }} /></li>
             ))}
           </ul>
         )}
+        {zoom && <PhotoViewer name={name} photos={eventPhotos(sessionId, events ?? [], urls)} at={zoom} onChange={setZoom} onClose={() => setZoom(null)} />}
       </DialogContent>
     </Dialog>
   );

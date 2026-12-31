@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, MessageSquare, Pause, Play, Video } from 'lucide-react';
+import { ArrowLeft, LayoutGrid, MessageSquare, Pause, Play, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { ExamHall } from '@/components/admin/ExamHall';
 import { Figures } from '@/components/admin/Figures';
 import { MessageStudents } from '@/components/admin/MessageStudents';
-import { EventLine, StudentRecord } from '@/components/admin/StudentRecord';
-import { WatchLive } from '@/components/admin/WatchLive';
+import { PhotoViewer, type Photo } from '@/components/admin/PhotoViewer';
+import { EventLine, eventPhotos, StudentRecord } from '@/components/admin/StudentRecord';
+import { LiveWall, WatchLive, type Watched } from '@/components/admin/WatchLive';
 import { Loading } from '@/components/Loading';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { allowExam, isOnline, loadLive, pauseExam, signPictures, timeLeft, type LiveStudent } from '@/lib/liveExam';
+import type { LiveKind } from '@/hooks/useLiveRoom';
 import { calm, useGlide } from '@/lib/motion';
 import { cn } from '@/lib/utils';
 
@@ -32,7 +34,9 @@ const LiveMonitoring = () => {
   const signed = useRef(new Map<string, { at: string; until: number }>());
   const known = useRef<Set<string> | null>(null);
   const [message, setMessage] = useState<LiveStudent[] | null>(null);
-  const [watch, setWatch] = useState<LiveStudent | null>(null);
+  const [watch, setWatch] = useState<string | null>(null);
+  const [wall, setWall] = useState(false);
+  const [zoom, setZoom] = useState<{ student: string; photo: string } | null>(null);
   const [record, setRecord] = useState<LiveStudent | null>(null);
   const [busy, setBusy] = useState('');
 
@@ -102,14 +106,31 @@ const LiveMonitoring = () => {
     .filter((e) => (e.counted !== false || e.picture) && !e.cancelled && e.timestamp && now - Date.parse(e.timestamp) < RECENT_MS)
     .map((e) => ({ s, e }))).sort((a, b) => Date.parse(b.e.timestamp!) - Date.parse(a.e.timestamp!)).slice(0, 8);
 
+  const kinds: LiveKind[] = [...(exam?.proctoring_enabled ? ['camera' as const] : []), ...(exam?.screen_recording_enabled ? ['screen' as const] : [])];
+  const watched = (s: LiveStudent): Watched => ({
+    id: s.id, name: s.name, online: isOnline(s), warnings: s.violation_count, paused: s.is_blocked,
+    camera: s.snapshot_at ? urls[`${s.id}/live.jpg`] : undefined, screen: s.screen_at ? urls[`${s.id}/screen.jpg`] : undefined,
+  });
+  const time = (at: string) => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  /** Everything there is of a student: the newest photos, then those of the warnings. */
+  const photosOf = (s: LiveStudent): Photo[] => [
+    ...(s.snapshot_at && urls[`${s.id}/live.jpg`] ? [{ key: 'live', url: urls[`${s.id}/live.jpg`], title: 'Camera', note: time(s.snapshot_at) }] : []),
+    ...(s.screen_at && urls[`${s.id}/screen.jpg`] ? [{ key: 'screen', url: urls[`${s.id}/screen.jpg`], title: 'Screen', note: time(s.screen_at) }] : []),
+    ...eventPhotos(s.id, [...s.events].reverse(), urls),
+  ];
+  const zoomed = zoom && (students ?? []).find((s) => s.id === zoom.student), watching = (students ?? []).find((s) => s.id === watch);
+
   return (
     <AdminLayout title="Live exam" description={exam?.exam_name}>
       <div className="space-y-6">
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}`}><ArrowLeft className="mr-1.5 h-4 w-4" />Exam details</Link></Button>
           <Button asChild variant="outline" size="sm"><Link to={`/admin/exams/${examId}/sessions`}>Students writing</Link></Button>
-          <Button size="sm" className="ml-auto" disabled={!writing.length} onClick={() => setMessage(writing)}><MessageSquare className="mr-1.5 h-4 w-4" />Message to all</Button>
+          {kinds.length > 0 && <Button size="sm" className="sm:ml-auto" disabled={!writing.some(isOnline)} onClick={() => setWall(true)}><LayoutGrid className="mr-1.5 h-4 w-4" />Watch all live</Button>}
+          <Button size="sm" variant={kinds.length ? 'outline' : 'default'} className={kinds.length ? undefined : 'sm:ml-auto'} disabled={!writing.length} onClick={() => setMessage(writing)}><MessageSquare className="mr-1.5 h-4 w-4" />Message to all</Button>
         </div>
+
+        {exam && !exam.screen_recording_enabled && <p className="text-sm text-muted-foreground">Screens are not shared in this exam. To see them, turn on Screen sharing in <Link className="underline" to={`/admin/exams/${examId}/edit`}>Edit exam</Link> before the students start.</p>}
 
         {problem && <p role="alert" className="rounded border border-destructive/40 bg-destructive/10 p-3 text-sm">{problem}</p>}
 
@@ -133,7 +154,7 @@ const LiveMonitoring = () => {
               {recent.map(({ s, e }) => (
                 <li key={`${s.id}${e.id ?? e.timestamp}`} className="px-4 py-3">
                   <p className="mb-1 text-sm font-semibold">{s.name}</p>
-                  <EventLine sessionId={s.id} event={e} url={e.picture ? urls[`${s.id}/${e.picture}`] : undefined} onChange={load} />
+                  <EventLine sessionId={s.id} event={e} url={e.picture ? urls[`${s.id}/${e.picture}`] : undefined} onZoom={() => setZoom({ student: s.id, photo: e.picture! })} onChange={load} />
                 </li>
               ))}
             </ul>
@@ -157,12 +178,12 @@ const LiveMonitoring = () => {
               <li key={s.id} id={`seat-${s.id}`} className={cn('scroll-mt-4 overflow-hidden rounded border bg-card transition-[border-color,box-shadow] duration-300', s.is_blocked && 'border-warning ring-1 ring-warning')}>
                 <div className="relative aspect-[4/3] bg-muted">
                   {picture && s.snapshot_at
-                    ? <img src={picture} alt={`Camera of ${s.name}`} className={cn('h-full w-full object-cover', !online && 'opacity-50')} />
+                    ? <button type="button" aria-label={`Show the camera photo of ${s.name} large`} onClick={() => setZoom({ student: s.id, photo: 'live' })} className="block h-full w-full cursor-zoom-in"><img src={picture} alt={`Camera of ${s.name}`} className={cn('h-full w-full object-cover', !online && 'opacity-50')} /></button>
                     : <p className="flex h-full items-center justify-center p-4 text-center text-sm text-muted-foreground">{exam?.proctoring_enabled ? 'No camera picture yet' : 'The camera is switched off for this exam'}</p>}
                   <Badge className="absolute left-2 top-2" variant={!online || s.camera_ok === false ? 'destructive' : 'secondary'}>{!online ? 'Not connected' : s.camera_ok === false && exam?.proctoring_enabled ? 'Camera off' : 'Connected'}</Badge>
                   {s.is_blocked && <Badge className="absolute right-2 top-2 bg-warning">Paused</Badge>}
                 </div>
-                {screen && s.screen_at && <a href={screen} target="_blank" rel="noreferrer" className="block border-t bg-muted"><img src={screen} alt={`Screen of ${s.name}`} className="aspect-video w-full object-contain" /></a>}
+                {screen && s.screen_at && <button type="button" aria-label={`Show the screen photo of ${s.name} large`} onClick={() => setZoom({ student: s.id, photo: 'screen' })} className="block w-full cursor-zoom-in border-t bg-muted"><img src={screen} alt={`Screen of ${s.name}`} className="aspect-video w-full object-contain" /></button>}
                 <div className="space-y-3 p-4">
                   <div>
                     <h3 className="truncate font-semibold">{s.name}</h3>
@@ -173,7 +194,7 @@ const LiveMonitoring = () => {
                     {s.message && <span className="text-muted-foreground" title={s.message.body}>Message {s.message.read_at ? 'read' : s.message.delivered_at ? 'delivered' : 'sent'}</span>}
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    {exam?.proctoring_enabled && <Button size="sm" variant="outline" className="col-span-2" disabled={!online} onClick={() => setWatch(s)}><Video className="mr-1.5 h-4 w-4" />Watch live</Button>}
+                    {kinds.length > 0 && <Button size="sm" variant="outline" className="col-span-2" disabled={!online} onClick={() => setWatch(s.id)}><Video className="mr-1.5 h-4 w-4" />Watch live</Button>}
                     <Button size="sm" variant="outline" onClick={() => setMessage([s])}><MessageSquare className="mr-1.5 h-4 w-4" />Message</Button>
                     {s.is_blocked
                       ? <Button size="sm" disabled={busy === s.id} onClick={() => act(s, allowExam, `${s.name} can continue`)}><Play className="mr-1.5 h-4 w-4" />Allow</Button>
@@ -187,7 +208,9 @@ const LiveMonitoring = () => {
       </div>
 
       {message && <MessageStudents to={message} onClose={() => setMessage(null)} onSent={load} />}
-      {watch && <WatchLive examId={examId} sessionId={watch.id} name={watch.name} onClose={() => setWatch(null)} />}
+      {watching && <WatchLive examId={examId} student={watched(watching)} kinds={kinds} onClose={() => setWatch(null)} />}
+      {wall && <LiveWall examId={examId} students={writing.map(watched)} kinds={kinds} onClose={() => setWall(false)} />}
+      {zoomed && <PhotoViewer name={zoomed.name} photos={photosOf(zoomed)} at={zoom!.photo} onChange={(photo) => setZoom({ student: zoomed.id, photo })} onClose={() => setZoom(null)} />}
       {record && <StudentRecord sessionId={record.id} name={record.name} onClose={() => setRecord(null)} onChange={load} />}
     </AdminLayout>
   );

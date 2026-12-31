@@ -21,8 +21,10 @@ const base64Of = (blob: Blob) => new Promise<string>((resolve, reject) => {
 });
 const say = (e: unknown) => void toast.error((e as Error)?.message || 'That did not work. Please try again.');
 
-/** Downloads a file. In the app it goes to Downloads/RKB Exams and can be opened or shared from the message. */
-export async function saveFile(blob: Blob, name: string) {
+export interface StoredFile { place: string; open: () => void; share: () => void }
+
+/** Downloads a file. In the app it goes to Downloads/RKB Exams, and the answer tells how to open or share it. */
+export async function storeFile(blob: Blob, name: string): Promise<StoredFile | null> {
   if (!inAndroidApp()) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -32,17 +34,28 @@ export async function saveFile(blob: Blob, name: string) {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return;
+    return null;
   }
+  const file = { name, type: blob.type.split(';')[0] || 'application/octet-stream', data: await base64Of(blob) };
+  const saved = await callApp('save', file);
+  if (!saved?.uri) return null; // an older phone: the share screen is open
+  return {
+    place: `${saved.folder}/${name}`,
+    open: () => void callApp('open', { uri: saved.uri, type: file.type }).catch(say),
+    share: () => void callApp('share', file).catch(say),
+  };
+}
+
+/** Downloads a file and says so in a message. */
+export async function saveFile(blob: Blob, name: string) {
   try {
-    const file = { name, type: blob.type.split(';')[0] || 'application/octet-stream', data: await base64Of(blob) };
-    const saved = await callApp('save', file);
-    if (!saved?.uri) return; // an older phone: the share screen is open
+    const stored = await storeFile(blob, name);
+    if (!stored) return;
     toast.success('Saved', {
-      description: `${saved.folder}/${name}`,
+      description: stored.place,
       duration: 12000,
-      action: { label: 'Share', onClick: () => void callApp('share', file).catch(say) },
-      cancel: { label: 'Open', onClick: () => void callApp('open', { uri: saved.uri, type: file.type }).catch(say) },
+      action: { label: 'Share', onClick: stored.share },
+      cancel: { label: 'Open', onClick: stored.open },
     });
   } catch (e) { say(e); }
 }

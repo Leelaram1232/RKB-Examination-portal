@@ -1,12 +1,14 @@
-import { useEffect, useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { lazy, Suspense, useEffect, useId, useState } from 'react';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { FileDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
-import { forTeachers, paperSections, printedAnswer, readOptions, SETS, tiedQuestion, writeOptions, type PaperOptions } from '@/lib/paper';
+import { forTeachers, paperSections, printedAnswer, readOptions, SETS, tiedQuestion, type PaperOptions } from '@/lib/paper';
 import { loadPaper, type Paper } from '@/lib/paperData';
 import { cn } from '@/lib/utils';
+
+const PaperPreview = lazy(() => import('./PaperPreview'));
 
 function Toggle({ title, help, on, onChange }: { title: string; help: string; on: boolean; onChange: (on: boolean) => void }) {
   const id = useId();
@@ -38,8 +40,7 @@ function Choice<T extends string | number | boolean>({ title, value, items, onCh
 }
 
 /** Asks what goes into the paper. For a new paper the answers are always off, so students never get them by mistake. */
-export function PaperDialog({ examId, open, onClose, start, known }: { examId: string; open: boolean; onClose: () => void; start?: PaperOptions; known?: Paper }) {
-  const navigate = useNavigate();
+export function PaperDialog({ examId, open, onClose, onMake, start, known }: { examId: string; open: boolean; onClose: () => void; onMake: (o: PaperOptions) => void; start?: PaperOptions; known?: Paper }) {
   const [o, setO] = useState<PaperOptions>(() => readOptions(new URLSearchParams()));
   const [paper, setPaper] = useState<Paper | null>(null);
   const [failed, setFailed] = useState(false);
@@ -62,8 +63,7 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
   const tied = o.sets.some((s) => s !== 'A') ? paperSections(questions).flatMap((s) => s.questions).filter(tiedQuestion).map((q) => q.no) : [];
   const make = () => {
     onClose();
-    const wanted = { ...o, mix: o.mix && o.sets.some((s) => s !== 'A'), notes: o.notes && !!paper?.exam.instructions?.trim(), second: o.second && questions.some((q) => q.question_text_alt) };
-    navigate(`/admin/exams/${examId}/paper?${writeOptions(wanted)}`, { replace: !!start });
+    onMake({ ...o, mix: o.mix && o.sets.some((s) => s !== 'A'), notes: o.notes && !!paper?.exam.instructions?.trim(), second: o.second && questions.some((q) => q.question_text_alt) });
   };
 
   return (
@@ -82,12 +82,13 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
           {forTeachers(o) && missing > 0 && <strong className="block font-medium">{missing} question{missing === 1 ? ' has' : 's have'} no answer saved.</strong>}
         </p>
         <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2">
+          <div className="min-[420px]:col-span-2"><Choice title="Page direction" value={o.wide} items={[[false, 'Vertical'], [true, 'Horizontal']]} onChange={(wide) => set({ wide })} /></div>
           <Choice title="Columns" value={o.columns} items={[[2, 'Two'], [1, 'One']]} onChange={(columns) => set({ columns })} />
           <Choice title="Text size" value={o.large} items={[[false, 'Normal'], [true, 'Large']]} onChange={(large) => set({ large })} />
         </div>
-        <div role="group" aria-label="Paper sets">
-          <p className="text-sm font-medium">Paper sets</p>
-          <p className="mb-1.5 text-sm text-muted-foreground">Same questions in another order, so neighbours cannot copy. Choose none for one paper.</p>
+        <div className="divide-y border-t">
+          <Toggle title="Paper sets" help="Two to four papers with the same questions in another order. Leave it off for one paper." on={o.sets.length > 0} onChange={(on) => set({ sets: on ? ['A', 'B'] : [], mix: on && o.mix })} />
+          {o.sets.length > 0 && <div role="group" aria-label="Sets to make" className="py-3">
           <div className="grid grid-cols-4 gap-2">
             {SETS.map((s) => {
               const on = o.sets.includes(s);
@@ -95,8 +96,7 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
             })}
           </div>
           {tied.length > 0 && <p role="alert" className="mt-2 rounded-md bg-gold/15 px-3 py-2 text-sm">Question {tied.slice(0, 8).join(', ')}{tied.length > 8 ? ` and ${tied.length - 8} more` : ''} may belong to the question beside it. In sets B, C and D they can be apart. Check them.</p>}
-        </div>
-        <div className="divide-y border-t">
+          </div>}
           {o.sets.some((s) => s !== 'A') && <Toggle title="Mix the options too" help='A to D change places. Options like "None of these" stay.' on={o.mix} onChange={(mix) => set({ mix })} />}
           <Toggle title="OMR answer sheet" help="A page with circles to print for each student." on={o.omr} onChange={(omr) => set({ omr })} />
           <Toggle title="Page for rough work" help="One empty page after the questions." on={o.rough} onChange={(rough) => set({ rough })} />
@@ -117,12 +117,28 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
 
 export function DownloadPaper({ examId, size, className, disabled }: { examId: string; size?: 'sm'; className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
+  const [made, setMade] = useState<PaperOptions | null>(null);
+  // An old link to a paper opens it here once.
+  const location = useLocation(), navigate = useNavigate(), linked = (location.state as { paper?: string } | null)?.paper;
+  useEffect(() => {
+    if (linked === undefined) return;
+    setMade(readOptions(new URLSearchParams(linked)));
+    navigate(location.pathname + location.search, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only for a new link
+  }, [linked]);
   return (
     <>
       <Button variant="outline" size={size} className={className} disabled={disabled} title={disabled ? 'Save the new order first' : undefined} onClick={() => setOpen(true)}>
         <FileDown className={cn('h-4 w-4', size ? 'mr-1.5' : 'mr-2')} />Download paper
       </Button>
-      <PaperDialog examId={examId} open={open} onClose={() => setOpen(false)} />
+      <PaperDialog examId={examId} open={open} onClose={() => setOpen(false)} onMake={setMade} />
+      {made && <Suspense fallback={null}><PaperPreview examId={examId} options={made} onClose={() => setMade(null)} /></Suspense>}
     </>
   );
+}
+
+/** The paper had its own page before. Links to it still work. */
+export function PaperLink() {
+  const { id } = useParams(), { search } = useLocation();
+  return <Navigate to={`/admin/exams/${id}`} replace state={{ paper: search }} />;
 }
