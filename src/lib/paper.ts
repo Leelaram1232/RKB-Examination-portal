@@ -1,4 +1,5 @@
 import { answerKey, optionLetters } from '../../supabase/functions/_shared/scoring.ts';
+import { splitTables, tableText } from '../../supabase/functions/_shared/tables.ts';
 import { seededShuffle } from './shuffle.ts';
 
 export type SetLetter = 'A' | 'B' | 'C' | 'D';
@@ -10,6 +11,8 @@ export interface PaperOptions {
   key: boolean;
   /** The correct option is marked in each question. */
   answers: boolean;
+  /** The worked solutions, on pages after the questions. */
+  solutions: boolean;
   columns: 1 | 2;
   /** The pages lie on their long side. */
   wide: boolean;
@@ -31,6 +34,7 @@ export interface PaperOptions {
 export const readOptions = (p: URLSearchParams): PaperOptions => ({
   key: p.get('key') === '1',
   answers: p.get('answers') === '1',
+  solutions: p.get('solutions') === '1',
   columns: p.get('columns') === '1' ? 1 : 2,
   wide: p.get('wide') === '1',
   large: p.get('large') === '1',
@@ -48,7 +52,7 @@ export const writeOptions = (o: PaperOptions) =>
     ...(o.sets.length ? [['sets', o.sets.join('')]] : []),
   ]).toString();
 
-export const forTeachers = (o: PaperOptions) => o.key || o.answers;
+export const forTeachers = (o: PaperOptions) => o.key || o.answers || o.solutions;
 
 export interface PaperQuestion {
   id: string;
@@ -64,6 +68,7 @@ export interface PaperQuestion {
   correct_option?: string | null;
   correct_answer?: string | null;
   image_url?: string | null;
+  explanation?: string | null;
   question_text_alt?: string | null;
   option_a_alt?: string | null;
   option_b_alt?: string | null;
@@ -190,7 +195,15 @@ const OWN_LINE = /^(\$\$|\\\[)/;
  * The lines of a question. Lists and statements keep their own lines; a line that only ended because the page it was read
  * from ended there is joined again. Very long text is cut between sentences, so it can go on in the next column.
  */
-export function textLines(text: string): string[] {
+export const textLines = (text: string): string[] => splitTables(text.replace(/\r\n/g, '\n')).flatMap((p) => (p.table ? [tableText(p.table)] : plainLines(p.text)));
+
+/** A table is one line of its own, whatever its size. */
+export const isTable = (line: string) => line.startsWith('|') && line.includes('\n|');
+
+/** A solution that names an option by its letter: wrong in a set where the options changed places. */
+export const namesOption = (solution: string) => /\b(options?|choices?|answer|ans)\b[^.\n]{0,20}?\(?\b[A-D]\b\)?|\([A-D]\)/i.test(solution.replace(MATH, ' '));
+
+function plainLines(text: string): string[] {
   // Only \r\n is a line end here: a lone \r is what is left of a formula such as \right.
   const raw = text.replace(/\r\n/g, '\n').replace(MATH, (m) => {
     const one = m.replace(/\n/g, ' ');

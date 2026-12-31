@@ -1,6 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { callServer } from '@/lib/supabase';
 import { cleanFigure, drawFigure, svgToJpeg, type AnyFigure } from '@/lib/figures';
+import { autoFigure } from '@/lib/figures/auto';
 import { rememberLocalPreview } from '@/lib/storageUrl';
 import type { QuestionToSave } from '@/lib/saveQuestions';
 import type { QuestionType } from '../../supabase/functions/_shared/examFormats';
@@ -18,6 +19,8 @@ export interface Candidate extends QuestionToSave {
   figure: AnyFigure | null;
   /** The question needs a diagram that could not be drawn. */
   figureFailed: boolean;
+  /** What that diagram has to show, in the words of the AI. */
+  pictureNote?: string;
   /** The AI that wrote it or found its answer; empty when both were copied or read from a file. */
   writer: string;
   check: Check;
@@ -34,6 +37,9 @@ const RETRY_SECONDS = 25;
 export const newId = () => crypto.randomUUID();
 export const dbType = (q: QuestionToSave): QuestionType => (q.questionType === 'FILL_BLANK' ? 'NUMERICAL' : q.questionType || 'MCQ');
 export const mentionsFigure = (text: string) => /\b(as shown|shown in|(?:in|from) the (?:figure|diagram|graph|circuit)|the (?:given|adjoining|following) (?:figure|diagram|graph|circuit))\b/i.test(text);
+
+/** It cannot be saved before its picture is there. */
+export const needsPicture = (c: Candidate) => c.figureFailed && !c.imageUrl && !c.figure;
 
 /** Calls an AI function. The free AI plans allow a few requests each minute, so a busy AI is asked again. */
 export async function askAi<T>(name: string, body: object, stopped: () => boolean, onWait?: (seconds: number) => void): Promise<T> {
@@ -53,7 +59,8 @@ export async function askAi<T>(name: string, body: object, stopped: () => boolea
 }
 
 export function toCandidate(q: GeneratedQuestion, more: { section: string; marks: number; writer: string }): Candidate {
-  const figure = cleanFigure(q.figure);
+  const wanted = !!q.figure || !!q.picture || mentionsFigure(q.question_text);
+  const figure = cleanFigure(q.figure) ?? (wanted ? autoFigure(q.question_text, q.picture) : null);
   const isNumber = q.question_type === 'NUMERICAL';
   const inText = isNumber || q.question_type === 'MULTI';
   return {
@@ -62,7 +69,7 @@ export function toCandidate(q: GeneratedQuestion, more: { section: string; marks
     questionType: isNumber ? 'FILL_BLANK' : q.question_type as Exclude<QuestionType, 'NUMERICAL'>,
     correctOption: inText ? '' : q.answer, correctAnswer: inText ? q.answer : null,
     marks: more.marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: null, solution: q.solution,
-    figure, figureFailed: !figure && (!!q.figure || mentionsFigure(q.question_text)),
+    figure, figureFailed: !figure && wanted, pictureNote: q.picture,
     writer: more.writer, selected: false, check: { status: 'unchecked' },
   };
 }
@@ -76,7 +83,7 @@ const solve = (batch: Candidate[], writer: string, stopped: () => boolean, onWai
     action: 'check',
     writer,
     questions: batch.map((c) => ({
-      question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl || pictureOptions(c),
+      question_type: dbType(c), question_text: c.questionText, figure: c.figure, has_picture: !!c.imageUrl || pictureOptions(c), picture: c.figure ? undefined : c.pictureNote,
       options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD],
     })),
   }, stopped, onWait);
@@ -107,6 +114,22 @@ export async function checkAnswers(batch: Candidate[], stopped: () => boolean, o
     ).status === 'correct';
     return { status: !r?.answer || r.confidence < 0.5 ? 'unsure' : agrees ? 'agrees' : 'differs', answer: r?.answer ?? null, note: r?.note || '', independent: res.independent };
   });
+}
+
+/** The AI draws the diagram of one question again. What it cannot draw it describes, for the image prompt. */
+export async function drawAgain(c: Candidate, wish: string, stopped: () => boolean): Promise<Partial<Candidate>> {
+  const res = await askAi<{ figure: unknown; picture: string }>('generate-questions', {
+    action: 'draw', wish, question: {
+      question_text: c.questionText, figure: c.figure, picture: c.pictureNote,
+      options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD],
+    },
+  }, stopped);
+  const figure = cleanFigure(res.figure) ?? (c.figure ? null : autoFigure(c.questionText, res.picture || c.pictureNote));
+  if (!figure) {
+    if (!c.figure) return { pictureNote: res.picture || c.pictureNote };
+    throw new Error('The AI could not draw it better. Press "Use my own picture" to get a prompt for an image maker.');
+  }
+  return { figure, imageUrl: null, figureFailed: false, pictureNote: undefined };
 }
 
 /** Uploads the drawn diagram, and marks questions whose answer nobody confirmed. */

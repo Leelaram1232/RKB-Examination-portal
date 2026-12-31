@@ -16,6 +16,7 @@ import { Interrupted, Refused, arrange, putBack, type Before } from '@/lib/arran
 import { examSessions } from '@/lib/rows';
 import { planSections, subjectIn, type How, type PlanQuestion } from '@/lib/sectionPlan';
 import { EXAM_FORMATS, getFormat, TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
+import { withoutTables } from '../../../supabase/functions/_shared/tables';
 
 interface Subject { id: string; name: string }
 interface Props { examId: string; questions: (Omit<PlanQuestion, 'subject'> & { subject_id: string | null })[]; subjects: Subject[]; onChanged: () => Promise<unknown> | void }
@@ -141,7 +142,7 @@ export function SectionPlanner({ examId, questions, subjects, onChanged }: Props
                       <ul className="mt-2 max-h-72 divide-y overflow-y-auto rounded border">
                         {unclear.map(({ item, q }) => (
                           <li key={q!.id} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
-                            <div className="line-clamp-2 min-w-0 flex-1 text-sm"><span className="mr-1.5 font-medium">{q!.question_number}.</span><MathRenderer content={q!.question_text || 'Only a picture'} /></div>
+                            <div className="line-clamp-2 min-w-0 flex-1 text-sm"><span className="mr-1.5 font-medium">{q!.question_number}.</span><MathRenderer content={withoutTables(q!.question_text || 'Only a picture')} /></div>
                             <Select value={item!.how === 'unsure' ? '' : item!.subject} onValueChange={(v) => setChosen((c) => ({ ...c, [q!.id]: v }))} disabled={busy}>
                               <SelectTrigger className="w-full sm:w-44" aria-label={`Subject of question ${q!.question_number}`}><SelectValue placeholder={`${item!.subject}?`} /></SelectTrigger>
                               <SelectContent>{format.subjects.map((s) => <SelectItem key={s.name} value={s.name}>{s.name}</SelectItem>)}</SelectContent>
@@ -159,7 +160,7 @@ export function SectionPlanner({ examId, questions, subjects, onChanged }: Props
                       <ul className="mt-2 max-h-72 divide-y overflow-y-auto">
                         {guessed.map((i) => { const q = all.find((x) => x.id === i.id)!; return (
                           <li key={i.id} className="flex items-start gap-3 py-2">
-                            <div className="line-clamp-2 min-w-0 flex-1"><span className="mr-1.5 font-medium">{q.question_number}.</span><MathRenderer content={q.question_text} /></div>
+                            <div className="line-clamp-2 min-w-0 flex-1"><span className="mr-1.5 font-medium">{q.question_number}.</span><MathRenderer content={withoutTables(q.question_text)} /></div>
                             <button type="button" className="shrink-0 text-right underline underline-offset-4" title="Not right? Choose it yourself" onClick={() => setAsked((a) => (a.includes(i.id) ? a : [...a, i.id]))}>{i.subject}<span className="block text-xs text-muted-foreground no-underline">{HOW[i.how]}</span></button>
                           </li>
                         ); })}

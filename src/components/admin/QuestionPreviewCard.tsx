@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { AlertCircle, CheckCircle2, Edit2, Save, X, Image, Upload, Trash2 } from 'lucide-react';
+import { TableEditor } from '@/components/admin/TableEditor';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import type { ParsedQuestion } from '@/lib/questionParser';
 import { optionLetters } from '../../../supabase/functions/_shared/scoring';
@@ -148,6 +149,7 @@ export const QuestionPreviewCard = ({
               className="mt-1"
               rows={3}
             />
+            <TableEditor text={editData.questionText} onChange={(questionText) => setEditData({ ...editData, questionText })} />
           </div>
 
           {/* Image Upload Section */}
@@ -342,8 +344,8 @@ export const QuestionPreviewCard = ({
   return (
     <Card className={!question.isValid ? 'border-destructive/50 bg-destructive/5' : ''}>
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Badge variant="outline">{sectionName}</Badge>
             {question.questionNumber > 0 && <span className="font-semibold">Q{question.questionNumber}</span>}
             <Badge variant="outline" className="text-[10px]">
@@ -375,14 +377,14 @@ export const QuestionPreviewCard = ({
               </Badge>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Badge variant="secondary">{question.marks} marks</Badge>
             {question.negativeMarks > 0 && (
               <Badge variant="outline" className="text-destructive">
                 -{question.negativeMarks}
               </Badge>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setIsEditing(true)}>
+            <Button size="sm" variant="ghost" aria-label="Edit this question" onClick={() => setIsEditing(true)}>
               <Edit2 className="h-4 w-4" />
             </Button>
           </div>

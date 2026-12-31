@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON */
 import { requireAdmin } from '../_shared/auth.ts';
 import { askJson, searchWeb } from '../_shared/ai.ts';
-import { cleanGenerated, MAX_WRITE, researchPrompt, SOLVE_PROMPT, solveInput, writePrompt, type WriteRequest } from '../_shared/questionGen.ts';
+import { cleanGenerated, drawPrompt, MAX_WRITE, researchPrompt, SOLVE_PROMPT, solveInput, writePrompt, type WriteRequest } from '../_shared/questionGen.ts';
 import { readVote } from '../_shared/verify.ts';
 import { TYPE_NAMES } from '../_shared/examFormats.ts';
 
@@ -10,7 +10,8 @@ import { TYPE_NAMES } from '../_shared/examFormats.ts';
  * generate-questions (admin only). Nothing is saved here: the admin reviews and saves on the page.
  *
  * action "research": notes from the web on what the exam asks (optional; Groq's own web search).
- * action "write":    writes up to 3 questions with answer, solution and figure data.
+ * action "write":    writes up to 3 questions with answer, solution and figure or table data.
+ * action "draw":     draws the diagram of one question again, or says what a picture of it has to show.
  * action "check":    solves questions WITHOUT being given the answer, using the other AI than the one that wrote them.
  *
  * Problems come back as { success: false, busy, error } with status 200, so the page can show the reason.
@@ -38,10 +39,18 @@ Deno.serve(async (req) => {
       const r = body as WriteRequest;
       if (!r.subject || !Object.hasOwn(TYPE_NAMES, r.type)) return json({ success: false, error: 'Choose a subject and a question type' });
       const count = Math.min(MAX_WRITE, Math.max(1, Math.round(Number(r.count)) || 1));
-      const { system, user } = writePrompt({ ...r, count });
+      const extra = r.extra === 'diagram' || r.extra === 'table' ? r.extra : undefined;
+      const { system, user } = writePrompt({ ...r, extra, count });
       const { data, model } = await askJson(system, user, { order: ['groq', 'gemini'], temperature: 0.6 });
-      const { questions, dropped } = cleanGenerated(data, r.type);
+      const { questions, dropped } = cleanGenerated(data, r.type, Math.random, extra);
       return json({ success: true, model, questions, dropped });
+    }
+
+    if (body.action === 'draw') {
+      if (!body.question?.question_text) return json({ success: false, error: 'No question to draw for' });
+      const { system, user } = drawPrompt(body.question, String(body.wish ?? ''));
+      const { data, model } = await askJson(system, user, { order: ['groq', 'gemini'], temperature: 0.3 });
+      return json({ success: true, model, figure: data?.figure ?? null, picture: typeof data?.picture === 'string' ? data.picture.slice(0, 900) : '' });
     }
 
     if (body.action === 'check') {

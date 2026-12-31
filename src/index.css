@@ -180,6 +180,11 @@
 /* A table in a narrow place: every row is a card, every value has the name of its column. See useFoldingTable. */
 @media screen {
   /* A formula wider than its place can be pushed sideways instead of being cut off. */
+  /* A wide table never makes the page wider: it moves inside its own box. */
+  .q-table { contain: inline-size; max-width: 100%; margin-block: 0.625rem; overflow-x: auto; white-space: normal; }
+  .q-table table { width: auto; border-collapse: collapse; font-size: 0.95em; line-height: 1.4; }
+  .q-table th, .q-table td { border: 1px solid hsl(var(--foreground) / 0.35); padding: 0.375rem 0.75rem; text-align: center; min-width: 3rem; }
+  .q-table th { background: hsl(var(--muted)); font-weight: 600; }
   .scroll-math { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding-block: 0.25rem; }
   /* A shadow at the edge where more is hidden: the two covers move with the formula, the shadows stay. */
   .fold-table[data-folded] .scroll-math {

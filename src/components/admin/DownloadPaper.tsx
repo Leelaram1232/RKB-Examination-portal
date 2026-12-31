@@ -58,7 +58,7 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known }: { e
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when it is opened
   }, [open, examId]);
 
-  const questions = paper?.questions ?? [], missing = questions.filter((q) => !printedAnswer(q)).length;
+  const questions = paper?.questions ?? [], missing = questions.filter((q) => !printedAnswer(q)).length, unsolved = questions.filter((q) => !q.explanation?.trim()).length;
   const marks = questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
   const tied = o.sets.some((s) => s !== 'A') ? paperSections(questions).flatMap((s) => s.questions).filter(tiedQuestion).map((q) => q.no) : [];
   const make = () => {
@@ -76,10 +76,12 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known }: { e
         <div className="divide-y border-y">
           <Toggle title="Key sheet" help="A last page with all the answers, for each set." on={o.key} onChange={(key) => set({ key })} />
           <Toggle title="Answers with questions" help="The correct answer is marked in each question." on={o.answers} onChange={(answers) => set({ answers })} />
+          <Toggle title="Solutions" help="The worked solution of every question, on pages at the end." on={o.solutions} onChange={(solutions) => set({ solutions })} />
         </div>
         <p role="status" className={cn('rounded-md px-3 py-2 text-sm', forTeachers(o) ? 'bg-gold/15' : 'bg-muted')}>
           {forTeachers(o) ? 'Teacher copy. Every page says that it is not for students.' : 'Questions only. This paper has no answers in it.'}
           {forTeachers(o) && missing > 0 && <strong className="block font-medium">{missing} question{missing === 1 ? ' has' : 's have'} no answer saved.</strong>}
+          {o.solutions && unsolved > 0 && <strong className="block font-medium">{unsolved === questions.length ? 'No question of this exam has a solution saved.' : `${unsolved} question${unsolved === 1 ? ' has' : 's have'} no solution saved.`}</strong>}
         </p>
         <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2">
           <div className="min-[420px]:col-span-2"><Choice title="Page direction" value={o.wide} items={[[false, 'Vertical'], [true, 'Horizontal']]} onChange={(wide) => set({ wide })} /></div>

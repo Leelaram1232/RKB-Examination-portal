@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { supabase } from '@/integrations/supabase/client';
 import { repeatGroups } from '@/lib/repeats';
 import { chunks, examSessions } from '@/lib/rows';
+import { withoutTables } from '../../../supabase/functions/_shared/tables';
 
 interface Question {
   id: string; question_number: number; question_text: string; question_type?: string | null; image_url?: string | null; section_name: string;
@@ -45,7 +46,7 @@ export function RepeatFinder({ examId, questions, onChanged }: { examId: string;
     if (tried) await onChanged();
     setBusy(false);
   };
-  const line = (q: Question) => <div className="min-w-0 flex-1 text-sm"><span className="mr-1.5 font-medium">{q.question_number}.</span><span className="line-clamp-3"><MathRenderer content={q.question_text || 'Only a picture'} /></span></div>;
+  const line = (q: Question) => <div className="min-w-0 flex-1 text-sm"><span className="mr-1.5 font-medium">{q.question_number}.</span><span className="line-clamp-3"><MathRenderer content={withoutTables(q.question_text || 'Only a picture')} /></span></div>;
 
   return (
     <>

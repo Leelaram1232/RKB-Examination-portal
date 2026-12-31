@@ -1,6 +1,8 @@
 import 'katex/dist/katex.min.css';
 import katex from 'katex';
 import { memo } from 'react';
+import { hasTable, splitTables } from '../../../supabase/functions/_shared/tables';
+import { QuestionTable } from './QuestionTable';
 
 interface MathRendererProps {
   content: string;
@@ -87,6 +89,16 @@ const DELIMITER_REGEX = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[\s\S]+?\$|\\\([\s
 // Parse and render text with LaTeX
 export const MathRenderer = memo(function MathRenderer({ content, className = '' }: MathRendererProps) {
   if (!content) return null;
+
+  if (hasTable(content)) {
+    return (
+      <div className={className}>
+        {splitTables(content).map((p, i) => (p.table
+          ? <QuestionTable key={i} table={p.table} say={(c) => <MathRenderer content={c} />} />
+          : <MathRenderer key={i} content={p.text} />))}
+      </div>
+    );
+  }
 
   const normalizedContent = normalizeLatexString(content);
 

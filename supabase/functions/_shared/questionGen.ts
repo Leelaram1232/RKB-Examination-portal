@@ -3,8 +3,12 @@
 /** Prompts and checks for generate-questions. No network here, so it can be tested. */
 import { optionLetters, parseNumber } from './scoring.ts';
 import { getFormat, type QuestionType } from './examFormats.ts';
+import { cleanTable, hasTable, putTable } from './tables.ts';
 
 export const MAX_WRITE = 3; // questions per AI call: stays inside the free per-minute limit
+
+/** What a question is built on. The teacher says how many of each. */
+export type Extra = 'diagram' | 'table';
 
 export interface WriteRequest {
   format?: string | null;
@@ -14,6 +18,8 @@ export interface WriteRequest {
   count: number;
   difficulty?: 'easy' | 'medium' | 'hard' | 'mixed';
   diagrams?: 'none' | 'useful' | 'all';
+  /** Every question of this call needs one of these. */
+  extra?: Extra;
   instructions?: string;
   /** Past-paper questions that show the level wanted. */
   examples?: string[];
@@ -32,6 +38,8 @@ export interface GeneratedQuestion {
   solution: string;
   chapter: string;
   figure: unknown;
+  /** What the picture has to show, when it cannot be drawn from numbers. */
+  picture?: string;
 }
 
 export function level(format?: string | null): string {
@@ -53,9 +61,17 @@ export const FIGURES = `"figure" is null, or ONE of these (numbers and short lab
 {"kind":"triangle","a":6,"b":8,"c":10,"labels":["A","B","C"],"showSides":true,"unit":"cm"} (a = BC, b = CA, c = AB)
 {"kind":"circuit","cells":2,"voltage":"6 V","arrangement":"series"|"parallel","load":"resistor","count":2,"labels":"2 Ω, 3 Ω","ammeter":true,"voltmeter":"none"|"loads"|"battery","key":"closed"}
 {"kind":"ray","device":"convex_lens"|"concave_lens"|"concave_mirror"|"convex_mirror","position":"beyond2F"|"at2F"|"between"|"atF"|"inside"} (object only)
-{"kind":"sketch","items":[...]} for anything else (inclined plane, pulleys, forces, P-V diagram, apparatus). Canvas: x 0 to 100, y 0 to 70, y grows DOWNWARDS. Items:
+{"kind":"plot","lines":[{"points":[[0,0],[4,20],[10,20]],"names":["O","A","B"],"curved":false,"label":""}],"xLabel":"t (s)","yLabel":"v (m/s)","closed":false,"arrows":false,"guides":true} (measured graphs: v-t, P-V, I-V, titration; 1 to 3 lines; a cycle is "closed":true with "arrows":true)
+{"kind":"bar","labels":["2020","2021"],"values":[12,18],"xLabel":"Year","yLabel":"Sales","showValues":false}
+{"kind":"pie","labels":["Rent","Food"],"values":[40,60],"show":"percent"|"value"|"degrees"|"none"}
+{"kind":"incline","angle":30,"mass":"2 kg","force":"none"|"up"|"down"|"horizontal","forceLabel":"F","hanging":"3 kg","rough":true} (block on an inclined plane; "hanging" only when a rope goes over a pulley at the top to a second mass)
+{"kind":"pulley","type":"hanging"|"table","left":"4 kg","right":"6 kg","rough":false} (two masses over one pulley; "table": the left one lies on a table)
+{"kind":"sketch","items":[...]} for anything else that a few lines can show (forces, fields, structures). Canvas: x 0 to 100, y 0 to 70, y grows DOWNWARDS. Items:
  {"t":"line"|"arrow","x1":..,"y1":..,"x2":..,"y2":..,"dash":false}, {"t":"circle","x":..,"y":..,"r":..}, {"t":"rect","x":..,"y":..,"w":..,"h":..}, {"t":"poly"|"curve","points":[[x,y],...],"closed":false}, {"t":"text","x":..,"y":..,"s":"30°"}
-Keep labels clear of lines. The figure must match the question exactly and must not show the answer. Give all needed values in the question text too. A question that says "shown" or "figure" must have a figure.`;
+Keep labels clear of lines. The figure must match the question exactly and must not show the answer. Give all needed values in the question text too. A question that says "shown" or "figure" must have a figure.
+Prefer questions whose figure one of these kinds can make. Only where the topic really needs another picture (biology, apparatus, crystal or molecule in 3D, map): "figure" is null and "picture" says in one to three plain sentences exactly what to draw, with every label and value, without the answer.`;
+
+export const TABLES = `"table" is null, or {"columns":[string,...],"rows":[[string,...],...]}: 2 to 6 columns, 2 to 8 rows, short cells, units in "columns", LaTeX in $...$ where needed. Write [TABLE] in "question_text" where it stands. Never write the table itself into the text. The question must need the table: values to read, compare or calculate with.`;
 
 const clip = (s: unknown, n: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const lines = (list: unknown, max: number, n: number) =>
@@ -65,9 +81,10 @@ export function writePrompt(r: WriteRequest): { system: string; user: string } {
   const examples = lines(r.examples, 4, 700);
   const avoid = lines(r.avoid, 30, 130);
   const chapters = (r.chapters || []).slice(0, 6).map((c) => clip(c, 100)).filter(Boolean).join('; ');
+  const diagrams = r.extra === 'diagram' ? 'all' : r.diagrams;
   const system = `You set question papers for Indian engineering and medical entrance exams.
 Level: ${level(r.format)}
-Return ONLY JSON: {"questions":[{"question_text":string,"options":[string,string,string,string]|null,"answer":string,"solution":string,"chapter":string,"figure":object|null}]}
+Return ONLY JSON: {"questions":[{"question_text":string,"options":[string,string,string,string]|null,"answer":string,"solution":string,"chapter":string,"figure":object|null,"picture":string|null,"table":object|null}]}
 Rules:
 - ${TYPE_RULES[r.type]}
 - Solve each question completely BEFORE writing its answer. If the working gives no clean single answer, change the numbers.
@@ -75,7 +92,9 @@ Rules:
 - "solution": 2 to 6 short steps with the final value. Never name an option by its letter.
 - All maths and chemical formulas in LaTeX inside $...$. In JSON write each LaTeX backslash twice, e.g. "$\\\\frac{1}{2}$".
 - Everything needed must be in the question. Write new questions; never copy a published question.
-${r.diagrams === 'none' ? '- No figures: "figure" is null and the text must not mention one.' : `- ${r.diagrams === 'all' ? 'Every question needs a figure.' : 'Give a figure only where a real paper would have one.'}\n${FIGURES}`}`;
+${r.extra === 'table'
+    ? `- Every question is built on a table of data.\n- ${TABLES}\n- "figure" and "picture" are null.`
+    : `- "table" is null.\n${diagrams === 'none' ? '- No figures: "figure" and "picture" are null and the text must not mention one.' : `- ${diagrams === 'all' ? 'Every question needs a figure, and it must be needed to answer the question.' : 'Give a figure only where a real paper would have one.'}\n${FIGURES}`}`}`;
   const user = [
     `Write ${r.count} ${r.subject} question(s).`,
     chapters ? `Chapters (use a different one for each question where possible): ${chapters}` : '',
@@ -103,16 +122,20 @@ export function shuffleOptions(options: string[], answer: string, solution: stri
 }
 
 /** Keeps only complete questions; reports how many were dropped. */
-export function cleanGenerated(raw: any, type: QuestionType, random = Math.random): { questions: GeneratedQuestion[]; dropped: number } {
+export function cleanGenerated(raw: any, type: QuestionType, random = Math.random, extra?: Extra): { questions: GeneratedQuestion[]; dropped: number } {
   const list: any[] = Array.isArray(raw?.questions) ? raw.questions : Array.isArray(raw) ? raw : [];
   const questions: GeneratedQuestion[] = [];
   for (const q of list.slice(0, MAX_WRITE)) {
-    const text = String(q?.question_text ?? '').trim();
+    const text = putTable(String(q?.question_text ?? '').trim(), cleanTable(q?.table));
     const solution = String(q?.solution ?? '').trim();
     if (text.length < 10) continue;
+    const figure = q?.figure && typeof q.figure === 'object' && JSON.stringify(q.figure).length < 8000 ? q.figure : null;
+    const picture = clip(q?.picture, 900);
+    if (extra === 'table' && !hasTable(text)) continue;
+    if (extra === 'diagram' && !figure && !picture) continue;
     const base = {
       question_type: type, question_text: text.slice(0, 5000), solution: solution.slice(0, 4000), chapter: clip(q?.chapter, 100),
-      figure: q?.figure && typeof q.figure === 'object' && JSON.stringify(q.figure).length < 8000 ? q.figure : null,
+      figure, ...(picture ? { picture } : {}),
     };
     if (type === 'NUMERICAL') {
       const answer = String(q?.answer ?? '').replace(/\$/g, '').trim();
@@ -136,7 +159,7 @@ Return ONLY JSON: {"results":[{"n":number,"answer":string,"calc":string,"confide
 - MULTI: one or more options are correct; judge each option separately. "answer" is every correct letter, e.g. "A,C".
 - NUMERICAL: "answer" is the final number only. "calc" is one line of plain arithmetic that gives this number (numbers, + - * / ^ ! ( ), sqrt, sin, cos, tan in radians, ln, log, exp, pi). Leave "calc" out for other types.
 - If a question is unclear, has missing data, has no correct option, or its figure does not match the text: "confidence" below 0.5 and say why in "note" (at most 25 words). Otherwise "confidence" is how sure you are, 0 to 1.
-- A figure is given as drawing data. In "sketch" figures y grows downwards.`;
+- A figure is given as drawing data; a table stands in the question. In "sketch" figures y grows downwards.`;
 
 export function solveInput(questions: any[]): string {
   return questions.slice(0, MAX_WRITE).map((q, i) => [
@@ -144,8 +167,23 @@ export function solveInput(questions: any[]): string {
     `type: ${q.question_type}`,
     `question: ${String(q.question_text ?? '').slice(0, 5000)}`,
     Array.isArray(q.options) ? q.options.slice(0, 4).map((o: unknown, k: number) => `${'ABCD'[k]}) ${String(o ?? '').slice(0, 1000)}`).join('\n') : '',
-    q.figure ? `figure: ${JSON.stringify(q.figure).slice(0, 8000)}` : q.has_picture ? 'note: this question has a picture you cannot see' : '',
+    q.figure ? `figure: ${JSON.stringify(q.figure).slice(0, 8000)}` : q.picture ? `its picture shows: ${clip(q.picture, 900)}` : q.has_picture ? 'note: this question has a picture you cannot see' : '',
   ].filter(Boolean).join('\n')).join('\n\n---\n\n');
+}
+
+/** Draws the diagram of one question that is already written. */
+export function drawPrompt(q: any, wish: string): { system: string; user: string } {
+  const system = `You draw the figure for one exam question. Return ONLY JSON: {"figure":object|null,"picture":string|null}
+${FIGURES}
+- Use only what the question gives. Never change or solve the question, and never show its answer.`;
+  const user = [
+    `Question: ${String(q?.question_text ?? '').slice(0, 5000)}`,
+    Array.isArray(q?.options) ? q.options.slice(0, 4).map((o: unknown, k: number) => `${'ABCD'[k]}) ${clip(o, 400)}`).join('\n') : '',
+    q?.figure ? `The figure it has now, which is not good: ${JSON.stringify(q.figure).slice(0, 6000)}` : '',
+    q?.picture ? `What it should show: ${clip(q.picture, 900)}` : '',
+    wish ? `The teacher says: ${clip(wish, 400)}` : q?.figure ? 'Draw it better: right values, every label clear of the lines, nothing missing.' : '',
+  ].filter(Boolean).join('\n\n');
+  return { system, user };
 }
 
 export const researchPrompt = (format: string | null | undefined, subject: string, chapters: string[]) =>

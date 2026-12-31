@@ -86,7 +86,6 @@ export function QuestionPanel({
   const choose = (answerKey: string) => { setFresh(question.id + answerKey); onSelectOption(answerKey); };
 
   // Check if question text contains LaTeX
-  const questionHasLatex = containsLatex(questionText);
 
   return (
     <div className="space-y-6">
@@ -107,11 +106,7 @@ export function QuestionPanel({
 
       {/* Question Text */}
       <div className="text-lg leading-relaxed">
-        {questionHasLatex ? (
-          <MathRenderer content={questionText} />
-        ) : (
-          questionText
-        )}
+        <MathRenderer content={questionText} />
       </div>
 
       {/* Question Image/Diagram */}

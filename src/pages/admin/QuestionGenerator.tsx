@@ -15,19 +15,21 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { askAi, checkAnswers, CHECK_BATCH as BATCH, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { askAi, checkAnswers, CHECK_BATCH as BATCH, dbType, drawAgain, needsPicture, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { shareOut, type Part } from '@/lib/extras';
 import { setPattern } from '@/lib/arrangeQuestions';
 import { tellAppExamChanged } from '@/lib/appSync';
 import { repeatGroups, repeatsOf, type Compared } from '@/lib/repeats';
 import { examSessions } from '@/lib/rows';
+import { cn } from '@/lib/utils';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
 import { chaptersFor, OFFICIAL_PAPERS } from '@/lib/syllabus';
 import { checkFormat, EXAM_FORMATS, formatQuestions, getFormat, TYPE_NAMES, type FormatRow, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
-import type { GeneratedQuestion } from '../../../supabase/functions/_shared/questionGen';
+import type { Extra, GeneratedQuestion } from '../../../supabase/functions/_shared/questionGen';
+import { hasTable } from '../../../supabase/functions/_shared/tables';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- rows also carry columns that are newer than the generated types
 type Row = Record<string, any>;
-interface Part { subject: string; type: QuestionType; marks: number; count: number }
 
 const COPY_LIMIT = 200;
 const rowText = (q: Row): Compared => ({ text: q.question_text, options: [q.option_a, q.option_b, q.option_c, q.option_d], type: q.question_type, picture: !!q.image_url });
@@ -49,7 +51,9 @@ export default function QuestionGenerator() {
   const [chapters, setChapters] = useState<string[]>([]);
   const [otherChapters, setOtherChapters] = useState('');
   const [difficulty, setDifficulty] = useState('mixed');
-  const [diagrams, setDiagrams] = useState('useful');
+  const [extras, setExtras] = useState<Record<Extra, { on: boolean; count: number }>>({ diagram: { on: false, count: 5 }, table: { on: false, count: 3 } });
+  const [short, setShort] = useState<Part[]>([]); // asked for, but not written
+  const anywhere = useRef(true); // they may come from the whole syllabus
   const [instructions, setInstructions] = useState('');
   const [sourceId, setSourceId] = useState('');
   const [sourceRows, setSourceRows] = useState<Row[]>([]);
@@ -123,8 +127,13 @@ export default function QuestionGenerator() {
     }
   };
 
-  const generate = async (parts: Part[], anyChapter: boolean) => {
+  const wantedExtras = (e: Extra) => (extras[e].on ? extras[e].count : 0);
+  /** `asIs`: the parts already say which questions need a diagram or a table. */
+  const generate = async (wanted: Part[], anyChapter: boolean, asIs = false) => {
     if (!exam || busy) return;
+    const parts = asIs ? wanted : shareOut(wanted, wantedExtras('diagram'), wantedExtras('table')), open = parts.map((p) => p.count);
+    setShort([]);
+    anywhere.current = anyChapter;
     stop.current = false;
     const total = parts.reduce((n, p) => n + p.count, 0);
     const notes = new Map<string, string>();
@@ -134,7 +143,8 @@ export default function QuestionGenerator() {
     let done = 0;
     let dropped = 0;
     try {
-      for (const part of parts) {
+      for (const [at, part] of parts.entries()) {
+        if (stop.current) break;
         const typed = otherChapters.split(/[,\n]/).map((c) => c.trim()).filter(Boolean);
         const chosen = anyChapter ? [] : [...chapters, ...typed];
         const pool = chosen.length ? chosen : chaptersFor(format?.id, part.subject);
@@ -151,10 +161,10 @@ export default function QuestionGenerator() {
         // Extra tries make up for questions that were incomplete or already there.
         let left = part.count;
         for (let tries = Math.ceil(part.count / BATCH) + 3; left > 0 && tries > 0 && !stop.current; tries--) {
-          setProgress(`Writing ${part.subject}, ${TYPE_NAMES[part.type]}: ${done} of ${total} ready`);
+          setProgress(`Writing ${part.subject}, ${TYPE_NAMES[part.type]}${part.extra ? ` with a ${part.extra}` : ''}: ${done} of ${total} ready`);
           const res = await askAi<{ model: string; questions: GeneratedQuestion[]; dropped: number }>('generate-questions', {
             action: 'write', format: format?.id, subject: part.subject, type: part.type, count: Math.min(BATCH, left),
-            chapters: sample(pool, BATCH), difficulty, diagrams, instructions: instructions || undefined,
+            chapters: sample(pool, BATCH), difficulty, diagrams: part.extra === 'diagram' ? 'all' : 'none', extra: part.extra, instructions: instructions || undefined,
             examples: sample(examples, 3).map((q) => [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].filter(Boolean).join(' | ')),
             avoid: [...written.slice(-15), ...sample(existing.filter((q) => sameSection(q.section_name, part.subject)).map((q) => q.question_text as string), 20)].slice(0, 30),
             research: notes.get(part.subject) || undefined,
@@ -163,6 +173,7 @@ export default function QuestionGenerator() {
           const batch: Candidate[] = [];
           for (const q of res.questions.slice(0, left)) {
             const c = toCandidate(q, { section: part.subject, marks: part.marks, writer: res.model });
+            if ((part.extra === 'table' && !hasTable(c.questionText)) || (part.extra === 'diagram' && !c.figure && !c.figureFailed)) { dropped++; continue; }
             const text = candidateText(c);
             written.push(c.questionText); // a repeated one too, so the AI does not write it again
             if (repeatsOf([text], known)[0]) { repeated++; continue; }
@@ -172,6 +183,7 @@ export default function QuestionGenerator() {
           if (!batch.length) continue;
           setCandidates((list) => [...list, ...batch]);
           left -= batch.length;
+          open[at] = left;
           done += batch.length;
           setProgress(`A second AI is solving them: ${done} of ${total} written`);
           await checkBatch(batch);
@@ -183,6 +195,7 @@ export default function QuestionGenerator() {
       toast.error(`${e instanceof Error ? e.message : 'Generation failed'}. ${done} question(s) are ready below.`);
     } finally {
       setProgress('');
+      setShort(parts.map((p, i) => ({ ...p, count: open[i] })).filter((p) => p.count > 0));
     }
   };
 
@@ -214,7 +227,19 @@ export default function QuestionGenerator() {
     try { await checkBatch([c]); } catch (e) { toast.error(e instanceof Error ? e.message : 'Check failed'); }
   };
 
-  const chosen = candidates.filter((c) => c.selected);
+  const redraw = async (c: Candidate, wish: string) => {
+    stop.current = false;
+    try {
+      const next: Candidate = { ...c, ...(await drawAgain(c, wish, () => stop.current)), check: { status: 'unchecked' } };
+      patch(c.id, next);
+      await checkBatch([next]);
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'It could not be drawn'); }
+  };
+
+  const chosen = candidates.filter((c) => c.selected && !needsPicture(c));
+  const noPicture = candidates.filter(needsPicture).length;
+  const missed = (extra?: Extra) => short.reduce((n, p) => n + (p.extra === extra ? p.count : 0), 0);
+  const missedText = ([['with a diagram', missed('diagram')], ['with a table', missed('table')], ['without either', missed()]] as [string, number][]).filter(([, n]) => n).map(([t, n]) => `${n} ${t}`).join(', ');
   const save = async () => {
     const bad = chosen.find((c) => !c.isValid);
     if (bad) return toast.error(`Fix this question first: ${bad.errors.join(', ')}`);
@@ -253,7 +278,7 @@ export default function QuestionGenerator() {
           <CardContent className="grid gap-4 pt-6 md:grid-cols-2">
             <div>
               <Label htmlFor="exam">Exam</Label>
-              <Select value={examId} onValueChange={(v) => { setParams({ exam: v }); setCandidates([]); setFormatId(''); }} disabled={busy || saving}>
+              <Select value={examId} onValueChange={(v) => { setParams({ exam: v }); setCandidates([]); setFormatId(''); setShort([]); }} disabled={busy || saving}>
                 <SelectTrigger id="exam" className="mt-1"><SelectValue placeholder="Choose the exam to fill" /></SelectTrigger>
                 <SelectContent>{exams.map((e) => <SelectItem key={e.id} value={e.id}>{e.exam_name}</SelectItem>)}</SelectContent>
               </Select>
@@ -280,6 +305,39 @@ export default function QuestionGenerator() {
             </div>
           </CardContent>
         </Card>
+
+        {exam && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Diagrams and tables</CardTitle>
+              <CardDescription>Turn one on and say how many of the new questions need it. The rest are written without.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4 sm:grid-cols-2">
+              {([['diagram', 'Diagram questions', 'Drawn by the portal. For the ones it cannot draw you get a prompt for ChatGPT or Gemini.'], ['table', 'Table questions', 'With a table of data to read or calculate from.']] as [Extra, string, string][]).map(([key, title, help]) => (
+                <div key={key} className={cn('rounded border p-4 transition-colors', extras[key].on && 'border-primary/50 bg-primary/5')}>
+                  <div className="flex items-start justify-between gap-3">
+                    <Label htmlFor={`${key}-on`} className="cursor-pointer leading-snug">{title}<span className="mt-1 block text-sm font-normal text-muted-foreground">{help}</span></Label>
+                    <Switch id={`${key}-on`} checked={extras[key].on} disabled={busy} onCheckedChange={(on) => setExtras((e) => ({ ...e, [key]: { ...e[key], on } }))} />
+                  </div>
+                  {extras[key].on && (
+                    <div className="mt-3 flex items-center gap-3">
+                      <Label htmlFor={`${key}-count`}>How many</Label>
+                      <Input id={`${key}-count`} type="number" inputMode="numeric" min={1} max={60} className="w-24" disabled={busy} value={extras[key].count || ''} onChange={(e) => setExtras((x) => ({ ...x, [key]: { ...x[key], count: Math.min(60, Math.max(0, parseInt(e.target.value) || 0)) } }))} />
+                    </div>
+                  )}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {exam && !busy && short.length > 0 && (
+          <div role="status" className="flex flex-wrap items-center gap-3 rounded border border-warning bg-warning/10 p-4 text-sm">
+            <p className="min-w-0 flex-1 basis-60"><strong className="font-medium">{sum(short)} question{sum(short) === 1 ? ' was' : 's were'} not written:</strong> {missedText}.</p>
+            <Button size="sm" disabled={saving} onClick={() => generate(short, anywhere.current, true)}><Sparkles className="mr-2 h-4 w-4" />Make the missing ones</Button>
+            <Button size="sm" variant="ghost" onClick={() => setShort([])}>Leave them</Button>
+          </div>
+        )}
 
         {exam && format && pattern && (
           <Card key={`${examId}${format.id}`}>
@@ -320,7 +378,7 @@ export default function QuestionGenerator() {
                   <CardDescription>One AI writes the questions and a different one solves them without seeing the answers. You decide what is saved.</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-4 sm:grid-cols-3">
                     <div>
                       <Label htmlFor="type">Question type</Label>
                       <Select value={type} onValueChange={(v) => setType(v as QuestionType)}>
@@ -341,17 +399,6 @@ export default function QuestionGenerator() {
                           <SelectItem value="easy">Easy</SelectItem>
                           <SelectItem value="medium">Medium</SelectItem>
                           <SelectItem value="hard">Hard</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="diagrams">Diagrams</Label>
-                      <Select value={diagrams} onValueChange={setDiagrams}>
-                        <SelectTrigger id="diagrams" className="mt-1"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="useful">Where they help</SelectItem>
-                          <SelectItem value="all">In every question</SelectItem>
-                          <SelectItem value="none">None</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
@@ -396,6 +443,9 @@ export default function QuestionGenerator() {
                     </Button>
                     {busy && <Button variant="destructive" onClick={() => { stop.current = true; setProgress('Stopping after this step…'); }}><Square className="mr-2 h-4 w-4" />Stop</Button>}
                   </div>
+                  {wantedExtras('diagram') + wantedExtras('table') > 0 && (
+                    <p className="text-sm">{mixText(count, wantedExtras('diagram'), wantedExtras('table'))}</p>
+                  )}
                   <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
                     {busy ? <><Loader2 className="mr-2 inline h-4 w-4 animate-spin" />{progress}. Keep this page open.</> : 'Free AI plans allow only a few questions each minute, so a full paper takes a while and may need more than one day.'}
                   </p>
@@ -435,14 +485,14 @@ export default function QuestionGenerator() {
         {candidates.length > 0 && (
           <section className="space-y-4" aria-label="Questions to review">
             <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 rounded border bg-background p-3">
-              <span className="font-medium">{candidates.length} to review, {chosen.length} ticked</span>
-              <Button variant="outline" size="sm" onClick={() => setCandidates((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
+              <span className="font-medium">{candidates.length} to review, {chosen.length} ticked{noPicture > 0 && <span className="block text-sm font-normal text-warning">{noPicture} need{noPicture === 1 ? 's' : ''} a picture from you</span>}</span>
+              <Button variant="outline" size="sm" onClick={() => setCandidates((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 && !needsPicture(c) })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
               <Button size="sm" className="ml-auto" disabled={!chosen.length || saving} onClick={save}>
                 {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save {chosen.length} to the exam
               </Button>
             </div>
             {candidates.map((c) => (
-              <CandidateCard key={c.id} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onCheck={() => recheck(c)}
+              <CandidateCard key={c.id} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onCheck={() => recheck(c)} onDraw={(wish) => redraw(c, wish)}
                 onRemove={() => setCandidates((l) => l.filter((x) => x.id !== c.id))} />
             ))}
           </section>
@@ -450,6 +500,12 @@ export default function QuestionGenerator() {
       </div>
     </AdminLayout>
   );
+}
+
+/** "Of these 20: 5 with a diagram, 3 with a table, 12 without." */
+function mixText(count: number, diagrams: number, tables: number): string {
+  const d = Math.min(count, diagrams), t = Math.min(count - d, tables), rest = count - d - t;
+  return `Of ${count === 1 ? 'this 1 question' : `these ${count}`}: ${[d && `${d} with a diagram`, t && `${t} with a table`, rest && `${rest} without`].filter(Boolean).join(', ')}.${diagrams + tables > count ? ' You asked for more diagrams and tables than questions.' : ''}`;
 }
 
 function sameSection(a: string | null | undefined, b: string): boolean {

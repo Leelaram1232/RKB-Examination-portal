@@ -64,6 +64,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { TableEditor } from '@/components/admin/TableEditor';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { getFormat, TYPE_NAMES, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
@@ -1097,6 +1098,7 @@ const QuestionManagement = () => {
                   })}
                   placeholder="Enter the question..."
                 />
+                <TableEditor text={currentQuestion.question_text || ''} onChange={(question_text) => setCurrentQuestion({ ...currentQuestion, question_text })} />
                 <div className="mt-2 p-2 border rounded bg-muted/50">
                   <p className="text-[10px] text-muted-foreground mb-1 font-semibold uppercase">Preview:</p>
                   <MathRenderer content={currentQuestion.question_text || ''} />

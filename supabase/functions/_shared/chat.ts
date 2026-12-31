@@ -1,7 +1,8 @@
 // deno-lint-ignore-file no-explicit-any
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON from AI providers */
 /** Prompt and checks for the question chat (ai-question-assistant). No network here, so it can be tested. */
-import { cleanGenerated, FIGURES, level, TYPE_RULES, type GeneratedQuestion } from './questionGen.ts';
+import { cleanGenerated, FIGURES, level, TABLES, TYPE_RULES, type GeneratedQuestion } from './questionGen.ts';
+import { hasTable, withoutTables } from './tables.ts';
 import { TYPE_NAMES, type QuestionType } from './examFormats.ts';
 
 export const MAX_PER_REPLY = 4; // more would not fit in the free per-minute limit
@@ -9,7 +10,7 @@ export const MAX_PER_REQUEST = 40;
 export const MAX_MESSAGE = 8000;
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
-export interface ListedQuestion { n: number; type: string; text: string; options?: (string | null)[] | null; answer?: string | null }
+export interface ListedQuestion { n: number; type: string; text: string; options?: (string | null)[] | null; answer?: string | null; /** It has a diagram. */ picture?: boolean }
 export interface ChatRequest {
   messages: ChatMessage[];
   subject?: string;
@@ -42,7 +43,7 @@ export function numbersNamed(text: string): number[] {
 }
 
 const full = (q: ListedQuestion) => [
-  `${q.n}. [${q.type}] ${clip(q.text, 900)}`,
+  `${q.n}. [${q.type}]${q.picture ? ' [diagram]' : ''} ${clip(q.text, 900)}`,
   q.options?.some(Boolean) ? q.options.slice(0, 4).map((o, i) => `${'ABCD'[i]}) ${clip(o, 200)}`).join('  ') : '',
   `Answer: ${q.answer || 'none'}`,
 ].filter(Boolean).join('\n');
@@ -61,7 +62,7 @@ export function shownWhole(draft: ListedQuestion[], message: string): number[] {
 function listed(all: ListedQuestion[], whole: number[], max: number): string {
   const wanted = all.filter((q) => whole.includes(q.n));
   const rest = all.filter((q) => !wanted.includes(q)).slice(-max);
-  return [...wanted.map(full), ...rest.map((q) => `${q.n}. ${oneLine(q.text, 90)}`)].join('\n');
+  return [...wanted.map(full), ...rest.map((q) => `${q.n}. ${q.picture ? '[diagram] ' : ''}${hasTable(q.text) ? '[table] ' : ''}${oneLine(withoutTables(q.text), 90)}`)].join('\n');
 }
 
 export function chatPrompt(r: ChatRequest): { system: string; user: string } {
@@ -69,9 +70,10 @@ export function chatPrompt(r: ChatRequest): { system: string; user: string } {
   const last = history[history.length - 1]?.content ?? '';
   const whole = shownWhole(r.draft ?? [], last);
   const savedWhole = r.draft?.length ? [] : numbersNamed(last).slice(0, MAX_FULL);
-  const wantsFigure = /diagram|figure|graph|circuit|picture|sketch|drawing/i.test(history.filter((m) => m.role === 'user').slice(-2).map((m) => m.content).join(' '));
+  const asked = history.filter((m) => m.role === 'user').slice(-2).map((m) => m.content).join(' ');
+  const wantsFigure = /diagram|figure|graph|chart|circuit|picture|image|sketch|draw/i.test(asked), wantsTable = /\btables?\b|tabular|data interpretation/i.test(asked) || (r.draft ?? []).some((q) => whole.includes(q.n) && hasTable(q.text));
   const system = `You are the assistant of a teacher at an Indian coaching centre (JEE, EAPCET, NEET). You help with their exam papers and with any subject question.
-Return ONLY JSON: {"reply":string,"questions":[{"replaces":number|null,"question_type":string,"question_text":string,"options":[string,string,string,string]|null,"answer":string,"solution":string,"section":string,"figure":object|null}],"still_to_write":number}
+Return ONLY JSON: {"reply":string,"questions":[{"replaces":number|null,"question_type":string,"question_text":string,"options":[string,string,string,string]|null,"answer":string,"solution":string,"section":string,"figure":object|null,"picture":string|null,"table":object|null}],"still_to_write":number}
 
 What to do:
 - Read what the teacher really wants. A greeting, a doubt, "explain", a problem to solve or a question about the paper gets a normal answer in "reply" and an empty "questions" list. Explain step by step when they ask why or how.
@@ -93,7 +95,8 @@ ${(Object.keys(TYPE_RULES) as QuestionType[]).map((t) => `  ${t} (${TYPE_NAMES[t
 - "section": the subject, for example "Physics".
 - All maths and chemical formulas, also in "reply", in LaTeX inside $...$. In JSON write each LaTeX backslash twice, e.g. "$\\\\frac{1}{2}$".
 - Do not repeat questions that are listed below.
-${wantsFigure ? `- ${FIGURES}` : '- "figure" is null and the text must not mention a figure.'}`;
+${wantsFigure || wantsTable ? '- A number like "3 with diagrams, 2 with tables" means exactly that many; the others have neither. In the waiting list [diagram] and [table] mark the ones already written.\n' : ''}${wantsFigure ? `- ${FIGURES}` : '- "figure" and "picture" are null and the text must not mention a figure.'}
+${wantsTable ? `- ${TABLES}` : '- "table" is null.'}`;
 
   const user = [
     r.exam ? `EXAM: ${oneLine(r.exam.name, 100)}\n${r.exam.summary}` : 'EXAM: none chosen yet (needed only for saving).',

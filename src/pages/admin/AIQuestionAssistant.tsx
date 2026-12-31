@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useExamMarks } from '@/hooks/useExamMarks';
-import { askAi, checkAnswers, CHECK_BATCH, findAnswers, dbType, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { askAi, checkAnswers, CHECK_BATCH, drawAgain, findAnswers, dbType, needsPicture, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
 import { pagesNamed, wantsAnswers, wishFor } from '@/lib/chatWishes';
 import { changed, copies, isEdit, placesFor } from '@/lib/editedQuestions';
 import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
@@ -328,7 +328,7 @@ export default function AIQuestionAssistant() {
         setStatus(written.length ? `Writing: ${written.length} of ${written.length + left} ready` : 'Thinking');
         const res = await askAi<Reply>('ai-question-assistant', {
           messages: all.slice(-8), exam_id: examId || undefined, subject: subject === ANY ? undefined : subject, left: left || undefined,
-          draft: numbered.map((c, i) => ({ n: i + 1, type: dbType(c), text: c.questionText, options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD], answer: answerOf(c) })),
+          draft: numbered.map((c, i) => ({ n: i + 1, type: dbType(c), text: c.questionText, options: c.questionType === 'FILL_BLANK' ? null : [c.optionA, c.optionB, c.optionC, c.optionD], answer: answerOf(c), picture: !!(c.figure || c.imageUrl || c.figureFailed) })),
         }, stopped, waiting);
         if (stopped()) break;
         if (round === 0) {
@@ -426,7 +426,7 @@ export default function AIQuestionAssistant() {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each shared file
   }, [shared]);
 
-  const chosen = list.filter((c) => c.selected);
+  const chosen = list.filter((c) => c.selected && !needsPicture(c));
   const ready = chosen.filter((c) => c.isValid);
   // The buttons work on the ticked questions, or on the whole list when none is ticked.
   const scope = chosen.length ? chosen : list;
@@ -563,7 +563,7 @@ export default function AIQuestionAssistant() {
                 <div className="sticky top-0 z-10 space-y-3 rounded border bg-background p-3" role="toolbar" aria-label="Actions for the questions">
                  <div className="flex flex-wrap items-center gap-3">
                   <span className="font-medium">{list.length} to review, {chosen.length} ticked</span>
-                  <Button variant="outline" size="sm" onClick={() => setList((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
+                  <Button variant="outline" size="sm" onClick={() => setList((l) => l.map((c) => ({ ...c, selected: chosen.length === 0 && !needsPicture(c) })))}>{chosen.length ? 'Untick all' : 'Tick all'}</Button>
                   <Button size="sm" className="ml-auto" disabled={!ready.length || saving || busy || !examId} onClick={save}>
                     {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}{examId ? `Save ${ready.length} to the exam` : 'Choose an exam to save'}
                   </Button>
@@ -595,6 +595,13 @@ export default function AIQuestionAssistant() {
                 </div>
                 {list.map((c, i) => (
                   <CandidateCard key={c.id} number={i + 1} question={c} busy={busy} onChange={(change) => patch(c.id, change)} onRemove={() => remove([c.id], `Question ${i + 1} removed.`)}
+                    onDraw={async (wish) => {
+                      stop.current = new AbortController();
+                      try {
+                        patch(c.id, { ...(await drawAgain(c, wish, stopped)), check: { status: 'unchecked' } });
+                        await check([c.id]);
+                      } catch (e) { toast.error((e as Error).message); } finally { setStatus(''); }
+                    }}
                     onCheck={async () => {
                       stop.current = new AbortController();
                       try { await check([c.id]); } catch (e) { toast.error((e as Error).message); } finally { setStatus(''); }

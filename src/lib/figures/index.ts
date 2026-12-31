@@ -1,11 +1,12 @@
 /**
- * Diagrams drawn by code from a few numbers. figures.ts, circuitDiagram.ts, rayDiagram.ts and diagramKind.ts are
+ * Diagrams drawn by code from a few numbers. figures.ts, figureHints.ts, circuitDiagram.ts, rayDiagram.ts and diagramKind.ts are
  * the same files as in the RKB app (src/lib/questionPaper); fix a drawing in both places.
  */
 import { compileExpr, figureSvg, svgToJpeg, triangleValid, type FigureSpec } from './figures.ts';
 import { cleanSketch, sketchSvg, type SketchSpec } from './sketch.ts';
+import { chartSvg, cleanChart, type ChartSpec } from './charts.ts';
 
-export type AnyFigure = FigureSpec | SketchSpec;
+export type AnyFigure = FigureSpec | SketchSpec | ChartSpec;
 export { svgToJpeg };
 
 const oneOf = <T extends string>(v: unknown, list: readonly T[], otherwise: T): T => (list.includes(v as T) ? (v as T) : otherwise);
@@ -19,6 +20,7 @@ export function cleanFigure(raw: unknown): AnyFigure | null {
   let spec: AnyFigure | null = null;
   switch (r.kind) {
     case 'sketch': spec = cleanSketch(r); break;
+    case 'plot': case 'bar': case 'pie': case 'incline': case 'pulley': spec = cleanChart(r); break;
     case 'graph': {
       const functions = (Array.isArray(r.functions) ? r.functions : []).map((x) => s(x)).filter(Boolean).slice(0, 3);
       const xMin = n(r.xMin, -5), xMax = n(r.xMax, 5);
@@ -72,4 +74,10 @@ export function cleanFigure(raw: unknown): AnyFigure | null {
   return spec;
 }
 
-export const drawFigure = (spec: AnyFigure): string => (spec.kind === 'sketch' ? sketchSvg(spec) : figureSvg(spec));
+export function drawFigure(spec: AnyFigure): string {
+  switch (spec.kind) {
+    case 'sketch': return sketchSvg(spec);
+    case 'plot': case 'bar': case 'pie': case 'incline': case 'pulley': return chartSvg(spec);
+    default: return figureSvg(spec);
+  }
+}
