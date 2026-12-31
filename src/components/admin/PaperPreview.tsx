@@ -12,7 +12,7 @@ import { MathRenderer } from '@/components/exam/MathRenderer';
 import { inAndroidApp, printPage, storeFile, type StoredFile } from '@/lib/androidApp';
 import { CENTRE } from '@/lib/centre';
 import { clock, duration, longDate, shortDate } from '@/lib/dates';
-import { forTeachers, isTable, namesOption, paginate, paperSections, paperSet, printedAnswer, textLines, twoLists, type Block, type PaperOptions, type SetLetter } from '@/lib/paper';
+import { fileOptions, forTeachers, isTable, namesOption, paginate, paperFiles, paperSections, paperSet, printedAnswer, textLines, twoLists, type Block, type PaperFile, type PaperOptions, type SetLetter } from '@/lib/paper';
 import { omrPrint, numberEntry, sheetNumber, type OmrPrint } from '@/lib/omr';
 import { chosenStudents, earlierPrints, loadSheetStudents, saveOmrPrint, type SheetStudent } from '@/lib/omrData';
 import { canMakePdf, pagesToPdf } from '@/lib/pagesToPdf';
@@ -28,9 +28,11 @@ const WIDE = { w: 297 * MM, h: 209.6 * MM, first: 180 * MM, next: 173 * MM, body
 const sizeOf = (o: PaperOptions) => (o.wide ? WIDE : UPRIGHT);
 const lookOf = (o: PaperOptions) => `${o.large ? ' pp--large' : ''}${o.wide ? ' pp--wide' : ''}`;
 
-interface Part extends Omit<Block, 'h'> { node: ReactNode; flow: 'cover' | 'questions' | 'key' | 'solutions' }
+interface Part extends Omit<Block, 'h'> { node: ReactNode; flow: 'cover' | 'questions' | 'key' }
 interface Fit { n: number; zoom: number }
-interface Page { kind: 'questions' | 'rough' | 'key' | 'solutions'; cover: string[]; columns: string[][] }
+interface Page { kind: 'questions' | 'rough' | 'key'; cover: string[]; columns: string[][] }
+
+const LABEL: Record<PaperFile, string> = { copy: 'Teacher copy', paper: 'Question paper', solutions: 'Solution paper', key: 'Key sheet', omr: 'OMR sheets', omrkey: 'OMR key' };
 
 const Tick = () => <svg className="pp-tick" viewBox="0 0 12 12" aria-label="correct"><path d="M1.5 6.5 4.8 10 10.8 2" fill="none" stroke="#1b1b19" strokeWidth="2" /></svg>;
 const Say = ({ text }: { text: string }) => <MathRenderer content={text} />;
@@ -40,10 +42,10 @@ const lineOf = (l: string) => (isTable(l) ? <div data-fit><Say text={l} /></div>
 const optionsOf = (q: FullQuestion) => [q.option_a, q.option_b, q.option_c, q.option_d, q.pictures.A, q.pictures.B, q.pictures.C, q.pictures.D].join('\n');
 
 /** Everything on the paper as small blocks, in order. `first`: the questions with their options as they are saved. */
-function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<string, string | null>, set: SetLetter | null, first: FullQuestion[], code: string | null): Part[] {
+function makeParts({ exam, questions }: Paper, file: PaperFile, o: PaperOptions, pictures: Map<string, string | null>, set: SetLetter | null, first: FullQuestion[], code: string | null): Part[] {
   const sections = paperSections(questions), parts: Part[] = [];
   const add = (flow: Part['flow'], id: string, node: ReactNode, more: Partial<Part> = {}) => parts.push({ flow, id, node, ...more });
-  const marking = markingLines(questions, exam);
+  const marking = markingLines(questions, exam), forStudents = file === 'paper' || file === 'copy', saved = new Map(first.map((q) => [q.id, q]));
   const picture = (url: string) => {
     const src = pictures.get(url);
     return src ? <img className="pp-img" src={src} alt="" /> : <p className="pp-lost">This picture could not be loaded</p>;
@@ -52,11 +54,11 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
   add('cover', 'head', <div className="pp-head"><img src={logo} alt="" /><div><b>{CENTRE.name}</b><span>{CENTRE.address.join(', ')}<br />Phone {CENTRE.phone}</span></div>{set && <div className="pp-set"><small>SET</small>{set}</div>}</div>);
   add('cover', 'title', (
     <>
-      <div className="pp-title"><b>{exam.exam_name}</b><span>{forTeachers(o) ? 'Teacher copy' : 'Question paper'}, code {exam.exam_code}{code && `, print ${code}`}</span></div>
+      <div className="pp-title"><b>{exam.exam_name}</b><span>{LABEL[file]}, code {exam.exam_code}{code && `, print ${code}`}</span></div>
       <div className="pp-facts">
         {[['Date', longDate(exam.exam_date)], ['Time', clock(exam.exam_time)], ['Duration', duration(exam.duration_minutes)], ['Maximum marks', exam.total_marks]].map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}
       </div>
-      <div className="pp-who">{['Name of the student', 'Hall ticket number', 'Signature'].map((k) => <div key={k}><small>{k}</small></div>)}</div>
+      {forStudents && <div className="pp-who">{['Name of the student', 'Hall ticket number', 'Signature'].map((k) => <div key={k}><small>{k}</small></div>)}</div>}
     </>
   ));
   const notes = [
@@ -66,9 +68,9 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
     ...(o.rough ? ['Use only the page for rough work at the end for your calculations.'] : []),
     ...(o.notes && exam.instructions ? exam.instructions.split(/\r?\n/).map((l) => l.trim().replace(/^(\d{1,2}[.)]|[-•*])\s+/, '')).filter(Boolean) : []),
   ];
-  add('cover', 'notes', <p className="pp-h">Instructions</p>, { withNext: true });
-  notes.forEach((text, i) => add('cover', `note${i}`, <div className="pp-note pp-zoom"><span>{i + 1}.</span><span>{text}</span></div>));
-  if (sections.length > 1) {
+  if (forStudents) add('cover', 'notes', <p className="pp-h">Instructions</p>, { withNext: true });
+  if (forStudents) notes.forEach((text, i) => add('cover', `note${i}`, <div className="pp-note pp-zoom"><span>{i + 1}.</span><span>{text}</span></div>));
+  if (sections.length > 1 && file !== 'key') {
     add('cover', 'parts', (
       <>
         <p className="pp-h">Parts of this paper</p>
@@ -80,6 +82,10 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
     ));
   }
   add('cover', 'gap', <div className="pp-gap" />);
+  if (file === 'key') {
+    addKey('cover');
+    return parts;
+  }
 
   for (const s of sections) {
     const own = markingLines(s.questions, exam), mixed = new Set(s.questions.map((q) => Number(q.marks))).size > 1;
@@ -91,8 +97,13 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
     ), { withNext: true });
     for (const q of s.questions) addQuestion(q, mixed);
   }
-  const lastGroup = parts[parts.length - 1].group;
-  if (questions.length) add('questions', 'end', <p className="pp-end">*** End of paper ***</p>, { group: lastGroup });
+  if (questions.length) {
+    const last = parts[parts.length - 1];
+    last.withNext = true;
+    add('questions', 'end', <p className="pp-end">*** End of paper ***</p>, { group: last.group });
+  }
+  if (o.key) addKey('key');
+  return parts;
 
   function addQuestion(q: FullQuestion & { no: number }, mixed: boolean) {
     const type = q.question_type || 'MCQ', group = q.id, answer = o.answers ? printedAnswer(q) : null;
@@ -108,6 +119,7 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
     if (mixed) pieces.push(<p className="pp-tag">Marks: {q.marks}</p>);
     if (q.image_url) pieces.push(picture(q.image_url));
     if (type === 'NUMERICAL') {
+      if (!o.solutions) // else it stands just below
       pieces.push(<p data-fit>Answer: {o.answers ? (answer ? <b><Say text={answer} /><Tick /></b> : <i>not saved</i>) : <span className="pp-blank" />}</p>);
     } else {
       const right = answer ? optionLetters(answer) : '';
@@ -124,45 +136,39 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
           ))}
         </div>,
       );
-      if (o.answers && !right) pieces.push(<p className="pp-tag">Answer not saved</p>);
+      if (o.answers && !right && !o.solutions) pieces.push(<p className="pp-tag">Answer not saved</p>);
     }
     pieces.forEach((node, i) => add('questions', `${q.id}.${i}`, (
-      <div className={`pp-q${i ? '' : ' pp-q--first'}${i === pieces.length - 1 ? ' pp-q--last' : ''}`}>{!i && <span className="pp-no">{q.no}.</span>}<div className="pp-zoom">{node}</div></div>
-    ), { group }));
+      <div className={`pp-q${i ? '' : ' pp-q--first'}${i === pieces.length - 1 && !o.solutions ? ' pp-q--last' : ''}`}>{!i && <span className="pp-no">{q.no}.</span>}<div className="pp-zoom">{node}</div></div>
+    ), { group, withNext: o.solutions && i === pieces.length - 1 }));
+    if (o.solutions) addSolution(q);
   }
 
-  if (o.key) {
-    add('key', 'keyhead', <p className="pp-big">Key sheet{set && `, Set ${set}`}</p>, { withNext: true });
+  /** The answer and the steps, below the question. A long solution may go on in the next column; the answer and the first step stay with the question. */
+  function addSolution(q: FullQuestion) {
+    const answer = printedAnswer(q), steps = q.explanation?.trim() ?? '', moved = optionsOf(q) !== optionsOf(saved.get(q.id) ?? q);
+    const lines = steps ? textLines(steps).map(lineOf) : [<p className="pp-tag">Solution not saved</p>];
+    const pieces: ReactNode[] = [
+      <p data-fit>Answer: {answer ? <b><Say text={answer} /></b> : <i>not saved</i>}</p>,
+      steps ? <><p className="pp-solution">Solution</p>{moved && namesOption(steps) && <p className="pp-tag">The options changed places in this set. Letters in this solution are those of Set A.</p>}{lines[0]}</> : lines[0],
+      ...lines.slice(1),
+    ];
+    pieces.forEach((node, i) => add('questions', `v${q.id}.${i}`, (
+      <div className={`pp-q pp-sol${i === pieces.length - 1 ? ' pp-q--last' : ''}`}><div className="pp-zoom">{node}</div></div>
+    ), { withNext: !i }));
+  }
+
+  function addKey(flow: 'cover' | 'key') {
+    add(flow, 'keyhead', <p className="pp-big">Key sheet{set && `, Set ${set}`}</p>, { withNext: true });
     for (const s of sections) {
-      add('key', `k${s.from}`, <div className="pp-section"><div><b>{s.name}</b><span>Questions {s.from} to {s.to}</span></div></div>, { withNext: true });
+      add(flow, `k${s.from}`, <div className="pp-section"><div><b>{s.name}</b><span>Questions {s.from} to {s.to}</span></div></div>, { withNext: true });
       for (let i = 0; i < s.questions.length; i += 6) {
-        add('key', `k${s.from}.${i}`, (
+        add(flow, `k${s.from}.${i}`, (
           <div className="pp-keys pp-zoom">{s.questions.slice(i, i + 6).map((q) => <div key={q.id} data-fit><span>{q.no}</span><span>{printedAnswer(q) ? <Say text={printedAnswer(q)!} /> : 'not saved'}</span></div>)}</div>
         ));
       }
     }
   }
-
-  if (o.solutions) {
-    const saved = new Map(first.map((q) => [q.id, q]));
-    add('solutions', 'solhead', <p className="pp-big">Solutions{set && `, Set ${set}`}</p>, { withNext: true });
-    for (const s of sections) {
-      add('solutions', `v${s.from}`, <div className="pp-section"><div><b>{s.name}</b><span>Questions {s.from} to {s.to}</span></div></div>, { withNext: true });
-      for (const q of s.questions) {
-        const answer = printedAnswer(q), steps = q.explanation?.trim() ?? '', moved = optionsOf(q) !== optionsOf(saved.get(q.id) ?? q);
-        const pieces: ReactNode[] = [
-          <p data-fit>Answer: {answer ? <b><Say text={answer} /></b> : <i>not saved</i>}</p>,
-          ...(steps ? textLines(steps).map(lineOf) : [<p className="pp-tag">Solution not saved</p>]),
-          ...(steps && moved && namesOption(steps) ? [<p className="pp-tag">The options changed places in this set. Letters in this solution are those of Set A.</p>] : []),
-        ];
-        // A long solution may go on in the next column; its number stays with the answer and the first step.
-        pieces.forEach((node, i) => add('solutions', `v${q.id}.${i}`, (
-          <div className={`pp-q${i ? '' : ' pp-q--first'}${i === pieces.length - 1 ? ' pp-q--last' : ''}`}>{!i && <span className="pp-no">{q.no}.</span>}<div className="pp-zoom">{node}</div></div>
-        ), { withNext: !i }));
-      }
-    }
-  }
-  return parts;
 }
 
 /** Measures the blocks as they will be printed and puts them on pages. */
@@ -205,14 +211,13 @@ async function layOut(box: HTMLElement, parts: Part[], o: PaperOptions): Promise
   pages.push(...questions.map((columns): Page => ({ kind: 'questions', cover: [], columns })));
   if (o.rough) pages.push({ kind: 'rough', cover: [], columns: [] });
   pages.push(...paginate(of('key'), { columns: 1, height: NEXT }).map((columns): Page => ({ kind: 'key', cover: [], columns })));
-  pages.push(...paginate(of('solutions'), { columns: o.columns, height: NEXT }).map((columns): Page => ({ kind: 'solutions', cover: [], columns })));
   return { pages, fits };
 }
 
-interface Frame { exam: Paper['exam']; o: PaperOptions; scale: number; /** The print number, when there is an OMR sheet for this paper. */ code?: string | null }
+interface Frame { exam: Paper['exam']; file: PaperFile; /** What goes into this file. */ o: PaperOptions; scale: number; /** The print number, when there is an OMR sheet for this paper. */ code?: string | null }
 
 /** One page on the screen, made smaller to fit. When it is printed it has its real size. */
-function Sheet({ exam, o: chosen, scale, code, no, total, set, bare, children }: Frame & { no: number; total: number; set?: SetLetter | null; /** An OMR sheet for students. */ bare?: boolean; children: ReactNode }) {
+function Sheet({ exam, file, o: chosen, scale, code, no, total, set, bare, children }: Frame & { no: number; total: number; set?: SetLetter | null; /** An OMR sheet for students. */ bare?: boolean; children: ReactNode }) {
   const o = bare ? { ...chosen, wide: false, large: false } : chosen, size = sizeOf(o); // an OMR sheet always stands upright
   return (
     <div className="pp-place" style={{ width: size.w * scale, height: size.h * scale, '--scale': scale, ...size.place } as CSSProperties}>
@@ -220,7 +225,7 @@ function Sheet({ exam, o: chosen, scale, code, no, total, set, bare, children }:
         {!bare && (
           <>
             <img className="pp-mark" src={logo} alt="" />
-            {forTeachers(o) && <p className="pp-secret">TEACHER COPY - NOT FOR STUDENTS</p>}
+            {forTeachers(o) && <p className="pp-secret">{file === 'solutions' ? 'SOLUTION PAPER - ONLY AFTER THE EXAM' : 'TEACHER COPY - NOT FOR STUDENTS'}</p>}
             {no > 1 && <div className="pp-top"><span>{exam.exam_name}</span><span>{exam.exam_code}{set && `, Set ${set}`}</span></div>}
           </>
         )}
@@ -231,12 +236,15 @@ function Sheet({ exam, o: chosen, scale, code, no, total, set, bare, children }:
   );
 }
 
-/** All pages of one set: the questions, the page for rough work, the key and the solutions. */
-function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & { paper: Paper; pictures: Map<string, string | null>; set: SetLetter | null; onReady: (set: SetLetter | null, pages: number) => void; onFail: (why: string) => void }) {
-  const { o, scale, exam, code = null } = frame, measure = useRef<HTMLDivElement>(null);
+/** Counts of pages are kept for each file and set, so a file is never saved with the pages of another. */
+const countOf = (file: PaperFile, set: SetLetter | null) => `${file} ${set ?? ''}`;
+
+/** All pages of one file for one set. */
+function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & { paper: Paper; pictures: Map<string, string | null>; set: SetLetter | null; onReady: (id: string, pages: number) => void; onFail: (why: string) => void }) {
+  const { o, file, scale, exam, code = null } = frame, id = countOf(file, set), measure = useRef<HTMLDivElement>(null);
   const [made, setMade] = useState<{ of: Part[]; pages: Page[]; fits: Map<string, Fit> } | null>(null);
   const mine = useMemo((): Paper => ({ exam: paper.exam, questions: paperSet(paper.questions, set, o.mix, paper.exam.id) }), [paper, set, o.mix]);
-  const parts = useMemo(() => makeParts(mine, o, pictures, set, paper.questions, code), [mine, o, pictures, set, paper.questions, code]);
+  const parts = useMemo(() => makeParts(mine, file, o, pictures, set, paper.questions, code), [mine, file, o, pictures, set, paper.questions, code]);
   const byId = useMemo(() => new Map(parts.map((p) => [p.id, p])), [parts]);
   const ready = made && made.of === parts ? made : null, total = ready ? ready.pages.length : 0;
 
@@ -246,13 +254,13 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
     void layOut(measure.current, parts, o).then((r) => here && setMade({ of: parts, ...r }), (e) => here && onFail(e?.message || 'The paper could not be made.'));
     return () => { here = false; };
   }, [parts, o, onFail]);
-  useEffect(() => { onReady(set, total); }, [set, total, onReady]);
-  useEffect(() => () => onReady(set, 0), [set, onReady]);
+  useEffect(() => { onReady(id, total); }, [id, total, onReady]);
+  useEffect(() => () => onReady(id, 0), [id, onReady]);
 
   if (!ready) {
     return (
       <div ref={measure} className={`pp-measure pp${lookOf(o)}`} aria-hidden="true">
-        {parts.map((p, i) => <div key={p.id} className="pp-block" data-block={i} style={{ width: (p.flow === 'questions' || p.flow === 'solutions') && o.columns === 2 ? sizeOf(o).column : sizeOf(o).body }}>{p.node}</div>)}
+        {parts.map((p, i) => <div key={p.id} className="pp-block" data-block={i} style={{ width: p.flow === 'questions' && o.columns === 2 ? sizeOf(o).column : sizeOf(o).body }}>{p.node}</div>)}
       </div>
     );
   }
@@ -263,7 +271,7 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
   return (
     <>
       {ready.pages.map((page, i) => (
-        <Sheet key={i} exam={exam} o={o} scale={scale} code={code} set={set} no={i + 1} total={total}>
+        <Sheet key={i} exam={exam} file={file} o={o} scale={scale} code={code} set={set} no={i + 1} total={total}>
           <div className={`pp-body${i ? '' : ' pp-body--first'}`}>
             {page.cover.map(block)}
             {page.kind === 'rough' && <p className="pp-big">Space for rough work</p>}
@@ -275,15 +283,14 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
   );
 }
 
-type View = SetLetter | 'paper' | 'all' | 'omr' | 'omrkey';
-
 /** The finished paper in a popup: look at it, change it, save it or print it. */
 export default function PaperPreview({ examId: id, options, onClose }: { examId: string; options: PaperOptions; onClose: () => void }) {
   const [o, setO] = useState(options);
   const [data, setData] = useState<{ paper: Paper; pictures: Map<string, string | null> } | null>(null);
   const [failed, setFailed] = useState('');
   const [counts, setCounts] = useState<Record<string, number>>({});
-  const [wanted, setWanted] = useState<View | null>(null);
+  const [wanted, setWanted] = useState<PaperFile | null>(null);
+  const [wantedSet, setWantedSet] = useState<SetLetter | 'all' | null>(null);
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [space, setSpace] = useState(UPRIGHT.w);
@@ -309,16 +316,14 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
     return () => { here = false; };
   }, [id, version]);
 
-  const views: [View, string][] = [
-    ...(o.sets.length ? o.sets.map((s): [View, string] => [s, `Set ${s}`]) : [['paper', 'Question paper'] as [View, string]]),
-    ...(o.sets.length > 1 ? [['all', 'All sets'] as [View, string]] : []),
-    ...(o.omr ? [['omr', 'OMR sheets'] as [View, string]] : []),
-    ...(o.omr && o.key ? [['omrkey', 'OMR key'] as [View, string]] : []),
-  ];
-  const view = views.find(([v]) => v === wanted)?.[0] ?? views[0][0];
+  // Which file is on the screen, and of which set. Only that is saved or printed. The OMR sheet is the same for all sets.
+  const files = paperFiles(o), view = files.find((f) => f === wanted) ?? files[0];
+  const sets: [SetLetter | 'all', string][] = view === 'omr' ? [] : [...o.sets.map((s): [SetLetter, string] => [s, `Set ${s}`]), ...(o.sets.length > 1 ? [['all', 'All sets'] as ['all', string]] : [])];
+  const set = sets.find(([s]) => s === wantedSet)?.[0] ?? sets[0]?.[0] ?? null, chosenSets: (SetLetter | null)[] = set === 'all' ? o.sets : [set];
+  const mine = useMemo(() => fileOptions(o, view), [o, view]);
   const onSheets = view === 'omr' || view === 'omrkey', size = sizeOf({ ...o, wide: o.wide && !onSheets });
-  const shown: (SetLetter | null)[] = onSheets ? [] : view === 'all' ? o.sets : view === 'paper' ? [null] : [view];
-  const onReady = useCallback((set: SetLetter | null, pages: number) => setCounts((c) => ({ ...c, [set ?? '']: pages })), []);
+  const shown = onSheets ? [] : chosenSets;
+  const onReady = useCallback((id: string, pages: number) => setCounts((c) => ({ ...c, [id]: pages })), []);
 
   // With OMR sheets the order of every set and the key are saved when it is printed, so checking does not depend on later changes.
   const withSets = o.sets.length > 0;
@@ -342,11 +347,11 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
     return [...(named ? chosenStudents(o, students ?? []) : []), ...Array<null>(named ? o.spare : 1).fill(null)];
   }, [named, students, o]);
   const sheets = print && view === 'omr' ? people.flatMap((who) => print.layout.pages.map((_, page) => ({ who, page, set: null as SetLetter | null })))
-    : print && view === 'omrkey' ? (o.sets.length ? o.sets : [null]).flatMap((set) => print.layout.pages.map((_, page) => ({ who: null, page, set }))) : [];
-  const ready = !!data && (view !== 'omr' || !named || !!students) && shown.every((s) => counts[s ?? ''] > 0), total = onSheets ? sheets.length : shown.reduce((n, s) => n + (counts[s ?? ''] ?? 0), 0);
+    : print && view === 'omrkey' ? chosenSets.flatMap((set) => print.layout.pages.map((_, page) => ({ who: null, page, set }))) : [];
+  const ready = !!data && (view !== 'omr' || !named || !!students) && shown.every((s) => counts[countOf(view, s)] > 0), total = onSheets ? sheets.length : shown.reduce((n, s) => n + (counts[countOf(view, s)] ?? 0), 0);
 
   // The name of the file when it is saved or printed. A teacher copy must not look like the students' paper.
-  const which = view === 'omr' ? 'OMR sheets' : view === 'omrkey' ? 'TEACHER COPY OMR key' : `${view === 'all' ? `Sets ${o.sets.join(' ')} - ` : view === 'paper' ? '' : `Set ${view} - `}${forTeachers(o) ? `TEACHER COPY with ${o.solutions ? 'solutions' : 'answers'}` : 'question paper'}`;
+  const which = `${set === 'all' ? `Sets ${o.sets.join(' ')} - ` : set ? `Set ${set} - ` : ''}${{ copy: `TEACHER COPY with ${o.solutions ? 'solutions' : 'answers'}`, paper: 'question paper', solutions: 'SOLUTION PAPER', key: 'TEACHER COPY key sheet', omr: 'OMR sheets', omrkey: 'TEACHER COPY OMR key' }[view]}`;
   const name = data ? `${data.paper.exam.exam_name} - ${which}`.replace(/[\\/:*?"<>|]+/g, ' ') : '';
   useEffect(() => {
     if (!name) return;
@@ -412,17 +417,17 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   if (data && !onSheets) {
     // The numbers are those of the set that is on the screen.
     const { questions, exam } = data.paper, numbered = paperSections(paperSet(questions, shown[0], o.mix, exam.id)).flatMap((s) => s.questions);
-    const of = view === 'all' ? ` of Set ${shown[0]}` : '';
+    const of = set === 'all' ? ` of Set ${shown[0]}` : '';
     const lost = numbered.filter((q) => [q.image_url, ...Object.values(q.pictures)].some((u) => u && !data.pictures.get(u))).map((q) => q.no);
-    if (lost.length) notes.push(`A picture could not be loaded in question ${lost.join(', ')}${of}. Check it before you print.`);
+    if (lost.length && view !== 'key') notes.push(`A picture could not be loaded in question ${lost.join(', ')}${of}. Check it before you print.`);
     const open = numbered.filter((q) => !printedAnswer(q)).map((q) => q.no);
-    if (forTeachers(o) && open.length) notes.push(`No answer is saved for question ${open.slice(0, 12).join(', ')}${open.length > 12 ? ` and ${open.length - 12} more` : ''}${of}.`);
+    if (forTeachers(mine) && open.length) notes.push(`No answer is saved for question ${open.slice(0, 12).join(', ')}${open.length > 12 ? ` and ${open.length - 12} more` : ''}${of}.`);
     const unsolved = numbered.filter((q) => !q.explanation?.trim()).map((q) => q.no);
-    if (o.solutions && unsolved.length) notes.push(`No solution is saved for ${unsolved.length === numbered.length ? 'any question' : `question ${unsolved.slice(0, 12).join(', ')}${unsolved.length > 12 ? ` and ${unsolved.length - 12} more` : ''}${of}`}.`);
+    if (mine.solutions && unsolved.length) notes.push(`No solution is saved for ${unsolved.length === numbered.length ? 'any question' : `question ${unsolved.slice(0, 12).join(', ')}${unsolved.length > 12 ? ` and ${unsolved.length - 12} more` : ''}${of}`}. Press Change to write the missing ones.`);
     const marks = questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
     if (marks !== Number(exam.total_marks)) notes.push(`The questions add up to ${marks} marks, but the exam says ${exam.total_marks}.`);
   }
-  const kind = view === 'omr' ? (named ? `${people.filter(Boolean).length} with a name, ${o.spare} spare` : 'print one for each student') : view === 'omrkey' ? 'teacher copy' : forTeachers(o) ? `teacher copy with ${o.solutions ? 'solutions' : 'answers'}` : 'questions only';
+  const kind = view === 'omr' ? (named ? `${people.filter(Boolean).length} with a name, ${o.spare} spare` : 'print one for each student') : { copy: `teacher copy with ${o.solutions ? 'solutions' : 'answers'}`, paper: 'questions only', solutions: 'for after the exam', key: 'teacher copy', omrkey: 'teacher copy' }[view];
 
   const wide = o.wide && !onSheets, upright = wide && inAndroidApp();
 
@@ -443,12 +448,20 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
               </Button>
             </div>
           </div>
-          {views.length > 1 && (
-            <div role="group" aria-label="What to show, save and print" className="flex gap-2 overflow-x-auto px-4 pb-2 [scrollbar-width:none]">
-              {views.map(([v, label]) => (
+          <div role="group" aria-label="File to show, save and print" className="flex gap-2 overflow-x-auto px-4 pb-2 [scrollbar-width:none]">
+            {files.map((v) => (
+              <button
+                key={v} type="button" aria-pressed={v === view} disabled={making !== null} onClick={(e) => { e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); setWanted(v); pagesBox.current?.scrollTo(0, 0); }}
+                className={cn('min-h-10 shrink-0 rounded-full border px-4 text-sm transition-colors', v === view ? 'border-primary bg-primary font-medium text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+              >{LABEL[v]}</button>
+            ))}
+          </div>
+          {sets.length > 1 && (
+            <div role="group" aria-label="Set to show, save and print" className="flex gap-1 overflow-x-auto px-4 pb-2 [scrollbar-width:none]">
+              {sets.map(([v, label]) => (
                 <button
-                  key={v} type="button" aria-pressed={v === view} disabled={making !== null} onClick={() => { setWanted(v); pagesBox.current?.scrollTo(0, 0); }}
-                  className={cn('min-h-10 shrink-0 rounded-full border px-4 text-sm transition-colors', v === view ? 'border-primary bg-primary font-medium text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+                  key={v} type="button" aria-pressed={v === set} disabled={making !== null} onClick={() => { setWantedSet(v); pagesBox.current?.scrollTo(0, 0); }}
+                  className={cn('min-h-10 shrink-0 rounded-md px-3 text-sm transition-colors', v === set ? 'bg-muted font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground')}
                 >{label}</button>
               ))}
             </div>
@@ -463,9 +476,9 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
             {!ready && !failed && <Loading />}
             {ready && view === 'omr' && !named && <p className="mx-auto mb-3 max-w-3xl text-center text-sm text-muted-foreground">Set the number of copies in the print window.</p>}
           </div>
-          {data && shown.map((s) => <SetPages key={s ?? ''} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={o} scale={scale} code={print?.code} onReady={onReady} onFail={setFailed} />)}
+          {data && shown.map((s) => <SetPages key={countOf(view, s)} file={view} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={mine} scale={scale} code={print?.code} onReady={onReady} onFail={setFailed} />)}
           {data && print && ready && sheets.map((s, i) => (
-            <Sheet key={i} exam={data.paper.exam} o={o} scale={scale} bare no={i + 1} total={sheets.length}>
+            <Sheet key={i} exam={data.paper.exam} file={view} o={mine} scale={scale} bare no={i + 1} total={sheets.length}>
               <OmrSheet paper={data.paper} print={print} mix={o.mix} page={s.page} who={s.who} answers={view === 'omrkey' ? s.set ?? 'one' : false} />
             </Sheet>
           ))}
@@ -475,7 +488,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
           <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Smaller" disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z / 1.4))}><Minus className="h-4 w-4" /></Button>
           <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Larger" disabled={scale >= 2} onClick={() => setZoom((z) => z * 1.4)}><Plus className="h-4 w-4" /></Button>
         </div>
-        <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} onMake={setO} start={o} known={data?.paper} onChanged={() => setVersion((v) => v + 1)} />
+        <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} onMake={(n) => { if (n.key !== o.key || n.answers !== o.answers || n.solutions !== o.solutions) setWanted(null); setO(n); }} start={o} known={data?.paper} onChanged={() => setVersion((v) => v + 1)} />
 
         <Dialog open={!!stored} onOpenChange={(on) => !on && setStored(null)}>
           <DialogContent className="max-w-sm">

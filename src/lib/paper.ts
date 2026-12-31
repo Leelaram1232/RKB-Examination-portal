@@ -11,11 +11,11 @@ const WHO: SheetsFor[] = ['none', 'all', 'app', 'portal', 'pick', 'names'];
 
 /** What the admin chooses in the popup. It is kept in the page's address; anything not there is off. */
 export interface PaperOptions {
-  /** A last page with all answers. */
+  /** In the teacher copy: a last page with all answers. */
   key: boolean;
   /** The correct option is marked in each question. */
   answers: boolean;
-  /** The worked solutions, on pages after the questions. */
+  /** The answer and the worked solution below each question. */
   solutions: boolean;
   columns: 1 | 2;
   /** The pages lie on their long side. */
@@ -73,6 +73,22 @@ export const writeOptions = (o: PaperOptions) =>
   ]).toString();
 
 export const forTeachers = (o: PaperOptions) => o.key || o.answers || o.solutions;
+
+/** The files that can be made. "copy": everything that was asked for in one file. */
+export type PaperFile = 'copy' | 'paper' | 'solutions' | 'key' | 'omr' | 'omrkey';
+
+/** Every file on its own; the first one is what was asked for. */
+export function paperFiles(o: PaperOptions): PaperFile[] {
+  const alone: PaperFile[] = o.solutions && !o.key && !o.answers ? ['solutions', 'paper', 'key'] : ['paper', 'solutions', 'key'];
+  return [...(o.key || o.answers ? ['copy' as const] : []), ...alone, ...(o.omr ? ['omr' as const, 'omrkey' as const] : [])];
+}
+
+/** What goes into one file. The students' paper never has an answer in it, whatever was chosen. */
+export function fileOptions(o: PaperOptions, file: PaperFile): PaperOptions {
+  if (file === 'copy') return o;
+  const teacher = file === 'solutions' || file === 'key';
+  return { ...o, key: file === 'key', answers: file === 'solutions', solutions: file === 'solutions', rough: o.rough && !teacher };
+}
 
 export interface PaperQuestion {
   id: string;

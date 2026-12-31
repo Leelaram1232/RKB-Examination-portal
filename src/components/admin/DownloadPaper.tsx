@@ -77,16 +77,17 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known, onCha
           <DialogDescription>{paper ? `${paper.exam.exam_name}, ${questions.length} question${questions.length === 1 ? '' : 's'}` : failed ? 'The questions could not be loaded.' : 'Loading the questions'}</DialogDescription>
         </DialogHeader>
         <div className="divide-y border-y">
-          <Toggle title="Key sheet" help="A last page with all the answers, for each set." on={o.key} onChange={(key) => set({ key })} />
+          <Toggle title="Key sheet" help="A last page with all the answers in the teacher copy." on={o.key} onChange={(key) => set({ key })} />
           <Toggle title="Answers with questions" help="The correct answer is marked in each question." on={o.answers} onChange={(answers) => set({ answers })} />
-          <Toggle title="Solutions" help="The worked solution of every question, on pages at the end." on={o.solutions} onChange={(solutions) => set({ solutions })} />
+          <Toggle title="Solutions" help="The answer and the worked solution are written below each question." on={o.solutions} onChange={(solutions) => set({ solutions })} />
         </div>
         <p role="status" className={cn('rounded-md px-3 py-2 text-sm', forTeachers(o) ? 'bg-gold/15' : 'bg-muted')}>
-          {forTeachers(o) ? 'Teacher copy. Every page says that it is not for students.' : 'Questions only. This paper has no answers in it.'}
+          {o.key || o.answers ? 'Teacher copy. Every page says that it is not for students.' : o.solutions ? 'Solution paper. Give it to students only after the exam.' : 'Questions only. This paper has no answers in it.'}
+          <span className="block">You can also save the question paper, the solution paper and the key sheet one by one.</span>
           {forTeachers(o) && missing > 0 && <strong className="block font-medium">{missing} question{missing === 1 ? ' has' : 's have'} no answer saved.</strong>}
-          {o.solutions && unsolved > 0 && <strong className="block font-medium">{unsolved === questions.length ? 'No question of this exam has a solution saved.' : `${unsolved} question${unsolved === 1 ? ' has' : 's have'} no solution saved.`}</strong>}
+          {unsolved > 0 && <strong className="block font-medium">{unsolved === questions.length ? 'No question of this exam has a solution saved.' : `${unsolved} question${unsolved === 1 ? ' has' : 's have'} no solution saved.`}</strong>}
         </p>
-        {o.solutions && unsolved > 0 && <Button variant="outline" onClick={() => setWriting(true)}><Sparkles className="mr-2 h-4 w-4" />Write the missing solutions</Button>}
+        {unsolved > 0 && <Button variant="outline" onClick={() => setWriting(true)}><Sparkles className="mr-2 h-4 w-4" />Write the missing solutions</Button>}
         <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2">
           <div className="min-[420px]:col-span-2"><Choice title="Page direction" value={o.wide} items={[[false, 'Vertical'], [true, 'Horizontal']]} onChange={(wide) => set({ wide })} /></div>
           <Choice title="Columns" value={o.columns} items={[[2, 'Two'], [1, 'One']]} onChange={(columns) => set({ columns })} />

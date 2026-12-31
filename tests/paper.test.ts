@@ -1,5 +1,5 @@
 import { assert, assertEquals } from 'jsr:@std/assert@1';
-import { forTeachers, mixOptions, omrPlan, paginate, paperSet, paperSections, printedAnswer, readOptions, textLines, twoLists, writeOptions, type Block } from '../src/lib/paper.ts';
+import { fileOptions, forTeachers, mixOptions, omrPlan, paginate, paperFiles, paperSet, paperSections, printedAnswer, readOptions, textLines, twoLists, writeOptions, type Block } from '../src/lib/paper.ts';
 
 const q = (x: object) => ({ id: 'q', question_text: 't', section_name: 'Physics', marks: 4, option_a: 'a', option_b: 'b', option_c: 'c', option_d: 'd', ...x });
 
@@ -9,6 +9,16 @@ Deno.test('answers are off unless they were asked for', () => {
   const all = { key: true, answers: false, solutions: true, columns: 1 as const, wide: true, large: true, rough: true, notes: false, second: true, sets: ['A' as const, 'C' as const], mix: true, omr: true, who: 'pick' as const, picked: ['r1', 'r2'], names: 'Ravi, 0042\nSai', spare: 7 };
   assertEquals(readOptions(new URLSearchParams(writeOptions(all))), all);
   assertEquals(readOptions(new URLSearchParams(writeOptions(none))), none);
+});
+
+Deno.test('every file on its own, and the question paper never has answers', () => {
+  const none = readOptions(new URLSearchParams('')), all = { ...none, key: true, answers: true, solutions: true, rough: true, omr: true };
+  assertEquals(paperFiles(none), ['paper', 'solutions', 'key']);
+  assertEquals(paperFiles({ ...none, solutions: true })[0], 'solutions');
+  assertEquals(paperFiles(all), ['copy', 'paper', 'solutions', 'key', 'omr', 'omrkey']);
+  assert(!forTeachers(fileOptions(all, 'paper')) && !forTeachers(fileOptions(all, 'omr')));
+  assertEquals(fileOptions(all, 'copy'), all);
+  assertEquals(fileOptions(none, 'solutions'), { ...none, answers: true, solutions: true });
 });
 
 Deno.test('subjects stay together and are numbered in one row', () => {
