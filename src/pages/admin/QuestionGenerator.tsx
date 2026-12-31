@@ -291,7 +291,7 @@ export default function QuestionGenerator() {
             <div>
               <Label htmlFor="format">Exam format</Label>
               <Select value={format?.id ?? ''} onValueChange={setFormatId} disabled={!exam || busy || saving}>
-                <SelectTrigger id="format" className="mt-1"><SelectValue placeholder="Choose JEE Main, JEE Advanced or EAPCET" /></SelectTrigger>
+                <SelectTrigger id="format" className="mt-1"><SelectValue placeholder="Choose JEE, NEET or EAPCET" /></SelectTrigger>
                 <SelectContent>{EXAM_FORMATS.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}</SelectContent>
               </Select>
               {format && <p className="mt-2 text-sm text-muted-foreground">{newFormat && existing.length > 0 ? `When you save, the exam and its ${existing.length} questions get the marks of this format.` : `The real paper has ${formatQuestions(format)} questions in ${format.minutes} minutes.`}</p>}

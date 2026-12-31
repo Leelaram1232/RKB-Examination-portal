@@ -89,7 +89,7 @@ export function AppConnectionCard({ exam, refreshKey = 0, onOpened }: Props) {
             ) : (
               <p className="text-muted-foreground">
                 {exam.status === 'draft'
-                  ? 'First choose the exam format (JEE, EAPCET) or your own marks in Edit Exam. Then add the questions and open the exam. Choose its students in the app. Name, date and time can be changed in either place.'
+                  ? 'First choose the exam format (JEE, NEET, EAPCET) or your own marks in Edit Exam. Then add the questions and open the exam. Choose its students in the app. Name, date and time can be changed in either place.'
                   : exam.public_registration
                     ? 'RKB app students start this exam from the app; everyone else registers and logs in on this website. Publishing the results sends the app students\' marks to the app.'
                     : 'Only the students chosen in the app can write this exam, so it is not listed on this website. To list it, turn on "Also open to everyone on this website" in Edit Exam.'}

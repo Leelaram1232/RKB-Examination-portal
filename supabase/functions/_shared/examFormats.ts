@@ -6,6 +6,7 @@
  *  - JEE Main: NTA Information Bulletin 2026, section 2.4 (75 questions, +4 / -1 for MCQ and numerical).
  *  - JEE Advanced: the 2026 question papers on jeeadv.ac.in. The pattern changes from year to year.
  *  - AP / TG EAPCET: 160 questions, 1 mark each, no negative marking, 180 minutes, 25% to qualify.
+ *  - NEET UG 2026 (checked 31 December 2026): 180 questions, +4 / -1, 180 minutes. 213 was the general cut-off of 2026; it changes every year.
  */
 export type QuestionType = 'MCQ' | 'MULTI' | 'NUMERICAL' | 'MATCH_COLUMN';
 export interface FormatPart { type: QuestionType; count: number; marks: number; negative: number }
@@ -47,6 +48,7 @@ export const EXAM_FORMATS: ExamFormat[] = [
     subjects: same(MPC, [part('MCQ', 4, 3, 1), part('MULTI', 5, 4, 1), part('NUMERICAL', 5, 4, 0), part('NUMERICAL', 4, 2, 0)]),
     note: 'The pattern changes every year. This is the 2026 paper. Set the four numericals of each subject that share a passage to 2 marks.',
   },
+  { id: 'neet', name: 'NEET', minutes: 180, passing: 213, subjects: same(['Physics', 'Chemistry', 'Botany', 'Zoology'], [part('MCQ', 45, 4, 1)]) },
   eapcet('ap_eapcet_eng', 'AP EAPCET, Engineering', ENGINEERING),
   eapcet('tg_eapcet_eng', 'TG EAPCET, Engineering', ENGINEERING),
   eapcet('ap_eapcet_agri', 'AP EAPCET, Agriculture and Pharmacy', AGRICULTURE),

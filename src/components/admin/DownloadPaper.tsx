@@ -3,7 +3,10 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { FileDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { Input } from '@/components/ui/input';
+import { numbersIn } from '@/lib/omr';
 import { forTeachers, paperSections, printedAnswer, readOptions, SETS, tiedQuestion, type PaperOptions } from '@/lib/paper';
 import { loadPaper, type Paper } from '@/lib/paperData';
 import { cn } from '@/lib/utils';
@@ -48,7 +51,7 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known }: { e
 
   useEffect(() => {
     if (!open) return;
-    setO(start ?? { ...readOptions(new URLSearchParams()), notes: true });
+    setO(start ?? { ...readOptions(new URLSearchParams()), notes: true, named: true, spare: 5 });
     setFailed(false);
     if (known) return setPaper(known);
     setPaper(null);
@@ -100,7 +103,22 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known }: { e
           {tied.length > 0 && <p role="alert" className="mt-2 rounded-md bg-gold/15 px-3 py-2 text-sm">Question {tied.slice(0, 8).join(', ')}{tied.length > 8 ? ` and ${tied.length - 8} more` : ''} may belong to the question beside it. In sets B, C and D they can be apart. Check them.</p>}
           </div>}
           {o.sets.some((s) => s !== 'A') && <Toggle title="Mix the options too" help='A to D change places. Options like "None of these" stay.' on={o.mix} onChange={(mix) => set({ mix })} />}
-          <Toggle title="OMR answer sheet" help="A page with circles to print for each student." on={o.omr} onChange={(omr) => set({ omr })} />
+          <Toggle title="OMR answer sheet" help="For an exam on paper. Keep it on when you print the question papers too: both get the same print number." on={o.omr} onChange={(omr) => set({ omr })} />
+          {o.omr && <Toggle title="Names on the OMR sheets" help="One sheet for each approved student, with name, hall ticket number and QR code." on={o.named} onChange={(named) => set({ named })} />}
+          {o.omr && o.named && (
+            <div className="grid grid-cols-1 gap-4 py-3 min-[420px]:grid-cols-2">
+              <div>
+                <Label htmlFor="omr-only">Only these students</Label>
+                <Input id="omr-only" className="mt-1" value={o.only} onChange={(e) => set({ only: e.target.value })} placeholder="All, or 12, 15-20" aria-describedby="omr-only-help" aria-invalid={!numbersIn(o.only)} />
+                <p id="omr-only-help" className={cn('mt-1 text-sm', numbersIn(o.only) ? 'text-muted-foreground' : 'text-destructive')}>{numbersIn(o.only) ? 'Last digits of the hall ticket numbers.' : 'Write numbers like 12, 15-20.'}</p>
+              </div>
+              <div>
+                <Label htmlFor="omr-spare">Spare sheets</Label>
+                <Input id="omr-spare" className="mt-1" type="number" inputMode="numeric" min={0} max={200} value={o.spare} onChange={(e) => set({ spare: Math.min(200, Math.max(0, Math.floor(Number(e.target.value)) || 0)) })} aria-describedby="omr-spare-help" />
+                <p id="omr-spare-help" className="mt-1 text-sm text-muted-foreground">Without a name, for a spoiled sheet or a late student.</p>
+              </div>
+            </div>
+          )}
           <Toggle title="Page for rough work" help="One empty page after the questions." on={o.rough} onChange={(rough) => set({ rough })} />
           {!!paper?.exam.instructions?.trim() && <Toggle title="This exam's own instructions" help="Turn it off if they are only about writing on a computer." on={o.notes} onChange={(notes) => set({ notes })} />}
           {questions.some((q) => q.question_text_alt) && <Toggle title="Second language" help="Used for the questions that have it." on={o.second} onChange={(second) => set({ second })} />}
@@ -108,7 +126,7 @@ export function PaperDialog({ examId, open, onClose, onMake, start, known }: { e
         {!!paper && marks !== Number(paper.exam.total_marks) && <p className="text-sm text-muted-foreground">The questions add up to {marks} marks, but the exam says {paper.exam.total_marks}.</p>}
         <DialogFooter className="sticky -bottom-5 -mb-5 gap-2 border-t bg-background pb-5 pt-3 sm:-bottom-6 sm:-mb-6 sm:pb-6">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={make} disabled={!questions.length}>
+          <Button onClick={make} disabled={!questions.length || (o.omr && o.named && !numbersIn(o.only))}>
             {!paper && !failed ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileDown className="mr-2 h-4 w-4" />}{paper && !questions.length ? 'No questions yet' : 'Make the paper'}
           </Button>
         </DialogFooter>

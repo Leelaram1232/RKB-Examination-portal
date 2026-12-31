@@ -8,7 +8,7 @@ const eq = (a: unknown, b: unknown, m = '') => {
 
 Deno.test('formats add up to the official totals', () => {
   eq(EXAM_FORMATS.map((f) => [f.id, formatQuestions(f), formatTotal(f), f.minutes]), [
-    ['jee_main', 75, 300, 180], ['jee_advanced_1', 48, 180, 180], ['jee_advanced_2', 54, 180, 180],
+    ['jee_main', 75, 300, 180], ['jee_advanced_1', 48, 180, 180], ['jee_advanced_2', 54, 180, 180], ['neet', 180, 720, 180],
     ['ap_eapcet_eng', 160, 160, 180], ['tg_eapcet_eng', 160, 160, 180], ['ap_eapcet_agri', 160, 160, 180], ['tg_eapcet_agri', 160, 160, 180],
   ]);
   eq(formatMarking(getFormat('jee_advanced_2')!), { MCQ: [[3, 1]], MULTI: [[4, 1]], NUMERICAL: [[4, 0], [2, 0]] });

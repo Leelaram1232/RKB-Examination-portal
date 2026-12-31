@@ -42,3 +42,11 @@ Deno.test('a type the pattern does not have, EAPCET and Advanced', () => {
   eq(adv.items.map((i) => i.id), ['q2', 'q1']); // 4 marks first, then the 2 marks of the passage
   eq(planSections(jee, [], { order: true }).items, []);
 });
+
+Deno.test('a Biology label is Botany or Zoology, by the words', () => {
+  const bio = { section_name: 'Biology' }, p = planSections(getFormat('neet')!, [
+    q(1, 'Double fertilisation in flowering plants gives the endosperm', bio), q(2, 'Pressure and temperature in the xylem: which is correct?', bio), q(3, 'The nephron of the human kidney', bio), q(4, 'Insulin is a hormone of the pancreas', bio), q(5, 'A block of mass 2 kg on a spring', { section_name: 'Physics' }),
+  ], { order: true });
+  eq(p.items.map((i) => [i.id, i.subject]), [['q5', 'Physics'], ['q1', 'Botany'], ['q2', 'Botany'], ['q3', 'Zoology'], ['q4', 'Zoology']]);
+  eq(p.rows.map((r) => [r.subject, r.have, r.need]), [['Physics', 1, 45], ['Chemistry', 0, 45], ['Botany', 2, 45], ['Zoology', 2, 45]]);
+});

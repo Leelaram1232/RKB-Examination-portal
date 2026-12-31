@@ -4,7 +4,7 @@ import { formatMarking, formatTotal, getFormat, type ExamFormat } from '../../su
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- copies rows with whatever columns they have */
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-const SHORT: Record<string, string> = { jee_main: 'JEEM', jee_advanced_1: 'ADV1', jee_advanced_2: 'ADV2', ap_eapcet_eng: 'APE', tg_eapcet_eng: 'TGE', ap_eapcet_agri: 'APA', tg_eapcet_agri: 'TGA' };
+const SHORT: Record<string, string> = { jee_main: 'JEEM', jee_advanced_1: 'ADV1', jee_advanced_2: 'ADV2', neet: 'NEET', ap_eapcet_eng: 'APE', tg_eapcet_eng: 'TGE', ap_eapcet_agri: 'APA', tg_eapcet_agri: 'TGA' };
 
 /** JEEM-050127-KQ: what, when, and two letters so no two are the same. */
 export function newCode(formatId: string | null | undefined, date: string, random = Math.random) {

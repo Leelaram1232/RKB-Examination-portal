@@ -73,7 +73,7 @@ async function draw(page: HTMLElement, css: string, sharp: number) {
   return { ...size, points: [w * 0.75, h * 0.75], bytes: new Uint8Array(await jpeg.arrayBuffer()) };
 }
 
-export async function pagesToPdf(pages: HTMLElement[], title: string, onPage: (done: number) => void): Promise<Blob> {
+export async function pagesToPdf(pages: HTMLElement[], title: string, onPage: (done: number) => void, exact = false): Promise<Blob> {
   const css = await styles(), parts: Uint8Array[] = [], places: number[] = [], text = new TextEncoder();
   let at = 0;
   const put = (x: string | Uint8Array) => { const b = typeof x === 'string' ? text.encode(x) : x; parts.push(b); at += b.length; };
@@ -84,8 +84,8 @@ export async function pagesToPdf(pages: HTMLElement[], title: string, onPage: (d
     put('endobj\n');
   };
   put('%PDF-1.4\n%\u00e2\u00e3\n');
-  // Many pages are made a little less sharp, so the file can still be sent.
-  const sharp = (pages.length > 40 ? 150 : 200) / 96;
+  // Many pages are made a little less sharp, so the file can still be sent. Never an OMR sheet: its circles are read by a scanner.
+  const sharp = (pages.length > 40 && !exact ? 150 : 200) / 96;
   for (const [i, page] of pages.entries()) {
     const p = await draw(page, css, sharp), no = 4 + i * 3, [w, h] = p.points.map((x) => x.toFixed(2));
     const show = text.encode(`q ${w} 0 0 ${h} 0 0 cm /P Do Q`);

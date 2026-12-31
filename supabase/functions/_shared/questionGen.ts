@@ -45,6 +45,7 @@ export interface GeneratedQuestion {
 export function level(format?: string | null): string {
   if (format?.startsWith('jee_advanced')) return 'JEE Advanced: every question needs two or more ideas put together, careful conditions and real calculation. No direct formula substitution, no plain recall.';
   if (format === 'jee_main') return 'JEE Main: NCERT-based but applied; two to four steps of working, about 2.5 minutes each. Numerical answers are whole numbers (say "nearest integer" if rounding is needed).';
+  if (format === 'neet') return 'NEET UG: every fact as in the NCERT textbooks of Class 11 and 12; one minute for each question. Physics: one or two steps with a formula and neat numbers. Chemistry: facts, trends and short calculations. Botany and Zoology: exact NCERT facts, terms and examples, and labelled diagrams. Mix the styles of the real paper: direct questions, "Statement I / Statement II", "Assertion A / Reason R", "Match List-I with List-II" (four entries on each side, the options are complete matchings), "which of these are correct: A, B and D only". All of them have 4 options and exactly one correct.';
   if (format?.includes('eapcet')) return `${format.startsWith('tg') ? 'Telangana' : 'Andhra Pradesh'} EAPCET: based on the Intermediate (IPE) textbooks; a prepared student should finish in about one minute. Formula use, standard results and precise facts; numbers that work out neatly.`;
   return 'Objective competitive exam for Intermediate (Class 11 and 12) students.';
 }

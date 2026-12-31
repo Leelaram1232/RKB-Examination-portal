@@ -120,7 +120,7 @@ export function SectionPlanner({ examId, questions, subjects, onChanged }: Props
               <div>
                 <Label htmlFor="pattern">Exam pattern</Label>
                 <Select value={formatId} onValueChange={(v) => { setFormatId(v); setChosen({}); setAsked([]); }} disabled={busy}>
-                  <SelectTrigger id="pattern" className="mt-1"><SelectValue placeholder="Choose JEE Main, JEE Advanced or EAPCET" /></SelectTrigger>
+                  <SelectTrigger id="pattern" className="mt-1"><SelectValue placeholder="Choose JEE, NEET or EAPCET" /></SelectTrigger>
                   <SelectContent>{EXAM_FORMATS.map((f) => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}</SelectContent>
                 </Select>
                 {format && exam.exam_format !== format.id && <p className="mt-1.5 text-sm text-muted-foreground">The exam gets this pattern too, so the marks and negative marks of its questions change to it.</p>}

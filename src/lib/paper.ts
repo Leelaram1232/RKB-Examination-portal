@@ -29,6 +29,12 @@ export interface PaperOptions {
   mix: boolean;
   /** A sheet with circles for the answers. */
   omr: boolean;
+  /** One OMR sheet for each student, with name and number on it. */
+  named: boolean;
+  /** Only these hall ticket numbers, as "12, 15-20". Empty: all. */
+  only: string;
+  /** OMR sheets without a name. */
+  spare: number;
 }
 
 export const readOptions = (p: URLSearchParams): PaperOptions => ({
@@ -44,12 +50,17 @@ export const readOptions = (p: URLSearchParams): PaperOptions => ({
   sets: SETS.filter((s) => p.get('sets')?.includes(s)),
   mix: p.get('mix') === '1',
   omr: p.get('omr') === '1',
+  named: p.get('named') === '1',
+  only: p.get('only') ?? '',
+  spare: Math.min(200, Math.max(0, Math.floor(Number(p.get('spare') ?? 1)) || 0)),
 });
 
 export const writeOptions = (o: PaperOptions) =>
   new URLSearchParams([
     ...Object.entries(o).filter(([k, v]) => (k === 'columns' ? v === 1 : v === true)).map(([k]) => [k, '1']),
     ...(o.sets.length ? [['sets', o.sets.join('')]] : []),
+    ...(o.only ? [['only', o.only]] : []),
+    ...(o.spare !== 1 ? [['spare', String(o.spare)]] : []),
   ]).toString();
 
 export const forTeachers = (o: PaperOptions) => o.key || o.answers || o.solutions;
@@ -101,13 +112,19 @@ const LOWER = { A: 'a', B: 'b', C: 'c', D: 'd' } as const;
 /** Options such as "Both A and B" or "None of these" only make sense in their own place. */
 const FIXED_OPTION = /\b(above|below|both|neither|none|all of|these)\b|\(?\b[A-D]\b\)?\s*(,|&|and|or)\s*\(?\b[A-DR]\b\)?|\b(options?|statements?|assertion|reason)\b|\bA\b.*\bR\b/i;
 
-/** The question with its options in another order, and its answer to match. Unchanged where that could spoil it. */
-export function mixOptions<Q extends PaperQuestion & { pictures?: Pictures }>(q: Q, seed: string): Q {
+/** Which saved option stands at A, B, C and D. The same as saved where another order could spoil the question. */
+export function optionOrder(q: PaperQuestion & { pictures?: Pictures }, seed: string): SetLetter[] {
   const type = q.question_type || 'MCQ', letters = optionLetters(type === 'NUMERICAL' ? '' : answerKey(q));
   const options = SETS.map((s) => q[`option_${LOWER[s]}`] ?? '');
-  if (type === 'NUMERICAL' || options.some((x, i) => !x.trim() && !q.pictures?.[SETS[i]]) || options.some((x) => FIXED_OPTION.test(x)) || /\boptions?\b/i.test(q.question_text)) return q;
-  if ((answerKey(q) ?? '').trim() && !letters) return q; // an answer that cannot be read must not be moved
-  const from = seededShuffle(SETS, `${seed}:${q.id}`), out = { ...q, pictures: {} as Pictures };
+  if (type === 'NUMERICAL' || options.some((x, i) => !x.trim() && !q.pictures?.[SETS[i]]) || options.some((x) => FIXED_OPTION.test(x)) || /\boptions?\b/i.test(q.question_text)) return SETS;
+  if ((answerKey(q) ?? '').trim() && !letters) return SETS; // an answer that cannot be read must not be moved
+  return seededShuffle(SETS, `${seed}:${q.id}`);
+}
+
+/** The question with its options in another order, and its answer to match. */
+export function mixOptions<Q extends PaperQuestion & { pictures?: Pictures }>(q: Q, seed: string): Q {
+  const from = optionOrder(q, seed), letters = optionLetters(answerKey(q)), type = q.question_type || 'MCQ', out = { ...q, pictures: {} as Pictures };
+  if (from === SETS) return q;
   const put = out as unknown as Record<string, unknown>;
   SETS.forEach((to, i) => {
     put[`option_${LOWER[to]}`] = q[`option_${LOWER[from[i]]}`];

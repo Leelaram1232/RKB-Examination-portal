@@ -14,9 +14,16 @@ const EAPCET: Record<string, string[]> = {
   Botany: ['Diversity in the living world', 'Biological classification', 'Plant kingdom', 'Morphology of flowering plants', 'Reproduction in flowering plants', 'Taxonomy of angiosperms', 'Cell: the unit of life', 'Biomolecules', 'Cell cycle and cell division', 'Anatomy of flowering plants', 'Ecological adaptations and succession', 'Transport in plants', 'Mineral nutrition', 'Enzymes', 'Photosynthesis', 'Respiration of plants', 'Plant growth and development', 'Microbiology: bacteria and viruses', 'Principles of inheritance', 'Molecular basis of inheritance', 'Biotechnology', 'Plant breeding and microbes in human welfare'],
   Zoology: ['Diversity of the living world', 'Structural organisation in animals', 'Animal diversity: invertebrates', 'Animal diversity: chordates', 'Locomotion and reproduction in protozoa', 'Biology and human welfare', 'Cockroach', 'Ecology and environment', 'Digestion and absorption', 'Breathing and exchange of gases', 'Body fluids and circulation', 'Excretory products and elimination', 'Muscular and skeletal system', 'Neural control and coordination', 'Endocrine system', 'Immune system', 'Human reproduction', 'Reproductive health', 'Genetics', 'Organic evolution', 'Applied biology'],
 };
+/** Physics and Chemistry are nearly those of JEE Main. Botany and Zoology follow the chapters of the NCERT books. */
+const NEET: Record<string, string[]> = {
+  Physics: [...JEE.Physics, 'Experimental skills'],
+  Chemistry: [...JEE.Chemistry, 'Organic compounds with nitrogen', 'Purification and analysis of organic compounds', 'Principles of practical chemistry'],
+  Botany: ['The living world', 'Biological classification', 'Plant kingdom', 'Morphology of flowering plants', 'Anatomy of flowering plants', 'Cell: the unit of life', 'Cell cycle and cell division', 'Photosynthesis in higher plants', 'Respiration in plants', 'Plant growth and development', 'Sexual reproduction in flowering plants', 'Principles of inheritance and variation', 'Molecular basis of inheritance', 'Microbes in human welfare', 'Organisms and populations', 'Ecosystem', 'Biodiversity and conservation'],
+  Zoology: ['Animal kingdom', 'Structural organisation in animals', 'Biomolecules', 'Breathing and exchange of gases', 'Body fluids and circulation', 'Excretory products and their elimination', 'Locomotion and movement', 'Neural control and coordination', 'Chemical coordination and integration', 'Human reproduction', 'Reproductive health', 'Evolution', 'Human health and disease', 'Biotechnology: principles and processes', 'Biotechnology and its applications'],
+};
 
 export function chaptersFor(formatId: string | null | undefined, subject: string): string[] {
-  const list = formatId?.includes('eapcet') ? EAPCET : JEE;
+  const list = formatId?.includes('eapcet') ? EAPCET : formatId === 'neet' ? NEET : JEE;
   const key = /^math/i.test(subject.trim()) ? 'Mathematics' : subject.trim();
   return list[key] ?? EAPCET[key] ?? [];
 }
@@ -25,6 +32,7 @@ export function chaptersFor(formatId: string | null | undefined, subject: string
 export const OFFICIAL_PAPERS = [
   { name: 'JEE Advanced papers', url: 'https://jeeadv.ac.in/archive.html' },
   { name: 'JEE Main papers', url: 'https://jeemain.nta.nic.in/document-category/archive/' },
+  { name: 'NEET papers', url: 'https://neet.nta.nic.in/document-category/archive/' },
   { name: 'AP EAPCET', url: 'https://cets.apsche.ap.gov.in/EAPCET' },
   { name: 'TG EAPCET', url: 'https://eapcet.tgche.ac.in/' },
 ];

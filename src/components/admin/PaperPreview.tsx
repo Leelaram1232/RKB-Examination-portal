@@ -7,12 +7,14 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Loading } from '@/components/Loading';
 import { PaperDialog } from '@/components/admin/DownloadPaper';
-import { omrPages } from '@/components/admin/OmrSheet';
+import { OmrSheet, type SheetFor } from '@/components/admin/OmrSheet';
 import { MathRenderer } from '@/components/exam/MathRenderer';
 import { inAndroidApp, printPage, storeFile, type StoredFile } from '@/lib/androidApp';
 import { CENTRE } from '@/lib/centre';
-import { clock, duration, longDate } from '@/lib/dates';
+import { clock, duration, longDate, shortDate } from '@/lib/dates';
 import { forTeachers, isTable, namesOption, paginate, paperSections, paperSet, printedAnswer, textLines, twoLists, type Block, type PaperOptions, type SetLetter } from '@/lib/paper';
+import { omrPrint, numberEntry, numbersIn, sheetNumber, type OmrPrint } from '@/lib/omr';
+import { earlierPrints, loadSheetStudents, saveOmrPrint, type SheetStudent } from '@/lib/omrData';
 import { canMakePdf, pagesToPdf } from '@/lib/pagesToPdf';
 import { cn } from '@/lib/utils';
 import { loadPaper, loadPictures, type FullQuestion, type Letter, type Paper } from '@/lib/paperData';
@@ -38,7 +40,7 @@ const lineOf = (l: string) => (isTable(l) ? <div data-fit><Say text={l} /></div>
 const optionsOf = (q: FullQuestion) => [q.option_a, q.option_b, q.option_c, q.option_d, q.pictures.A, q.pictures.B, q.pictures.C, q.pictures.D].join('\n');
 
 /** Everything on the paper as small blocks, in order. `first`: the questions with their options as they are saved. */
-function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<string, string | null>, set: SetLetter | null, first: FullQuestion[]): Part[] {
+function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<string, string | null>, set: SetLetter | null, first: FullQuestion[], code: string | null): Part[] {
   const sections = paperSections(questions), parts: Part[] = [];
   const add = (flow: Part['flow'], id: string, node: ReactNode, more: Partial<Part> = {}) => parts.push({ flow, id, node, ...more });
   const marking = markingLines(questions, exam);
@@ -50,7 +52,7 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
   add('cover', 'head', <div className="pp-head"><img src={logo} alt="" /><div><b>{CENTRE.name}</b><span>{CENTRE.address.join(', ')}<br />Phone {CENTRE.phone}</span></div>{set && <div className="pp-set"><small>SET</small>{set}</div>}</div>);
   add('cover', 'title', (
     <>
-      <div className="pp-title"><b>{exam.exam_name}</b><span>{forTeachers(o) ? 'Teacher copy' : 'Question paper'}, code {exam.exam_code}</span></div>
+      <div className="pp-title"><b>{exam.exam_name}</b><span>{forTeachers(o) ? 'Teacher copy' : 'Question paper'}, code {exam.exam_code}{code && `, print ${code}`}</span></div>
       <div className="pp-facts">
         {[['Date', longDate(exam.exam_date)], ['Time', clock(exam.exam_time)], ['Duration', duration(exam.duration_minutes)], ['Maximum marks', exam.total_marks]].map(([k, v]) => <div key={k}><small>{k}</small><b>{v}</b></div>)}
       </div>
@@ -60,7 +62,7 @@ function makeParts({ exam, questions }: Paper, o: PaperOptions, pictures: Map<st
   const notes = [
     `This paper has ${questions.length} questions. Check that no page is missing and no question is unclear.`,
     ...marking,
-    ...(o.omr ? [`Mark your answers on the OMR sheet with a blue or black ball pen.${set ? ` First fill the circle of your set there: ${set}.` : ''}`] : []),
+    ...(o.omr ? [`Mark your answers on the OMR sheet with a blue or black ball pen. It must have the same print number: ${code}.${set ? ` First fill the circle of your set there: ${set}.` : ''}`] : []),
     ...(o.rough ? ['Use only the page for rough work at the end for your calculations.'] : []),
     ...(o.notes && exam.instructions ? exam.instructions.split(/\r?\n/).map((l) => l.trim().replace(/^(\d{1,2}[.)]|[-•*])\s+/, '')).filter(Boolean) : []),
   ];
@@ -207,14 +209,14 @@ async function layOut(box: HTMLElement, parts: Part[], o: PaperOptions): Promise
   return { pages, fits };
 }
 
-interface Frame { exam: Paper['exam']; o: PaperOptions; scale: number }
+interface Frame { exam: Paper['exam']; o: PaperOptions; scale: number; /** The print number, when there is an OMR sheet for this paper. */ code?: string | null }
 
 /** One page on the screen, made smaller to fit. When it is printed it has its real size. */
-function Sheet({ exam, o, scale, no, total, set, bare, children }: Frame & { no: number; total: number; set?: SetLetter | null; /** An OMR sheet for students. */ bare?: boolean; children: ReactNode }) {
-  const size = sizeOf(o);
+function Sheet({ exam, o: chosen, scale, code, no, total, set, bare, children }: Frame & { no: number; total: number; set?: SetLetter | null; /** An OMR sheet for students. */ bare?: boolean; children: ReactNode }) {
+  const o = bare ? { ...chosen, wide: false, large: false } : chosen, size = sizeOf(o); // an OMR sheet always stands upright
   return (
     <div className="pp-place" style={{ width: size.w * scale, height: size.h * scale, '--scale': scale, ...size.place } as CSSProperties}>
-      <section className={`pp-sheet pp${lookOf(bare ? { ...o, large: false } : o)}`} aria-label={`Page ${no} of ${total}`}>
+      <section className={`pp-sheet pp${lookOf(o)}`} aria-label={`Page ${no} of ${total}`}>
         {!bare && (
           <>
             <img className="pp-mark" src={logo} alt="" />
@@ -223,21 +225,20 @@ function Sheet({ exam, o, scale, no, total, set, bare, children }: Frame & { no:
           </>
         )}
         {children}
-        {!bare && <div className="pp-foot"><span>{CENTRE.name}{set && `, Set ${set}`}</span><span>Page {no} of {total}</span><span>{CENTRE.phone}</span></div>}
+        {!bare && <div className="pp-foot"><span>{CENTRE.name}{set && `, Set ${set}`}</span><span>Page {no} of {total}{code && `, print ${code}`}</span><span>{CENTRE.phone}</span></div>}
       </section>
     </div>
   );
 }
 
-/** All pages of one set: the questions, the page for rough work, the key and the filled OMR sheet. */
+/** All pages of one set: the questions, the page for rough work, the key and the solutions. */
 function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & { paper: Paper; pictures: Map<string, string | null>; set: SetLetter | null; onReady: (set: SetLetter | null, pages: number) => void; onFail: (why: string) => void }) {
-  const { o, scale, exam } = frame, measure = useRef<HTMLDivElement>(null);
+  const { o, scale, exam, code = null } = frame, measure = useRef<HTMLDivElement>(null);
   const [made, setMade] = useState<{ of: Part[]; pages: Page[]; fits: Map<string, Fit> } | null>(null);
   const mine = useMemo((): Paper => ({ exam: paper.exam, questions: paperSet(paper.questions, set, o.mix, paper.exam.id) }), [paper, set, o.mix]);
-  const parts = useMemo(() => makeParts(mine, o, pictures, set, paper.questions), [mine, o, pictures, set, paper.questions]);
+  const parts = useMemo(() => makeParts(mine, o, pictures, set, paper.questions, code), [mine, o, pictures, set, paper.questions, code]);
   const byId = useMemo(() => new Map(parts.map((p) => [p.id, p])), [parts]);
-  const omrKey = useMemo(() => (o.omr && o.key ? omrPages(mine, o.sets, set ?? 'one', o.wide) : []), [mine, o, set]);
-  const ready = made && made.of === parts ? made : null, total = ready ? ready.pages.length + omrKey.length : 0;
+  const ready = made && made.of === parts ? made : null, total = ready ? ready.pages.length : 0;
 
   useEffect(() => {
     if (!measure.current) return;
@@ -262,7 +263,7 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
   return (
     <>
       {ready.pages.map((page, i) => (
-        <Sheet key={i} exam={exam} o={o} scale={scale} set={set} no={i + 1} total={total}>
+        <Sheet key={i} exam={exam} o={o} scale={scale} code={code} set={set} no={i + 1} total={total}>
           <div className={`pp-body${i ? '' : ' pp-body--first'}`}>
             {page.cover.map(block)}
             {page.kind === 'rough' && <p className="pp-big">Space for rough work</p>}
@@ -270,23 +271,22 @@ function SetPages({ paper, pictures, set, onReady, onFail, ...frame }: Frame & {
           </div>
         </Sheet>
       ))}
-      {omrKey.map((sheet, i) => <Sheet key={`omr${i}`} exam={exam} o={o} scale={scale} bare no={ready.pages.length + i + 1} total={total}>{sheet}</Sheet>)}
     </>
   );
 }
 
-type View = SetLetter | 'paper' | 'all' | 'omr';
+type View = SetLetter | 'paper' | 'all' | 'omr' | 'omrkey';
 
 /** The finished paper in a popup: look at it, change it, save it or print it. */
 export default function PaperPreview({ examId: id, options, onClose }: { examId: string; options: PaperOptions; onClose: () => void }) {
-  const [o, setO] = useState(options), size = sizeOf(o);
+  const [o, setO] = useState(options);
   const [data, setData] = useState<{ paper: Paper; pictures: Map<string, string | null> } | null>(null);
   const [failed, setFailed] = useState('');
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [wanted, setWanted] = useState<View | null>(null);
   const [asking, setAsking] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const [wide, setWide] = useState(size.w);
+  const [space, setSpace] = useState(UPRIGHT.w);
   const [making, setMaking] = useState<number | null>(null);
   const [stored, setStored] = useState<StoredFile | null>(null);
   const open = useRef(true);
@@ -311,16 +311,42 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   const views: [View, string][] = [
     ...(o.sets.length ? o.sets.map((s): [View, string] => [s, `Set ${s}`]) : [['paper', 'Question paper'] as [View, string]]),
     ...(o.sets.length > 1 ? [['all', 'All sets'] as [View, string]] : []),
-    ...(o.omr ? [['omr', 'OMR sheet'] as [View, string]] : []),
+    ...(o.omr ? [['omr', 'OMR sheets'] as [View, string]] : []),
+    ...(o.omr && o.key ? [['omrkey', 'OMR key'] as [View, string]] : []),
   ];
   const view = views.find(([v]) => v === wanted)?.[0] ?? views[0][0];
-  const shown: (SetLetter | null)[] = view === 'omr' ? [] : view === 'all' ? o.sets : view === 'paper' ? [null] : [view];
+  const onSheets = view === 'omr' || view === 'omrkey', size = sizeOf({ ...o, wide: o.wide && !onSheets });
+  const shown: (SetLetter | null)[] = onSheets ? [] : view === 'all' ? o.sets : view === 'paper' ? [null] : [view];
   const onReady = useCallback((set: SetLetter | null, pages: number) => setCounts((c) => ({ ...c, [set ?? '']: pages })), []);
-  const omr = useMemo(() => (data && view === 'omr' ? omrPages(data.paper, o.sets, false, o.wide) : []), [data, view, o]);
-  const ready = !!data && shown.every((s) => counts[s ?? ''] > 0), total = view === 'omr' ? omr.length : shown.reduce((n, s) => n + (counts[s ?? ''] ?? 0), 0);
+
+  // With OMR sheets the order of every set and the key are saved when it is printed, so checking does not depend on later changes.
+  const withSets = o.sets.length > 0;
+  const print = useMemo((): OmrPrint | null => (data && o.omr ? omrPrint(data.paper.exam, data.paper.questions, o.mix, withSets) : null), [data, o.omr, o.mix, withSets]);
+  const [students, setStudents] = useState<SheetStudent[] | null>(null);
+  const [before, setBefore] = useState<{ code: string; created_at: string }[]>([]);
+  const named = o.omr && o.named;
+  useEffect(() => {
+    if (!named || students) return;
+    let here = true;
+    loadSheetStudents(id).then((s) => here && setStudents(s), (e) => here && setFailed(e?.message || 'The students could not be loaded.'));
+    return () => { here = false; };
+  }, [named, students, id]);
+  useEffect(() => {
+    if (!o.omr) return;
+    let here = true;
+    earlierPrints(id).then((p) => here && setBefore(p), () => undefined); // printing itself tells when nothing can be saved
+    return () => { here = false; };
+  }, [o.omr, id]);
+  const people = useMemo((): SheetFor[] => {
+    const wanted = numbersIn(o.only) ?? (() => true);
+    return [...(named ? (students ?? []).filter((s) => wanted(Number(sheetNumber(s.number) ?? NaN)) || !o.only.trim()) : []), ...Array<null>(named ? o.spare : 1).fill(null)];
+  }, [named, students, o.only, o.spare]);
+  const sheets = print && view === 'omr' ? people.flatMap((who) => print.layout.pages.map((_, page) => ({ who, page, set: null as SetLetter | null })))
+    : print && view === 'omrkey' ? (o.sets.length ? o.sets : [null]).flatMap((set) => print.layout.pages.map((_, page) => ({ who: null, page, set }))) : [];
+  const ready = !!data && (view !== 'omr' || !named || !!students) && shown.every((s) => counts[s ?? ''] > 0), total = onSheets ? sheets.length : shown.reduce((n, s) => n + (counts[s ?? ''] ?? 0), 0);
 
   // The name of the file when it is saved or printed. A teacher copy must not look like the students' paper.
-  const which = view === 'omr' ? 'OMR sheet' : `${view === 'all' ? `Sets ${o.sets.join(' ')} - ` : view === 'paper' ? '' : `Set ${view} - `}${forTeachers(o) ? `TEACHER COPY with ${o.solutions ? 'solutions' : 'answers'}` : 'question paper'}`;
+  const which = view === 'omr' ? 'OMR sheets' : view === 'omrkey' ? 'TEACHER COPY OMR key' : `${view === 'all' ? `Sets ${o.sets.join(' ')} - ` : view === 'paper' ? '' : `Set ${view} - `}${forTeachers(o) ? `TEACHER COPY with ${o.solutions ? 'solutions' : 'answers'}` : 'question paper'}`;
   const name = data ? `${data.paper.exam.exam_name} - ${which}`.replace(/[\\/:*?"<>|]+/g, ' ') : '';
   useEffect(() => {
     if (!name) return;
@@ -332,13 +358,27 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   // Only the picture on the screen gets smaller. The pages stay as they are.
   useLayoutEffect(() => {
     if (!box) return; // the popup is put on the screen a moment later
-    const watch = new ResizeObserver(([e]) => { if (e.contentRect.width) setWide(e.contentRect.width); });
+    const watch = new ResizeObserver(([e]) => { if (e.contentRect.width) setSpace(e.contentRect.width); });
     watch.observe(box);
     return () => watch.disconnect();
   }, [box]);
-  const scale = Math.min(1, wide / size.w) * zoom;
+  const scale = Math.min(1, space / size.w) * zoom;
 
+  /** False: nothing may be printed, because the sheets could not be checked later. */
+  const keep = async () => {
+    if (!print) return true;
+    try {
+      await saveOmrPrint(id, print);
+      setBefore((b) => (b.some((p) => p.code === print.code) ? b : [...b, { code: print.code, created_at: new Date().toISOString() }]));
+      return true;
+    } catch (e) {
+      toast.error(`Not printed: the order of the questions could not be saved for checking the OMR sheets. ${(e as Error)?.message ?? ''}`);
+      return false;
+    }
+  };
+  const toPrinter = async () => { if (await keep()) printPage(name); };
   const save = async () => {
+    if (!(await keep())) return;
     if (!canMakePdf()) {
       toast.info('Choose "Save as PDF" in the print window');
       printPage(name);
@@ -347,7 +387,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
     setMaking(0);
     try {
       const pages = [...pagesBox.current!.querySelectorAll<HTMLElement>('.pp-place > .pp-sheet')];
-      const file = await pagesToPdf(pages, name, (n) => { if (!open.current) throw new Error('closed'); setMaking(n); });
+      const file = await pagesToPdf(pages, name, (n) => { if (!open.current) throw new Error('closed'); setMaking(n); }, onSheets);
       const at = await storeFile(file, `${name}.pdf`);
       if (at) setStored(at);
       else if (!inAndroidApp()) toast.success('Saved to your downloads');
@@ -357,7 +397,19 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   };
 
   const notes: string[] = [];
-  if (data && view !== 'omr') {
+  if (data && print) {
+    const others = before.filter((p) => p.code !== print.code);
+    if (others.length) notes.push(`This exam was printed before with other questions or another order (print ${others.map((p) => `${p.code} on ${shortDate(p.created_at)}`).join(', ')}). This one is print ${print.code}. Give each student a paper and a sheet with the same print number.`);
+    const digits = print.layout.digit.count, odd = paperSections(paperSet(data.paper.questions, null, false, data.paper.exam.id)).flatMap((s) => s.questions).filter((q) => q.question_type === 'NUMERICAL' && printedAnswer(q) && !numberEntry(printedAnswer(q), digits)).map((q) => q.no);
+    if (odd.length) notes.push(`The answer of question ${odd.join(', ')}${o.sets.length ? ' (Set A)' : ''} cannot be filled in the ${digits} number circles. Change the answer or the question before you print.`);
+    if (view === 'omr' && named && students) {
+      const lost = people.filter((p) => p && !sheetNumber(p.number)).length;
+      if (!numbersIn(o.only)) notes.push('The hall ticket numbers to print could not be read, so all students are here. Write them like 12, 15-20.');
+      else if (people.every((p) => !p)) notes.push(students.length ? 'No approved student has these hall ticket numbers.' : 'This exam has no approved students yet.');
+      if (lost) notes.push(`${lost} student${lost === 1 ? ' has' : 's have'} no number at the end of the hall ticket number. They fill the number circles themselves, or you choose the student when the sheet is checked.`);
+    }
+  }
+  if (data && !onSheets) {
     // The numbers are those of the set that is on the screen.
     const { questions, exam } = data.paper, numbered = paperSections(paperSet(questions, shown[0], o.mix, exam.id)).flatMap((s) => s.questions);
     const of = view === 'all' ? ` of Set ${shown[0]}` : '';
@@ -370,9 +422,9 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
     const marks = questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
     if (marks !== Number(exam.total_marks)) notes.push(`The questions add up to ${marks} marks, but the exam says ${exam.total_marks}.`);
   }
-  const kind = view === 'omr' ? 'print one for each student' : forTeachers(o) ? `teacher copy with ${o.solutions ? 'solutions' : 'answers'}` : 'questions only';
+  const kind = view === 'omr' ? (named ? `${people.filter(Boolean).length} with a name, ${o.spare} spare` : 'print one for each student') : view === 'omrkey' ? 'teacher copy' : forTeachers(o) ? `teacher copy with ${o.solutions ? 'solutions' : 'answers'}` : 'questions only';
 
-  const upright = o.wide && inAndroidApp();
+  const wide = o.wide && !onSheets, upright = wide && inAndroidApp();
 
   return (
     <Dialog open onOpenChange={(on) => !on && onClose()}>
@@ -385,7 +437,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
             </div>
             <div className="flex w-full items-center gap-2 md:mr-8 md:w-auto">
               <Button variant="outline" className="h-11 flex-1 px-3 md:flex-none" disabled={!data || making !== null} onClick={() => setAsking(true)}><SlidersHorizontal className="mr-1.5 h-4 w-4" />Change</Button>
-              <Button variant="outline" className="h-11 flex-1 px-3 md:flex-none" disabled={!ready || making !== null} onClick={() => printPage(name)}><Printer className="mr-1.5 h-4 w-4" />Print</Button>
+              <Button variant="outline" className="h-11 flex-1 px-3 md:flex-none" disabled={!ready || making !== null} onClick={() => void toPrinter()}><Printer className="mr-1.5 h-4 w-4" />Print</Button>
               <Button className="h-11 flex-1 px-3 md:flex-none" disabled={!ready || making !== null} onClick={() => void save()}>
                 {making === null ? <><Download className="mr-1.5 h-4 w-4" />Save</> : <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" /><span role="status">{making} of {total}</span></>}
               </Button>
@@ -404,15 +456,19 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
         </header>
 
         <div ref={pagesBox} tabIndex={-1} className={cn('pp-pages min-h-0 flex-1 overflow-auto bg-muted p-3 outline-none sm:p-6', upright && 'pp-turn')}>
-          <style>{`@page { size: A4 ${o.wide && !upright ? 'landscape' : 'portrait'}; margin: 0; }`}</style>
+          <style>{`@page { size: A4 ${wide && !upright ? 'landscape' : 'portrait'}; margin: 0; }`}</style>
           <div ref={setBox} className="no-print">
             {notes.map((n) => <p key={n} className="mx-auto mb-3 max-w-3xl rounded-md border border-gold/60 bg-gold/15 px-3 py-2 text-sm" role="alert">{n}</p>)}
             {failed && <p className="mx-auto max-w-3xl rounded-md border bg-card p-4 text-sm" role="alert">{failed} <Button variant="link" className="h-auto p-0" onClick={onClose}>Close and try again</Button></p>}
             {!ready && !failed && <Loading />}
-            {ready && view === 'omr' && <p className="mx-auto mb-3 max-w-3xl text-center text-sm text-muted-foreground">Set the number of copies in the print window.</p>}
+            {ready && view === 'omr' && !named && <p className="mx-auto mb-3 max-w-3xl text-center text-sm text-muted-foreground">Set the number of copies in the print window.</p>}
           </div>
-          {data && shown.map((s) => <SetPages key={s ?? ''} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={o} scale={scale} onReady={onReady} onFail={setFailed} />)}
-          {data && omr.map((sheet, i) => <Sheet key={i} exam={data.paper.exam} o={o} scale={scale} bare no={i + 1} total={omr.length}>{sheet}</Sheet>)}
+          {data && shown.map((s) => <SetPages key={s ?? ''} exam={data.paper.exam} paper={data.paper} pictures={data.pictures} set={s} o={o} scale={scale} code={print?.code} onReady={onReady} onFail={setFailed} />)}
+          {data && print && ready && sheets.map((s, i) => (
+            <Sheet key={i} exam={data.paper.exam} o={o} scale={scale} bare no={i + 1} total={sheets.length}>
+              <OmrSheet paper={data.paper} print={print} mix={o.mix} page={s.page} who={s.who} answers={view === 'omrkey' ? s.set ?? 'one' : false} />
+            </Sheet>
+          ))}
         </div>
 
         <div className="no-print absolute bottom-4 right-4 z-10 flex rounded-md border bg-card shadow-md">

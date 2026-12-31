@@ -15,6 +15,8 @@ export interface SectionPlan { items: PlanItem[]; rows: FormatRow[]; unsure: Pla
 
 const NAMES: [string, RegExp][] = [['Mathematics', /\bmath/i], ['Physics', /\bphy/i], ['Chemistry', /\bchem/i], ['Botany', /\bbotan/i], ['Zoology', /\bzoo/i]];
 /** "PHYSICS Section B" gives Physics. "Section A" or "General" give nothing. */
+/** "Biology" can be Botany or Zoology: the words of the question decide between the two. */
+const isBiology = (q: PlanQuestion) => !subjectIn(q.subject) && !subjectIn(q.section_name) && /\bbio(?:logy)?\b/i.test(`${q.subject ?? ''} ${q.section_name ?? ''}`);
 export const subjectIn = (label: string | null | undefined) => NAMES.find(([, r]) => r.test(label ?? ''))?.[0];
 
 // [strong: two points for each different word, weak: one point]
@@ -48,7 +50,8 @@ function subjectsFor(questions: PlanQuestion[], names: string[], again: boolean)
   const seen = questions.map((q) => {
     const label = again ? undefined : names.find((n) => n === (subjectIn(q.subject) ?? subjectIn(q.section_name)));
     const text = [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].filter(Boolean).join(' ');
-    return { label, scores: names.map((n) => (n === label ? LABEL : 0) + points(text, n)) };
+    const bio = !again && isBiology(q);
+    return { label, scores: names.map((n) => (n === label || (bio && (n === 'Botany' || n === 'Zoology')) ? LABEL : 0) + points(text, n)) };
   });
   // Viterbi: the highest sum of evidence minus the cost of changing the subject.
   let best = [...seen[0].scores];

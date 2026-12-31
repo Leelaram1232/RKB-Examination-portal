@@ -650,7 +650,7 @@ const ExamForm = () => {
                         <FormDescription>
                           {chosen
                             ? `Full paper: ${formatQuestions(chosen)} questions, ${formatTotal(chosen)} marks, ${chosen.minutes} minutes. Each question type gets its official marks and negative marks. For a shorter test, change the duration and total. ${chosen.note ?? ''}`
-                            : 'Choose JEE or EAPCET to use the official marking.'}
+                            : 'Choose JEE, NEET or EAPCET to use the official marking.'}
                         </FormDescription>
                       </FormItem>
                     );
@@ -667,7 +667,7 @@ const ExamForm = () => {
                         <FormControl>
                           <Input type="number" min={1} step={1} {...field} />
                         </FormControl>
-                        <FormDescription>EAPCET 1, JEE Main 4. Used for new questions.</FormDescription>
+                        <FormDescription>EAPCET 1, JEE Main and NEET 4. Used for new questions.</FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}

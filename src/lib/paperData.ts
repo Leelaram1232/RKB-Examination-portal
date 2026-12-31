@@ -14,6 +14,7 @@ export interface PaperExam {
   instructions: string | null;
   negative_marking: boolean | null;
   negative_mark_value: number | null;
+  exam_format?: string | null;
 }
 export type Letter = 'A' | 'B' | 'C' | 'D';
 export type FullQuestion = PaperQuestion & { pictures: Partial<Record<Letter, string>> };
