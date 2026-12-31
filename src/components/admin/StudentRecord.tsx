@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loading } from '@/components/Loading';
 import { supabase } from '@/integrations/supabase/client';
+import { facts, inWords } from '../../../supabase/functions/_shared/warningText';
 import { cancelWarning, eventLabel, signPictures, type ExamEvent } from '@/lib/liveExam';
 
 /** One warning or note, with the picture, what the second AI said and a way to cancel it. */
@@ -31,7 +32,8 @@ export function EventLine({ sessionId, event: e, url, clips, onZoom, onChange }:
           <Badge variant={counted ? 'destructive' : 'secondary'}>{eventLabel(e)}</Badge>
           {e.check && <Badge variant="outline">{e.check === 'agrees' ? 'Second AI sees it too' : 'Second AI does not see it'}</Badge>}
         </p>
-        <p className="text-xs text-muted-foreground">{e.timestamp ? format(new Date(e.timestamp), 'p') : ''}{e.details && !/^client count/.test(e.details) ? `, ${e.details}` : ''}</p>
+        <p className="text-muted-foreground">{inWords(e.type)}</p>
+        <p className="text-xs text-muted-foreground">{[e.timestamp ? format(new Date(e.timestamp), 'pp') : '', ...facts(e)].filter(Boolean).join(' · ')}</p>
         <div className="flex flex-wrap items-center gap-2">
           {!!clips?.length && <ClipButton title={e.type || 'Warning'} clips={clips} />}
           {counted && e.id && <Button size="sm" variant="outline" disabled={busy} onClick={cancel}>Cancel this warning</Button>}

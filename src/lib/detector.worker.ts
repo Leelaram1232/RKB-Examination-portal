@@ -5,7 +5,7 @@ let core: DetectorCore | null = null;
 self.onmessage = async ({ data }: MessageEvent<{ origin?: string; picture?: ImageBitmap; t?: number }>) => {
   try {
     if (data.origin) {
-      core = await createDetectorCore(data.origin);
+      core = await createDetectorCore(data.origin, true);
       self.postMessage({ ready: true });
     } else if (data.picture) {
       const seen = core!.detect(data.picture, data.t!);

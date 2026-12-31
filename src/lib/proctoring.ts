@@ -18,8 +18,8 @@ export interface ExamState {
   messages?: { id: string; body: string }[];
 }
 
-export interface PulseData { camera_ok?: boolean; picture?: string | null; screen?: string | null; read?: string[] }
-export interface ProctorRecord { id: string; type: string; details?: string; picture?: string | null; counted: boolean }
+export interface PulseData { camera_ok?: boolean; picture?: string | null; screen?: string | null; read?: string[]; /** What is over, and how long it lasted */ ends?: { id: string; seconds: number }[] }
+export interface ProctorRecord { id: string; type: string; details?: string; picture?: string | null; counted: boolean; /** Where in the exam: "Question 5, Physics" */ place?: string; /** ms, when it happened */ made?: number }
 
 /** Pictures of the camera and the screen, filled in by the parts of the page that have them. */
 export interface Frames { camera?: (large?: boolean) => string | null; cameraOk?: () => boolean; screen?: () => string | null }
@@ -44,8 +44,8 @@ export async function pulse(session: string, data: PulseData): Promise<ExamState
 }
 
 /** Puts a line in the student's record. Throws when the server could not be reached. */
-export const saveRecord = (session: string, { counted, ...record }: ProctorRecord) =>
-  post(session, counted ? 'violation' : 'warning', record).catch((e: Error) => {
+export const saveRecord = (session: string, { counted, made, ...record }: ProctorRecord) =>
+  post(session, counted ? 'violation' : 'warning', { ...record, late: made ? Math.round((Date.now() - made) / 1000) : undefined }).catch((e: Error) => {
     // An older server keeps no notes. Sending it again and again would not help.
     if (!counted && /unknown action/i.test(e.message)) return { is_completed: false } as ExamState;
     throw e;

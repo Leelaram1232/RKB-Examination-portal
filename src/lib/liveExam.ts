@@ -13,6 +13,12 @@ export interface ExamEvent {
   picture?: string;
   /** What the second AI saw in the same picture */
   check?: 'agrees' | 'not_seen';
+  /** How long it lasted */
+  seconds?: number;
+  /** Seconds of the exam that were used */
+  at?: number;
+  /** "Question 5, Physics" */
+  place?: string;
 }
 
 export interface LiveStudent {

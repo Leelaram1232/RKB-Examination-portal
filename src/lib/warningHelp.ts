@@ -12,6 +12,12 @@ const HELP: Record<string, WarningHelp> = {
   'Voice/Sound Detected': { what: 'Talking was heard.', todo: 'Stay silent, and turn off the television or radio near you.' },
   'Tab Switch Detected': { what: 'You opened another tab or window.', todo: 'Stay on this page until you submit.' },
   'Window Focus Lost': { what: 'You clicked outside the exam.', todo: 'Close other programs and stay on this page.' },
+  'Stayed Outside The Exam': { what: 'You did not come back to the exam in time.', todo: 'Stay in full screen. After 20 seconds outside your exam is paused.' },
+  'Screen sharing stopped': { what: 'You stopped sharing your screen.', todo: 'Share your entire screen again to go on.' },
+  'Hand Signs': { what: 'A hand sign was seen by your camera.', todo: 'Keep your hands on the table.' },
+  'Making Faces': { what: 'Laughing or making faces was seen by your camera.', todo: 'Sit quietly and look at your screen.' },
+  'Moving Around': { what: 'You are moving around a lot.', todo: 'Sit still in front of the camera.' },
+  'Eyes Closed': { what: 'Your eyes were closed for a long time.', todo: 'Look at your screen.' },
   'Fullscreen Exited': { what: 'You left full screen.', todo: 'Do not press Esc or F11.' },
 };
 

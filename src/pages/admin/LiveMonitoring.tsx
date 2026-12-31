@@ -18,6 +18,7 @@ import { allowExam, isOnline, loadLive, pauseExam, signPictures, timeLeft, type 
 import type { LiveKind } from '@/hooks/useLiveRoom';
 import { calm, useGlide } from '@/lib/motion';
 import { cn } from '@/lib/utils';
+import { duration, OUTSIDE, TOO_LONG } from '../../../supabase/functions/_shared/warningText';
 
 interface Exam { exam_name: string; max_violations: number | null; proctoring_enabled: boolean | null; screen_recording_enabled: boolean | null }
 
@@ -112,6 +113,13 @@ const LiveMonitoring = () => {
     id: s.id, name: s.name, online: isOnline(s), warnings: s.violation_count, paused: s.is_blocked,
     camera: s.snapshot_at ? urls[`${s.id}/live.jpg`] : undefined, screen: s.screen_at ? urls[`${s.id}/screen.jpg`] : undefined,
   });
+  /** ", for 1 min 35 s" once the student is back */
+  const outsideOf = (s: LiveStudent) => {
+    // The time is written at the warning for leaving, the one before "stayed outside".
+    const at = s.events.map((e) => e.type).lastIndexOf(TOO_LONG);
+    const seconds = s.events.slice(Math.max(0, at - 3), at + 1).reverse().find((e) => e.seconds && (e.type === TOO_LONG || OUTSIDE.includes(e.type ?? '')))?.seconds;
+    return seconds ? `, for ${duration(seconds)}` : ' and is still outside';
+  };
   const time = (at: string) => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
   /** Everything there is of a student: the newest photos, then those of the warnings. */
   const photosOf = (s: LiveStudent): Photo[] => [
@@ -147,7 +155,7 @@ const LiveMonitoring = () => {
             <ul className="divide-y">
               {paused.map((s) => (
                 <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 bg-warning/10 px-4 py-3 text-sm">
-                  <span><strong>{s.name}</strong> is paused {s.block_reason === 'teacher' ? 'by you' : `after ${s.violation_count} warning${s.violation_count === 1 ? '' : 's'}`}. The time stands still.</span>
+                  <span><strong>{s.name}</strong> is paused {s.block_reason === 'teacher' ? 'by you' : s.block_reason === 'outside' ? `because the student left the exam${outsideOf(s)}` : `after ${s.violation_count} warning${s.violation_count === 1 ? '' : 's'}`}. The time stands still.</span>
                   <span className="flex gap-2">
                     <Button size="sm" variant="outline" onClick={() => setRecord(s)}>See the warnings</Button>
                     <Button size="sm" disabled={busy === s.id} onClick={() => act(s, allowExam, `${s.name} can continue`)}>Allow to continue</Button>

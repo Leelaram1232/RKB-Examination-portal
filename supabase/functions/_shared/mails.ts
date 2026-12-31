@@ -1,5 +1,6 @@
 import { escapeHtml } from './auth.ts';
 import { siteUrl } from './site.ts';
+import { duration, facts, inWords, secondLook, standing, type WarningLine } from './warningText.ts';
 
 /** Every email the portal sends. One look, one place to change the wording and contact details. */
 
@@ -117,15 +118,41 @@ export const resultPublished = (person: MailPerson, exam: MailExam, r: { marks: 
     p('Log in with the same email and password you used for the exam.')),
 });
 
-/** Videos of warnings, for the admins. */
-export const warningClips = (o: { student: string; number?: string | null; exam: MailExam; sessionId: string; events: [string, string][]; more: boolean }): Mail => ({
-  subject: `Warning videos: ${o.student}, ${o.exam.exam_name}`,
-  html: layout(`Warnings of ${o.student}`, { name: 'Teacher', email: '' },
-    p(`The videos of ${o.events.length} warning${o.events.length === 1 ? '' : 's'} are attached. They are now deleted from the portal, so <strong>this mail is the only copy</strong>.${o.more ? ' More videos of this student follow in the next mail.' : ''}`) +
-    rows([['Student', o.student], ['Registration number', o.number], ['Exam', o.exam.exam_name], ['Date', examDate(o.exam.exam_date)]]) +
-    heading('Warnings') + rows(o.events) +
-    button('Open the live exam page', `${siteUrl()}/admin/exams/${o.exam.id}/monitoring`)),
-});
+/** One warning in the report. */
+export interface ReportLine { title: string; time: string; line: WarningLine; /** Where to find the video. */ video: string; files: string[]; cid?: string }
+export interface Report {
+  student: string; number?: string | null; exam: MailExam; finished: string; counted: number; max: number; outside: number;
+  cards: ReportLine[];
+  /** Only in the first mail about a student: what is noted without a video. */
+  notes: { time: string; line: WarningLine }[];
+  first: boolean; more: boolean;
+}
+const card = ({ title, time, line, video, files, cid }: ReportLine) => {
+  const counted = line.counted !== false && !line.cancelled, second = secondLook(line);
+  const small = (html: string) => `<p style="margin:0 0 4px;font-size:13px;line-height:1.5;color:${MUTED}">${html}</p>`;
+  return `<table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 14px;border:1px solid ${LINE};border-left:4px solid ${counted ? '#b42318' : GOLD}"><tr><td style="padding:14px 16px">` +
+    `<p style="margin:0 0 2px;font-size:12px;color:${MUTED}">${e(title)} &middot; ${e(time)} &middot; <strong style="color:${counted ? '#b42318' : MUTED}">${e(standing(line))}</strong></p>` +
+    `<p style="margin:0 0 6px;font-size:16px;font-weight:700;color:${INK}">${e(line.type)}</p>` +
+    `<p style="margin:0 0 8px;font-size:14px;line-height:1.5;color:${INK}">${e(inWords(line.type))}</p>` +
+    facts(line).map((f) => small(e(f))).join('') + (second ? small(`<strong>${e(second)}</strong>`) : '') +
+    (cid ? `<p style="margin:10px 0 0"><img src="cid:${e(cid)}" alt="Picture of this warning" width="320" style="display:block;max-width:100%;height:auto;border:1px solid ${LINE}"></p>` : '') +
+    `<p style="margin:10px 0 0;font-size:13px;line-height:1.5;color:${INK}">${files.length ? `Attached: ${files.map(e).join('<br>Attached: ')}` : e(video)}</p></td></tr></table>`;
+};
+
+/** Everything about the warnings of one student, for the admins. The videos are attached. */
+export const warningReport = (o: Report): Mail => {
+  const videos = o.cards.filter((c) => c.files.length).length;
+  return {
+    subject: `${o.first ? 'Warnings' : 'More warning videos'}: ${o.student}, ${o.exam.exam_name}`,
+    html: layout(`Warnings of ${o.student}`, { name: 'Teacher', email: '' },
+      p(`${o.student ? `<strong>${e(o.student)}</strong> has ` : ''}${o.counted} counted warning${o.counted === 1 ? '' : 's'} (${o.max} allowed). The videos of ${videos} moment${videos === 1 ? '' : 's'} are attached. They are now deleted from the portal, so <strong>this mail is the only copy</strong>.${o.more ? ' More videos of this student follow in the next mail.' : ''}`) +
+      rows([['Student', o.student], ['Registration number', o.number], ['Exam', o.exam.exam_name], ['Date', examDate(o.exam.exam_date)], ['Exam ended', o.finished], ['Warnings counted', `${o.counted} of ${o.max}`], ['Time outside the exam', o.outside ? duration(o.outside) : null]]) +
+      heading(o.first ? 'Each warning' : 'Warnings with a video in this mail') + o.cards.map(card).join('') +
+      (o.notes.length ? heading('Also noted, without a video') + rows(o.notes.map(({ time, line }) => [time, [line.type, ...facts(line), ...(line.cancelled ? [standing(line)] : [])].join(', ')])) : '') +
+      p('A camera can be wrong. Please look at the picture or the video before you decide anything.') +
+      button('Open the live exam page', `${siteUrl()}/admin/exams/${o.exam.id}/monitoring`)),
+  };
+};
 
 /** For a new admin. The password only opens the page where an own one is chosen. */
 export const adminInvite = (email: string, password: string, days: number): Mail => ({

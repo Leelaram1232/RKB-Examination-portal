@@ -13,6 +13,7 @@ export function useExamPulse(sessionId: string | undefined, frames: MutableRefOb
   const now = useRef({ busy: false, again: false, last: 0, count: 0, changes: 0 });
   const waiting = useRef<ProctorRecord[]>([]); // not on the server yet
   const read = useRef(new Set<string>());
+  const ends = useRef(new Map<string, number>());
   const tell = useRef(onState);
   tell.current = onState;
 
@@ -32,15 +33,17 @@ export function useExamPulse(sessionId: string | undefined, frames: MutableRefOb
     try {
       for (const record of [...waiting.current]) await send(record).catch(() => null);
       const before = n.changes;
-      const ids = [...read.current];
+      const ids = [...read.current], over = [...ends.current].map(([id, seconds]) => ({ id, seconds }));
       const state = await sendPulse(sessionId, {
         camera_ok: frames.current.cameraOk?.(),
         picture: frames.current.camera?.(),
         screen: n.count++ % 2 === 0 ? frames.current.screen?.() : undefined,
         read: ids.length ? ids : undefined,
+        ends: over.length ? over : undefined,
       });
       if (state) {
         ids.forEach((id) => read.current.delete(id));
+        over.forEach(({ id }) => ends.current.delete(id));
         // An answer from before the newest warning must not take that warning back.
         const stale = waiting.current.some((r) => r.counted) || before !== n.changes;
         tell.current(stale && !state.is_completed ? { ...state, violation_count: undefined, is_blocked: state.is_blocked || undefined } : state);
@@ -59,8 +62,9 @@ export function useExamPulse(sessionId: string | undefined, frames: MutableRefOb
   }, [pulse]);
 
   /** Kept until the server has it. Resolves to null when it could not be sent yet. */
-  const record = useCallback(async (item: ProctorRecord) => {
+  const record = useCallback(async (given: ProctorRecord) => {
     if (!sessionId) return null;
+    const item = { ...given, made: Date.now() };
     waiting.current.push(item);
     now.current.changes++;
     try {
@@ -72,6 +76,9 @@ export function useExamPulse(sessionId: string | undefined, frames: MutableRefOb
       return null;
     }
   }, [sessionId, send]);
+
+  /** A warning or note is over. Goes with the next pulse. */
+  const ended = useCallback((id: string, seconds: number) => { ends.current.set(id, Math.max(1, Math.round(seconds))); soon(); }, [soon]);
 
   const markRead = useCallback((id: string) => { read.current.add(id); soon(); }, [soon]);
 
@@ -89,5 +96,5 @@ export function useExamPulse(sessionId: string | undefined, frames: MutableRefOb
     };
   }, [sessionId, pulse, soon]);
 
-  return { record, markRead };
+  return { record, ended, markRead };
 }

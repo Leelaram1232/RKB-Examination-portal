@@ -159,6 +159,15 @@ Deno.test({ name: 'videos are mailed to the chosen admins and then deleted', san
   assert(db.tables.warning_clips.every((c) => c.mailed_at));
   assert(/main@x\.co/.test(server.mails[0]) && !/[bc]@x\.co>/.test(server.mails[0].split('Subject')[0].split('To:')[1]));
   assertEquals(server.mails[0].match(/filename="/g)?.length, 2);
+  // One picture of the warning inside the text, both videos below it
+  const inline = mailServer(false), withPicture = clipsDb({ is_completed: true, proctoring_violations: [{ id: 'r1', type: 'Phone Detected', timestamp: '2027-01-01T05:00:00Z', counted: true, picture: 'v_1.jpg' }] });
+  withPicture.files.set('s1/v_1.jpg', new Uint8Array(900).fill(9));
+  assertEquals(await sendNextClips(withPicture, { session: 's1' }), { sent: 2, more: false });
+  const raw = inline.mails[0], text = atob(raw.split('Content-Transfer-Encoding: base64')[1].split('--rkb_')[0].replace(/\s/g, ''));
+  assertEquals([raw.match(/Content-Disposition: inline/g)?.length, raw.match(/Content-Disposition: attachment/g)?.length, raw.match(/multipart\/(mixed|related)/g)?.length], [1, 2, 2]);
+  assert(/<picture1@rkb>/.test(raw) && text.includes('cid:picture1@rkb'));
+  assertEquals(raw.match(/_text--/g)?.length, 1);
+  inline.stop();
   assertEquals(await sendNextClips(db, { session: 's1' }), { sent: 0, more: false });
   server.stop();
 } });

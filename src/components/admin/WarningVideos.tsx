@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { supabase } from '@/integrations/supabase/client';
+import { warningOf } from '../../../supabase/functions/_shared/warningText';
 import { sendWaitingClips } from '@/lib/warningClips';
 
 export interface Clip { record_id: string; kind: 'camera' | 'screen'; path: string; mailed_at: string | null }
@@ -12,7 +13,7 @@ export interface Clip { record_id: string; kind: 'camera' | 'screen'; path: stri
 export async function loadClips(sessionId: string): Promise<Record<string, Clip[]>> {
   const { data } = await supabase.from('warning_clips' as never).select('record_id, kind, path, mailed_at').eq('session_id', sessionId).order('kind');
   const out: Record<string, Clip[]> = {};
-  for (const clip of (data ?? []) as unknown as Clip[]) (out[clip.record_id] ??= []).push(clip);
+  for (const clip of (data ?? []) as unknown as Clip[]) (out[warningOf(clip.record_id)] ??= []).push(clip);
   return out;
 }
 

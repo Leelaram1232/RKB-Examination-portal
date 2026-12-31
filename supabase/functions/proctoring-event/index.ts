@@ -9,10 +9,11 @@ import { jpegBytes, PICTURES } from '../_shared/pictures.ts';
  * database itself. The session id is the key.
  *
  * Body: { session_id, action, ... }
- *   pulse      { camera_ok, picture?, screen?, read? } "I am here", every half minute. Gives the state of the exam, the
+ *   pulse      { camera_ok, picture?, screen?, read?, ends? } "I am here", every half minute. Gives the state of the exam, the
  *                                                     time left and the teacher's messages. `read`: ids of messages read.
- *   violation  { id, type, details?, picture? }        counted. The last one pauses the exam (exam_record in the database).
- *   warning    { id, type, details?, picture? }        in the record, not counted
+ *                                                     `ends`: [{ id, seconds }] how long recorded things lasted.
+ *   violation  { id, type, details?, picture?, place?, late? }  counted. place: the question; late: seconds ago. The last one pauses the exam (exam_record in the database).
+ *   warning    the same                                in the record, not counted
  *   clip       { id, type, kinds, ext }                where to upload the videos of a warning. Empty when none are wanted.
  *   status, heartbeat, camera_heartbeat, block         for exam pages opened before the update
  */
@@ -26,6 +27,8 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const recordId = (id: unknown) => String(id || '').replace(/[^\w-]/g, '').slice(0, 40);
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
@@ -59,6 +62,12 @@ Deno.serve(async (req) => {
         const screen = jpegBytes(body.screen);
         const read = Array.isArray(body.read) ? body.read.filter((id: unknown) => UUID_RE.test(String(id))).slice(0, 50) : null;
         const camera = typeof body.camera_ok === 'boolean' ? body.camera_ok : body.camera_status ? body.camera_status === 'active' : null;
+        const ends = (Array.isArray(body.ends) ? body.ends : []).slice(0, 50)
+          .map((e: { id?: unknown; seconds?: unknown }) => ({ id: recordId(e?.id), seconds: Math.round(Number(e?.seconds)) })).filter((e: { id: string; seconds: number }) => e.id && e.seconds > 0);
+        if (ends.length) {
+          const { error: unwritten } = await db.rpc('exam_ended', { p_session: session, p_ends: ends });
+          if (unwritten) console.error('[proctoring-event] how long it lasted is not stored:', unwritten.message);
+        }
         const { data, error } = await db.rpc('exam_pulse', { p_session: session, p_camera: camera, p_picture: !!picture, p_screen: !!screen, p_read: read?.length ? read : null });
         // Only after the database knows the session, so strangers cannot fill the folder.
         if (data && !data.is_completed) await Promise.all([picture && store('live.jpg', picture), screen && store('screen.jpg', screen)]);
@@ -67,9 +76,13 @@ Deno.serve(async (req) => {
 
       case 'violation':
       case 'warning': {
-        const id = String(body.id || crypto.randomUUID()).replace(/[^\w-]/g, '').slice(0, 40);
+        const id = recordId(body.id) || crypto.randomUUID();
         const record: Record<string, unknown> = { id, type: String(body.type || 'Warning').slice(0, 60) };
         if (body.details != null) record.details = String(body.details).slice(0, 300);
+        if (body.place) record.place = String(body.place).slice(0, 80);
+        // After an internet problem it arrives later than it happened.
+        const late = Math.round(Number(body.late));
+        if (late >= 3 && late <= 3600) record.late = late;
         const picture = jpegBytes(body.picture);
         if (picture) {
           const { data: state } = await db.rpc('exam_state', { p_session: session });

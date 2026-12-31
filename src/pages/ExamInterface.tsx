@@ -21,7 +21,6 @@ import { useToast } from '@/hooks/use-toast';
 import { ExamHeader } from '@/components/exam/ExamHeader';
 import { QuestionPanel } from '@/components/exam/QuestionPanel';
 import { NavigationGrid, QuestionStatus } from '@/components/exam/NavigationGrid';
-import { Card, CardContent } from '@/components/ui/card';
 import { CameraMonitor, type CameraEvent } from '@/components/exam/CameraMonitor';
 import { ScientificCalculator } from '@/components/exam/ScientificCalculator';
 import { shuffleQuestions, optionPermutation, type OptionKey } from '@/lib/shuffle';
@@ -31,7 +30,11 @@ import { useWarningClips } from '@/hooks/useWarningClips';
 import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useExamPulse } from '@/hooks/useExamPulse';
-import { blockExam, type ExamState, type Frames } from '@/lib/proctoring';
+import { useAwayClock } from '@/hooks/useAwayClock';
+import { AwayCover } from '@/components/exam/AwayCover';
+import { warningHelp } from '@/lib/warningHelp';
+import { OUTSIDE, TOO_LONG } from '../../supabase/functions/_shared/warningText';
+import { blockExam, type ExamState, type Frames, type ProctorRecord } from '@/lib/proctoring';
 import { PageLoader } from '@/components/PageLoader';
 import { PageTurn } from '@/components/motion/PageTurn';
 import { Ring } from '@/components/motion/Ring';
@@ -73,6 +76,8 @@ interface ExamSession {
   start_time: string;
   is_resume: boolean;
   ends_at?: number; // from the server's time left
+  warnings?: number; // counted so far
+  paused?: string | null; // why, or null
   questions: Question[];
   existing_answers: { question_id: string; selected_option: string | null; text_answer?: string | null; is_marked_for_review: boolean }[];
   exam: {
@@ -99,6 +104,16 @@ interface ExamSession {
   };
 }
 
+/** Kept in this tab, so a reloaded page starts with the right time and number of warnings, and paused when it was paused. */
+function storeForReload(change: Pick<ExamSession, 'ends_at' | 'warnings' | 'paused'>) {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem('examSession') || 'null');
+    const same = Object.entries(change).every(([k, v]) => (k === 'ends_at' ? Math.abs((stored?.ends_at ?? 0) - Number(v)) < 3000 : (stored?.[k] ?? null) === v));
+    if (!stored || same) return;
+    sessionStorage.setItem('examSession', JSON.stringify({ ...stored, ...change }));
+  } catch { /* the next pulse corrects it */ }
+}
+
 interface Answer {
   question_id: string;
   selected_option: string | null;
@@ -106,6 +121,8 @@ interface Answer {
   is_marked_for_review: boolean;
 }
 
+/** Ways to leave the exam page. One step out can look like several of them. */
+const LEAVING = [...OUTSIDE, 'Screen sharing stopped', TOO_LONG];
 const ACCEPTED_FOR_MS = 10 * 60_000;
 const NOTE_EVERY_MS = 60_000;
 /** A message of the computer takes the focus for a moment. Longer is another window. */
@@ -156,7 +173,7 @@ export default function ExamInterface() {
   const submittingRef = useRef(false);
   const savesInFlight = useRef(new Set<Promise<unknown>>());
   const saveEverythingRef = useRef<() => Promise<unknown>>(async () => {});
-  const lastViolationAt = useRef(0);
+  const lastLeaving = useRef(0), lastSeen = useRef(0);
   const acceptedAt = useRef<Record<string, number>>({});
   const notedAt = useRef<Record<string, number>>({});
   const screenPickerOpenRef = useRef(false);
@@ -182,28 +199,29 @@ export default function ExamInterface() {
       return leave();
     }
     if (state.auto_warnings !== undefined) setAutoWarnings(state.auto_warnings);
-    if (state.violation_count !== undefined) { violationRef.current = state.violation_count; setViolationCount(state.violation_count); }
+    if (state.violation_count !== undefined) {
+      violationRef.current = state.violation_count;
+      setViolationCount(state.violation_count);
+      storeForReload({ warnings: state.violation_count });
+    }
     if (state.messages) setMessages(state.messages.filter((m) => !readIds.current.has(m.id)));
     setWatched(!!state.watch);
     if (state.is_blocked === false && state.seconds_left != null && state.exam_status !== 'resumed') {
       const end = Date.now() + state.seconds_left * 1000;
       setEndTime((old) => (old && Math.abs(old.getTime() - end) < 3000 ? old : new Date(end)));
-      // For a reload of this page
-      try {
-        const stored = JSON.parse(sessionStorage.getItem('examSession') || 'null');
-        if (stored && Math.abs((stored.ends_at ?? 0) - end) >= 3000) sessionStorage.setItem('examSession', JSON.stringify({ ...stored, ends_at: end }));
-      } catch { /* the next pulse corrects the time */ }
+      storeForReload({ ends_at: end });
     }
     if (state.is_blocked !== undefined) {
       blockedRef.current = state.is_blocked;
       setIsBlocked(state.is_blocked);
       setBlockReason(state.block_reason ?? null);
+      storeForReload({ paused: state.is_blocked ? state.block_reason ?? 'warnings' : null });
     }
   }, [leave, toast]);
 
   useLiveVideo(watched, session?.exam?.id, session?.session_id, camera, screen);
-  const keepClip = useWarningClips(!!session?.exam?.record_clips, session?.session_id, camera, screen);
-  const { record, markRead } = useExamPulse(session?.session_id, frames, handleState);
+  const { keep: keepClip, over: leaveOver } = useWarningClips(!!session?.exam?.record_clips, session?.session_id, camera, screen);
+  const { record: send, ended, markRead } = useExamPulse(session?.session_id, frames, handleState);
 
   const readMessage = () => {
     const id = messages[0]?.id;
@@ -245,6 +263,12 @@ export default function ExamInterface() {
   // With shuffling, number by position (matches the navigation grid) instead of the original number
   const currentDisplayNumber = session?.exam?.shuffle_questions && currentQuestion ? currentQuestionIndex + 1 : undefined;
 
+  // Every warning says at which question it was, and has a picture: of the screen when the student left the exam, else of the camera.
+  const place = useRef<string>();
+  place.current = currentQuestion ? `Question ${currentQuestion.question_number}, ${currentQuestion.subject_name || currentQuestion.section_name}` : undefined;
+  const record = useCallback((item: ProctorRecord) => send({ ...item, place: place.current }), [send]);
+  const evidence = useCallback((type: string) => (LEAVING.includes(type) ? frames.current.screen?.() : null) ?? frames.current.camera?.(true) ?? null, []);
+
   // Load session and questions
   useEffect(() => {
     if (hasInitialized.current) return;
@@ -265,6 +289,9 @@ export default function ExamInterface() {
       const parsedSession: ExamSession = JSON.parse(sessionData);
       setSession(parsedSession);
       setAutoWarnings(parsedSession.exam.auto_warnings ?? true);
+      violationRef.current = parsedSession.warnings ?? 0;
+      setViolationCount(violationRef.current);
+      if (parsedSession.paused) { blockedRef.current = true; setIsBlocked(true); setBlockReason(parsedSession.paused); }
 
       // ends_at keeps the real end after closing the browser and coming back.
       const end = new Date(parsedSession.ends_at ?? new Date(parsedSession.start_time).getTime() + parsedSession.exam.duration_minutes * 60 * 1000);
@@ -635,26 +662,29 @@ export default function ExamInterface() {
 
   /** For the record only. The same thing at most once a minute. */
   const note = useCallback((type: string, details?: string, picture?: string | null, id: string = crypto.randomUUID()) => {
-    if (Date.now() - (notedAt.current[type] ?? 0) < NOTE_EVERY_MS) return;
+    if (submittingRef.current || Date.now() - (notedAt.current[type] ?? 0) < NOTE_EVERY_MS) return;
     notedAt.current[type] = Date.now();
     record({ id, type, details, picture, counted: false });
     return true;
   }, [record]);
 
   /** Counted. The last one pauses the exam, or submits it when the exam is set so. */
-  const handleViolation = useCallback(async (type: string, event?: CameraEvent) => {
+  const leftWith = useRef<(id: string) => void>(() => {});
+  const handleViolation = useCallback(async (type: string, event?: Partial<CameraEvent>) => {
     if (blockedRef.current || submittingRef.current) return;
     // Focus/fullscreen loss caused by the browser's screen-share picker is not cheating
     if (screenPickerOpenRef.current) return;
-    const id = event?.id ?? crypto.randomUUID();
+    const id = event?.id ?? crypto.randomUUID(), leaving = LEAVING.includes(type), outside = type === TOO_LONG || OUTSIDE.includes(type); // stopping the screen sharing is not being away
     if (!autoWarnings) {
-      if (note(type, 'Seen by the computer', event?.picture, id)) keepClip(id, type);
+      if (note(type, event?.details ?? 'Seen by the computer', event?.picture ?? evidence(type), id)) { keepClip(id, type, outside ? 'outside' : undefined); if (leaving) leftWith.current(id); }
       return;
     }
-    // Leaving full screen also loses the focus: that is one warning, not two.
-    if (Date.now() - lastViolationAt.current < 2000) return;
-    lastViolationAt.current = Date.now();
-    keepClip(id, type);
+    // Leaving full screen also loses the focus: that is one warning, not two. A phone at the same moment is another one.
+    const last = leaving ? lastLeaving : lastSeen;
+    if (type !== TOO_LONG && Date.now() - last.current < 2000) { if (!leaving) note(type, 'At the same moment as another warning', event?.picture, id); return; }
+    last.current = Date.now();
+    keepClip(id, type, outside ? 'outside' : undefined);
+    if (leaving) leftWith.current(id);
 
     violationRef.current += 1;
     const count = violationRef.current;
@@ -662,26 +692,27 @@ export default function ExamInterface() {
     setLastViolationType(type);
     setWarning({ type, picture: event?.picture, cloud: event?.cloud });
     setLive(seen.current.live);
-    const last = count >= maxViolations;
-    if (last && !autoSubmitOnViolations) {
-      setBlockReason('warnings');
+    const isLast = count >= maxViolations, submits = isLast && autoSubmitOnViolations, picture = event?.picture ?? evidence(type);
+    // Outside for too long pauses the exam, however many warnings there are.
+    const pauses = !submits && (isLast || type === TOO_LONG);
+    if (pauses) {
+      setBlockReason(type === TOO_LONG ? 'outside' : 'warnings');
       blockedRef.current = true;
       setIsBlocked(true);
       // The server takes no answers during a pause, so the open ones go first.
       await Promise.race([saveEverythingRef.current().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
     }
-    const state = await record({ id, type, picture: event?.picture, counted: true });
-    if (!last) return;
-    if (autoSubmitOnViolations) handleSubmit(true);
-    else if (state && state.is_blocked === undefined && session) blockExam(session.session_id); // older server
-  }, [autoWarnings, note, keepClip, record, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
+    const state = await record({ id, type, details: event?.details, picture, counted: true });
+    if (submits) handleSubmit(true);
+    else if (pauses && state && state.is_blocked === undefined && session) blockExam(session.session_id); // older server
+  }, [autoWarnings, note, keepClip, record, evidence, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
 
   const handleAccept = useCallback((event: CameraEvent) => {
     setWarning((open) => (open && !open.soft ? open : { type: event.type, message: event.message, picture: event.picture, soft: true }));
     setLive(seen.current.live);
-    record({ id: event.id, type: event.type, details: 'Had to accept a warning', picture: event.picture, counted: false });
+    record({ id: event.id, type: event.type, details: ['Had to accept a warning', event.details].filter(Boolean).join('. '), picture: event.picture ?? evidence(event.type), counted: false });
     keepClip(event.id, event.type);
-  }, [record, keepClip]);
+  }, [record, keepClip, evidence]);
 
   /** Noise can be a mistake: the first time in ten minutes only has to be accepted. */
   const handleAudioViolation = useCallback((type: string) => {
@@ -691,6 +722,29 @@ export default function ExamInterface() {
     acceptedAt.current[type] = Date.now();
     handleAccept({ type, message: 'We heard talking or noise. Stay silent during the exam.', picture: null, id: crypto.randomUUID() });
   }, [autoWarnings, handleViolation, handleAccept]);
+
+  /** Hand signs, making faces and so on. The student is told once in a while that it is seen. */
+  const handlePlay = useCallback((event: CameraEvent) => {
+    if (blockedRef.current || !note(event.type, event.details, event.picture, event.id)) return;
+    keepClip(event.id, event.type, 'play');
+    if (autoWarnings) toast({ title: 'Please write your exam calmly', description: `${warningHelp(event.type).what} It is recorded with a picture, and your teacher can see it.` });
+  }, [note, keepClip, autoWarnings, toast]);
+
+  const pickerOpen = useCallback(() => screenPickerOpenRef.current, []);
+  const away = useAwayClock(!!session && !isLoading && !isSubmitting, isBlocked, session?.session_id, {
+    pickerOpen,
+    onLate: () => handleViolation(TOO_LONG, { details: autoWarnings ? 'The exam was paused' : undefined }),
+    onBack: (id, seconds) => { if (id) ended(id, seconds); leaveOver.current(); },
+  });
+  leftWith.current = away.leftWith;
+
+  // Closed and opened again, or reloaded
+  const reopened = useRef(!justStarted);
+  useEffect(() => {
+    if (!session || isLoading || !reopened.current) return;
+    reopened.current = false;
+    note('Page Opened Again');
+  }, [session, isLoading, note]);
 
   // Enter fullscreen
   const enterFullscreen = useCallback(async () => {
@@ -852,21 +906,10 @@ export default function ExamInterface() {
     <div className="min-h-screen bg-background">
       {isBlocked && (
         <ExamBlockedOverlay reason={blockReason} violationCount={violationCount} maxViolations={maxViolations} lastWarning={lastViolationType}
-          message={messages[0]?.body} onMessageRead={readMessage} />
+          outside={away.outside} message={messages[0]?.body} onMessageRead={readMessage} />
       )}
       {needsFullscreen && (
-        <div className="fixed inset-0 z-[150] flex items-center justify-center bg-background p-4">
-          <Card className="w-full max-w-md">
-            <CardContent className="space-y-4 pt-6">
-              <h2 className="text-xl font-semibold">The exam is written in full screen</h2>
-              <p className="text-muted-foreground">
-                Your time is running.{' '}
-                {autoWarnings && `Leaving full screen, switching tabs or opening another window counts as a warning. After ${maxViolations} warnings your exam is ${afterLast}.`}
-              </p>
-              <Button onClick={enterFullscreen} className="w-full">Enter Fullscreen and Continue</Button>
-            </CardContent>
-          </Card>
-        </div>
+        <AwayCover outside={away.outside} warns={autoWarnings} max={maxViolations} afterLast={afterLast} onBack={enterFullscreen} />
       )}
       {/* Fixed Header */}
       <ExamHeader
@@ -900,7 +943,9 @@ export default function ExamInterface() {
             onLive={(state) => { seen.current.live = state; if (seen.current.open) setLive(state); }}
             onViolation={(event) => handleViolation(event.type, event)}
             onAccept={handleAccept}
-            onNote={(event) => { if (note(event.type, event.message, event.picture, event.id) && !autoWarnings && event.type !== 'Monitor') keepClip(event.id, event.type); }}
+            onNote={(event) => { if (note(event.type, event.details ?? event.message, event.picture, event.id) && !autoWarnings && !['Monitor', 'Camera Off'].includes(event.type)) keepClip(event.id, event.type); }}
+            onPlay={handlePlay}
+            onEnded={ended}
           />
         )}
         

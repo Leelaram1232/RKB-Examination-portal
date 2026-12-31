@@ -1,7 +1,9 @@
 // deno-lint-ignore-file no-explicit-any
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped rows from Supabase */
 import { sendWithFiles, type MailFile } from './bigMail.ts';
-import { warningClips } from './mails.ts';
+import { warningReport, type ReportLine } from './mails.ts';
+import { PICTURES } from './pictures.ts';
+import { OUTSIDE, TOO_LONG, warningOf, type WarningLine } from './warningText.ts';
 
 /** Short videos of warnings: <session>/<record>_camera.mp4. They are mailed to the admins after the exam and then deleted. */
 export const CLIPS = 'warning-clips';
@@ -11,6 +13,10 @@ export const MOST_FILES = 24;
 const MOST_WAITING = 900;
 /** Files in one mail. More go into the next mail. */
 export const MAIL_BYTES = 6_000_000;
+/** Pictures inside the text. */
+const PICTURE_BYTES = 2_500_000, MOST_NOTES = 60;
+/** A video begins 10 to 20 seconds before its warning and ends 8 seconds after it. */
+const IN_VIDEO = { before: 10_000, after: 8_000 };
 const CLAIM_MS = 3 * 60_000;
 export const MOST_ATTEMPTS = 6;
 
@@ -85,7 +91,7 @@ export async function sendNextClips(db: any, only: { session?: string; exam?: st
 
   const ids = [...new Set(waiting.map((c) => c.session_id))];
   const { data: sessions, error: unread } = await db.from('exam_sessions')
-    .select('id, is_completed, is_blocked, exam_status, start_time, submitted_at, registrations!inner(registration_number, student_id, exams!inner(id, exam_name, exam_date, duration_minutes))').in('id', ids);
+    .select('id, is_completed, is_blocked, exam_status, start_time, submitted_at, is_auto_submitted, violation_count, proctoring_violations, registrations!inner(registration_number, student_id, exams!inner(id, exam_name, exam_date, duration_minutes, max_violations))').in('id', ids);
   if (unread) throw new Error(unread.message);
   // Not while the browser may still be uploading, unless it says itself that it is finished.
   const settled = (s: any) => !!only.session || !s.submitted_at || Date.now() - Date.parse(s.submitted_at) > 2 * 60_000;
@@ -118,15 +124,25 @@ export async function sendNextClips(db: any, only: { session?: string; exam?: st
     const registration = session.registrations;
     const { data: student } = await db.from('profiles').select('full_name').eq('id', registration.student_id).maybeSingle();
     const time = (at: string) => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Kolkata' });
+    // Every video of this student, also those in the mails before this one.
+    const { data: every } = await db.from('warning_clips').select('record_id, mailed_at').eq('session_id', session.id);
+    const report = reportOf(session, got, there, every ?? [], time);
     const attachments: MailFile[] = [];
-    for (const [i, c] of got.entries()) {
+    let room = PICTURE_BYTES;
+    for (const [i, c] of report.cards.entries()) {
+      if (!c.line.picture || /[/\\]/.test(c.line.picture)) continue;
+      const { data: file } = await db.storage.from(PICTURES).download(`${session.id}/${c.line.picture}`);
+      if (!file || file.size > room) continue; // the mail is sent without it
+      room -= file.size;
+      c.cid = `picture${i + 1}@rkb`;
+      attachments.push({ filename: `${c.title}.jpg`, contentType: 'image/jpeg', bytes: new Uint8Array(await file.arrayBuffer()), cid: c.cid });
+    }
+    for (const c of got) {
       const { data: file, error: unloaded } = await db.storage.from(CLIPS).download(c.path);
       if (unloaded) throw new Error(unloaded.message);
-      const ext = c.path.split('.').pop()!, name = `${String(i + 1).padStart(2, '0')} ${time(c.created_at)} ${c.type} ${c.kind}`.replace(/[^\w -]+/g, '.');
-      attachments.push({ filename: `${name}.${ext}`, contentType: ext === 'webm' ? 'video/webm' : 'video/mp4', bytes: new Uint8Array(await file.arrayBuffer()) });
+      attachments.push({ filename: report.names.get(c.path)!, contentType: c.path.endsWith('webm') ? 'video/webm' : 'video/mp4', bytes: new Uint8Array(await file.arrayBuffer()) });
     }
-    const events = [...new Map(got.map((c) => [c.record_id, c])).values()].map((c) => [time(c.created_at), c.type] as [string, string]);
-    const m = warningClips({ student: student?.full_name || 'Student', number: registration.registration_number, exam: registration.exams, sessionId: session.id, events, more: there.length > got.length });
+    const m = warningReport({ ...report, student: student?.full_name || 'Student', number: registration.registration_number, exam: registration.exams, more: there.length > got.length });
     await sendWithFiles(people.map((p: any) => p.email), m.subject, m.html, attachments);
   } catch (e) {
     console.error('[clips] not sent:', (e as Error)?.message);
@@ -137,6 +153,40 @@ export async function sendNextClips(db: any, only: { session?: string; exam?: st
   const { error: undeleted } = await db.storage.from(CLIPS).remove(got.map((c) => c.path));
   if (undeleted) console.error('[clips] mailed, but not deleted (the daily clean-up does it):', undeleted.message);
   return { sent: got.length, more: left };
+}
+
+/** Which warnings are in this mail, in which file, and what else was recorded. */
+export function reportOf(session: any, got: ClipRow[], there: ClipRow[], every: { record_id: string; mailed_at?: string | null }[], time: (at: string) => string) {
+  const list: WarningLine[] = (Array.isArray(session.proctoring_violations) ? session.proctoring_violations : []).filter((l: WarningLine) => l?.timestamp);
+  // A video whose line is not in the record any more
+  for (const c of got) if (!list.some((l) => l.id === warningOf(c.record_id))) list.push({ id: warningOf(c.record_id), type: c.type, timestamp: c.created_at, counted: false });
+  list.sort((a, b) => Date.parse(a.timestamp!) - Date.parse(b.timestamp!));
+  const max = Number(session.registrations.exams.max_violations ?? 3), counts = (l: WarningLine) => l.counted !== false && !l.cancelled;
+  let n = 0;
+  const all = list.map((line) => ({ line, title: counts(line) ? `Warning ${++n}` : 'Note', time: time(line.timestamp!) }));
+  const first = !every.some((c) => c.mailed_at), idsOf = (clips: { record_id: string }[]) => new Set(clips.map((c) => warningOf(c.record_id)));
+  const mine = idsOf(got), later = idsOf(there), before = idsOf(every.filter((c) => c.mailed_at));
+  const names = new Map<string, string>();
+  for (const c of got) {
+    const at = all.find((x) => x.line.id === warningOf(c.record_id))!, part = /_(\d)$/.exec(c.record_id)?.[1], ext = c.path.split('.').pop()!;
+    let name = `${at.title} - ${at.time} - ${c.type} - ${c.kind}${part ? ` part ${part}` : ''}`.replace(/[^\w .,()-]+/g, '.');
+    while ([...names.values()].includes(`${name}.${ext}`)) name += ' 2';
+    names.set(c.path, `${name}.${ext}`);
+  }
+  const cards: ReportLine[] = [], notes: { time: string; line: WarningLine }[] = [];
+  for (const x of all) {
+    const files = got.filter((c) => warningOf(c.record_id) === x.line.id).map((c) => names.get(c.path)!);
+    if (!files.length && !first) continue;
+    if (!files.length && !counts(x.line)) { if (x.line.type !== 'Monitor') notes.push({ time: x.time, line: x.line }); continue; }
+    const at = Date.parse(x.line.timestamp!);
+    const near = all.find((y) => y !== x && (mine.has(y.line.id!) || later.has(y.line.id!) || before.has(y.line.id!)) && at - Date.parse(y.line.timestamp!) >= -IN_VIDEO.before && at - Date.parse(y.line.timestamp!) <= (OUTSIDE.includes(y.line.type ?? '') ? Math.max(IN_VIDEO.after, (y.line.seconds ?? 0) * 1000) : IN_VIDEO.after));
+    const video = files.length ? '' : later.has(x.line.id!) ? 'The video follows in the next mail.' : near ? `It is in the video of ${near.title}, ${near.time}.` : 'There is no video of this one.';
+    cards.push({ ...x, files, video });
+  }
+  // Leaving and staying away are one time outside: only one of the two lines has its length.
+  const outside = list.filter((l) => l.type === TOO_LONG || OUTSIDE.includes(l.type ?? '')).reduce((sum, l) => sum + (Number(l.seconds) || 0), 0);
+  const finished = session.exam_status === 'terminated_by_admin' ? 'By a teacher' : session.is_auto_submitted ? 'By itself (time over or too many warnings)' : session.is_completed ? 'Submitted by the student' : 'The time was over, nothing was submitted';
+  return { cards, notes: notes.slice(-MOST_NOTES), names, outside, first, finished, counted: Number(session.violation_count ?? n), max };
 }
 
 /** The daily clean-up: files that were mailed, and files nobody could be sent for a week. */

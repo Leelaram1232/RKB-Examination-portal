@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer';
  * Sends a mail with large files. The library in mailer.ts writes an attachment line by line, which takes far too long for videos.
  * It uses the same SMTP secrets. Throws with the reason when the mail server does not take the mail.
  */
-export interface MailFile { filename: string; contentType: string; bytes: Uint8Array }
+export interface MailFile { filename: string; contentType: string; bytes: Uint8Array; /** Shown inside the text at <img src="cid:..."> instead of below it. */ cid?: string }
 
 const BLOCK = 57 * 1000; // 57 bytes are one line of 76 letters
 const utf8 = new TextEncoder();
@@ -79,14 +79,18 @@ export async function sendWithFiles(to: string[], subject: string, html: string,
       `From: ${header(name)} <${from}>`, `To: ${to.map((a) => `<${a}>`).join(',\r\n ')}`, `Subject: ${header(subject)}`,
       `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`, `Message-ID: <${crypto.randomUUID()}@${from.split('@')[1]}>`, 'MIME-Version: 1.0',
       `Content-Type: multipart/mixed; boundary="${edge}"`, '',
-      `--${edge}`, 'Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: base64', '', lines(Buffer.from(html, 'utf8').toString('base64')), '',
+      `--${edge}`, `Content-Type: multipart/related; boundary="${edge}_text"`, '',
+      `--${edge}_text`, 'Content-Type: text/html; charset=utf-8', 'Content-Transfer-Encoding: base64', '', lines(Buffer.from(html, 'utf8').toString('base64')), '',
     ].join('\r\n')));
-    for (const file of files) {
+    const inside = files.filter((f) => f.cid), below = files.filter((f) => !f.cid);
+    for (const [i, file] of [...inside, ...below].entries()) {
       const safe = file.filename.replace(/[^\w .,()-]/g, '_');
-      await write(utf8.encode(`--${edge}\r\nContent-Type: ${file.contentType}; name="${safe}"\r\nContent-Disposition: attachment; filename="${safe}"\r\nContent-Transfer-Encoding: base64\r\n\r\n`));
+      if (i === inside.length) await write(utf8.encode(`--${edge}_text--\r\n`));
+      await write(utf8.encode(`--${edge}${file.cid ? '_text' : ''}\r\nContent-Type: ${file.contentType}; name="${safe}"\r\n${file.cid ? `Content-ID: <${file.cid}>\r\n` : ''}Content-Disposition: ${file.cid ? 'inline' : 'attachment'}; filename="${safe}"\r\nContent-Transfer-Encoding: base64\r\n\r\n`));
       const all = Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength);
       for (let at = 0; at < all.length; at += BLOCK) await write(utf8.encode(`${lines(all.toString('base64', at, Math.min(all.length, at + BLOCK))).replace(/\r\n$/, '')}\r\n`));
     }
+    if (!below.length) await write(utf8.encode(`--${edge}_text--\r\n`));
     await write(utf8.encode(`--${edge}--\r\n.\r\n`));
     await answer('250'); // from now on the mail is theirs
     await ask('QUIT', '221').catch(() => undefined);

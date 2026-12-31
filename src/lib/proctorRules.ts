@@ -36,6 +36,14 @@ export interface Observation {
   phone?: boolean;
   /** something that could be a phone, not sure enough: worth a look by the AI on the server */
   hint?: boolean;
+  /** how clearly a phone or a second person is in this picture, 0 to 1 */
+  sure?: number;
+  /** middle of the face and its width, as shares of the picture */
+  place?: { x: number; y: number; width: number };
+  /** 0 to 1 each, for playRules.ts */
+  expression?: { open: number; kiss: number; side: number; smile: number; closed: number };
+  /** the sign a hand makes, null for none (undefined when not looked at in this picture) */
+  hand?: string | null;
 }
 
 export interface ProctorAction {
@@ -47,6 +55,8 @@ export interface ProctorAction {
   where?: Direction;
   /** Seen by the AI on the server, so this computer cannot tell when it is over. */
   cloud?: boolean;
+  /** clear: how long it lasted */
+  lastedMs?: number;
 }
 
 /** For the reminder on the screen while it is open. */
@@ -155,6 +165,7 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
   let baseline: { yaw: number; pitch: number } | null = null;
 
   const since: Partial<Record<Held, number>> = {};
+  const began: Partial<Record<Held, number>> = {}; // stays when a warning was accepted and it goes on
   const nudged: Partial<Record<Held, boolean>> = {};
   const escalated: Partial<Record<Held, boolean>> = {};
   const nudgeTimes: Record<Held, number[]> = { no_face: [], looking_away: [], multiple_people: [], phone: [] };
@@ -240,14 +251,15 @@ export function createProctorRules(sensitivity: Sensitivity = 'moderate') {
     live = { now: (Object.keys(flags) as Held[]).filter((c) => flags[c]), near: {}, where };
     for (const c of Object.keys(flags) as Held[]) {
       if (!flags[c]) {
-        if (since[c] !== undefined && nudged[c]) out.push({ kind: 'clear', category: c, type: TEXT[c].type, message: '' });
+        if (since[c] !== undefined && (nudged[c] || escalated[c])) out.push({ kind: 'clear', category: c, type: TEXT[c].type, message: '', lastedMs: o.t - (began[c] ?? o.t) });
         delete since[c];
+        delete began[c];
         nudged[c] = false;
         escalated[c] = false;
         continue;
       }
       if (inGrace) continue;
-      if (since[c] === undefined) since[c] = o.t;
+      if (since[c] === undefined) since[c] = began[c] = o.t;
       const held = o.t - (since[c] as number);
       const cause = c === 'looking_away' ? where : undefined;
       const persist = p.persistMs[c];

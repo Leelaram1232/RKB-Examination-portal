@@ -6,9 +6,13 @@ import { clipPlaces } from '@/lib/proctoring';
  * in pieces that overlap. A warning keeps the piece that began before it; everything else is thrown away and never sent.
  */
 const BEFORE_MS = 10_000, AFTER_MS = 8_000;
-const MOST = 12; // for one student in one exam
+/** Outside the exam everything is recorded until the student is back, in videos of at most a minute. */
+const OUTSIDE_MS = 50_000, BACK_MS = 4_000, MOST_OUTSIDE = 5; // videos of one time outside
+const MOST = 12, MOST_PLAY = 4; // for one student in one exam. Playing leaves room for the warnings.
 const TYPES = ['video/mp4;codecs=avc1.42E028', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'];
 
+/** Playing takes fewer of the places. Outside: goes on until `back`. */
+export type ClipReason = 'play' | 'outside';
 type Kind = 'camera' | 'screen';
 /** A recorder keeps the size of the camera and the screen, so only this makes the files small. */
 const BITS: Record<Kind, number> = { camera: 160_000, screen: 300_000 };
@@ -69,6 +73,9 @@ class Loop {
 export class WarningClips {
   private loops: Partial<Record<Kind, Loop>> = {};
   private made = 0;
+  private play = 0;
+  /** The student is outside. No parts yet: another warning is still being recorded. */
+  private outside: { id: string; type: string; parts: number } | null = null;
   private stopped = false;
   private now: Promise<void> | null = null; // the warning that is being recorded
   private endNow = () => {};
@@ -84,15 +91,31 @@ export class WarningClips {
   }
 
   /** Keeps what was recorded around now. A second warning during these seconds is in the same video. */
-  keep(id: string, type: string) {
-    if (this.now || this.stopped || this.made >= MOST || !Object.keys(this.loops).length) return;
+  keep(id: string, type: string, why?: ClipReason) {
+    if (why === 'outside' && !this.stopped) this.outside ??= { id, type, parts: this.now ? 0 : 1 };
+    if (this.now || this.stopped || this.made >= MOST || (why === 'play' && this.play >= MOST_PLAY) || !Object.keys(this.loops).length) return;
+    if (why === 'play') this.play++;
     this.made++;
-    const end = new Promise<void>((resolve) => { this.endNow = resolve; setTimeout(resolve, AFTER_MS); });
+    const end = new Promise<void>((resolve) => { this.endNow = resolve; setTimeout(resolve, why === 'outside' ? OUTSIDE_MS : AFTER_MS); });
     this.now = end;
     const files = Promise.all((Object.entries(this.loops) as [Kind, Loop][]).map(async ([kind, loop]) => ({ kind, blob: await loop.take(end) })));
-    const job = files.then((all) => { this.now = null; return this.upload(id, type, all.filter((f) => f.blob.size > 1000)); }).catch((e) => console.warn('[clips] not saved:', e));
+    const job = files.then((all) => {
+      this.now = null;
+      // Still outside: the next video begins where this one ends.
+      const o = this.outside;
+      if (o && o.parts < MOST_OUTSIDE && ++o.parts) this.keep(o.parts === 1 ? o.id : `${o.id}_${o.parts}`, o.type, 'outside');
+      return this.upload(id, type, all.filter((f) => f.blob.size > 1000));
+    }).catch((e) => console.warn('[clips] not saved:', e));
     this.work.add(job);
     void job.finally(() => this.work.delete(job));
+  }
+
+  /** The student is back in the exam. A few more seconds, then the video ends. */
+  back() {
+    if (!this.outside) return;
+    this.outside = null;
+    const end = this.endNow;
+    setTimeout(end, BACK_MS);
   }
 
   private async upload(id: string, type: string, files: { kind: Kind; blob: Blob }[]) {
@@ -120,6 +143,7 @@ export class WarningClips {
   async finish() {
     if (this.stopped) return;
     this.stopped = true;
+    this.outside = null;
     this.endNow();
     (Object.keys(this.loops) as Kind[]).forEach((k) => this.source(k, null));
     if (!this.made) return;
