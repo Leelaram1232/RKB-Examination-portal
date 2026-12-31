@@ -1,4 +1,8 @@
-import { answerKey } from '../../supabase/functions/_shared/scoring.ts';
+import { answerKey, optionLetters } from '../../supabase/functions/_shared/scoring.ts';
+import { seededShuffle } from './shuffle.ts';
+
+export type SetLetter = 'A' | 'B' | 'C' | 'D';
+export const SETS: SetLetter[] = ['A', 'B', 'C', 'D'];
 
 /** What the admin chooses in the popup. It is kept in the page's address; anything not there is off. */
 export interface PaperOptions {
@@ -14,6 +18,12 @@ export interface PaperOptions {
   notes: boolean;
   /** The second language, where a question has one. */
   second: boolean;
+  /** The sets to make. None: one paper without a letter. */
+  sets: SetLetter[];
+  /** In sets B, C and D the options change places too. */
+  mix: boolean;
+  /** A sheet with circles for the answers. */
+  omr: boolean;
 }
 
 export const readOptions = (p: URLSearchParams): PaperOptions => ({
@@ -24,10 +34,16 @@ export const readOptions = (p: URLSearchParams): PaperOptions => ({
   rough: p.get('rough') === '1',
   notes: p.get('notes') === '1',
   second: p.get('second') === '1',
+  sets: SETS.filter((s) => p.get('sets')?.includes(s)),
+  mix: p.get('mix') === '1',
+  omr: p.get('omr') === '1',
 });
 
 export const writeOptions = (o: PaperOptions) =>
-  new URLSearchParams(Object.entries(o).filter(([k, v]) => (k === 'columns' ? v === 1 : v)).map(([k]) => [k, '1'])).toString();
+  new URLSearchParams([
+    ...Object.entries(o).filter(([k, v]) => (k === 'columns' ? v === 1 : v === true)).map(([k]) => [k, '1']),
+    ...(o.sets.length ? [['sets', o.sets.join('')]] : []),
+  ]).toString();
 
 export const forTeachers = (o: PaperOptions) => o.key || o.answers;
 
@@ -70,6 +86,97 @@ export function paperSections<Q extends { section_name: string | null; marks: nu
 
 /** The answer as it is printed, or null when none is saved. */
 export const printedAnswer = (q: PaperQuestion) => answerKey(q)?.trim() || null;
+
+type Pictures = Partial<Record<SetLetter, string>>;
+const LOWER = { A: 'a', B: 'b', C: 'c', D: 'd' } as const;
+
+/** Options such as "Both A and B" or "None of these" only make sense in their own place. */
+const FIXED_OPTION = /\b(above|below|both|neither|none|all of|these)\b|\(?\b[A-D]\b\)?\s*(,|&|and|or)\s*\(?\b[A-DR]\b\)?|\b(options?|statements?|assertion|reason)\b|\bA\b.*\bR\b/i;
+
+/** The question with its options in another order, and its answer to match. Unchanged where that could spoil it. */
+export function mixOptions<Q extends PaperQuestion & { pictures?: Pictures }>(q: Q, seed: string): Q {
+  const type = q.question_type || 'MCQ', letters = optionLetters(type === 'NUMERICAL' ? '' : answerKey(q));
+  const options = SETS.map((s) => q[`option_${LOWER[s]}`] ?? '');
+  if (type === 'NUMERICAL' || options.some((x, i) => !x.trim() && !q.pictures?.[SETS[i]]) || options.some((x) => FIXED_OPTION.test(x)) || /\boptions?\b/i.test(q.question_text)) return q;
+  if ((answerKey(q) ?? '').trim() && !letters) return q; // an answer that cannot be read must not be moved
+  const from = seededShuffle(SETS, `${seed}:${q.id}`), out = { ...q, pictures: {} as Pictures };
+  const put = out as unknown as Record<string, unknown>;
+  SETS.forEach((to, i) => {
+    put[`option_${LOWER[to]}`] = q[`option_${LOWER[from[i]]}`];
+    put[`option_${LOWER[to]}_alt`] = q[`option_${LOWER[from[i]]}_alt`];
+    const picture = q.pictures?.[from[i]];
+    if (picture) out.pictures[to] = picture;
+  });
+  if (letters) {
+    const now = SETS.filter((_, i) => letters.includes(from[i]));
+    if (type === 'MULTI') out.correct_answer = now.join(',');
+    else out.correct_option = now.join('');
+  }
+  return out;
+}
+
+/**
+ * The questions of one set. Set A is the exam's own order. In the others a question changes places only with questions of
+ * the same subject, type and marks, so number 21 is the same kind of question in every set and one OMR sheet fits all.
+ * The same set comes out the same every time, as long as the exam's questions do not change.
+ */
+export function paperSet<Q extends PaperQuestion & { pictures?: Pictures }>(questions: Q[], set: SetLetter | null, mix: boolean, seed: string): Q[] {
+  const list = paperSections(questions).flatMap((s) => s.questions.map((q) => questions.find((x) => x.id === q.id)!));
+  if (!set || set === 'A') return list;
+  const kinds = new Map<string, number[]>();
+  list.forEach((q, i) => {
+    const kind = JSON.stringify([q.section_name?.trim(), q.question_type || 'MCQ', Number(q.marks), q.negative_marks ?? null]);
+    kinds.set(kind, [...(kinds.get(kind) ?? []), i]);
+  });
+  const out = [...list];
+  for (const [kind, places] of kinds) {
+    // No two sets alike, where there are enough questions for that.
+    const seen = new Set([places.join()]);
+    let order = places;
+    for (const letter of SETS.slice(1, SETS.indexOf(set) + 1)) {
+      for (let i = 0; i < 30; i++) {
+        order = seededShuffle(places, `${seed}:${letter}:${kind}:${i}`);
+        if (!seen.has(order.join())) break;
+      }
+      seen.add(order.join());
+    }
+    places.forEach((to, i) => { out[to] = list[order[i]]; });
+  }
+  return mix ? out.map((q) => mixOptions(q, `${seed}:${set}`)) : out;
+}
+
+/** Questions that seem to belong to the ones next to them: another order would part them. */
+export const tiedQuestion = (q: PaperQuestion) =>
+  /\b(above|previous|preceding|following|given)\s+(question|passage|paragraph|comprehension)|\b(passage|paragraph|comprehension)\b|\bquestions?\s+(nos?\.?\s*)?\d+\s*(to|and|-|–)\s*\d+/i.test(q.question_text);
+
+export interface OmrRow { no?: number; title?: string; numerical?: boolean; answer?: string | null }
+export interface OmrPlan { columns: number; row: number; pages: OmrRow[][][] }
+
+/** Puts the circles of all questions into columns. `height` in mm. Circles are made as large as one page allows. */
+export function omrPlan(sections: PaperSection<PaperQuestion>[], height: number): OmrPlan {
+  const rows: OmrRow[] = sections.flatMap((s) => [
+    ...(sections.length > 1 ? [{ title: s.name }] : []),
+    ...s.questions.map((q) => ({ no: q.no, numerical: q.question_type === 'NUMERICAL', answer: printedAnswer(q) })),
+  ]);
+  const pour = (each: number) => {
+    const out: OmrRow[][] = [[]];
+    for (const [i, r] of rows.entries()) {
+      const full = out[out.length - 1].length;
+      if (full >= each || (r.title && full === each - 1 && i)) out.push([]);
+      out[out.length - 1].push(r);
+    }
+    return out;
+  };
+  for (const columns of [2, 3, 4, 5]) {
+    for (let row = 7; row >= 5.2; row -= 0.1) {
+      const all = pour(Math.floor(height / row));
+      if (all.length <= columns) return { columns, row, pages: [all] };
+    }
+  }
+  const row = 4.9, all = pour(Math.floor(height / row)), pages: OmrRow[][][] = [];
+  for (let i = 0; i < all.length; i += 5) pages.push(all.slice(i, i + 5));
+  return { columns: 5, row, pages };
+}
 
 const MATH = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[\s\S]+?\$|\\\([\s\S]+?\\\)/g;
 const NEW_LINE_BEFORE = /^(\(?([A-Za-z]|[ivxIVX]{1,4}|\d{1,2})[).:]\s|(list|column|statement|assertion|reason|note|given)\b|[-•*]\s)/i;

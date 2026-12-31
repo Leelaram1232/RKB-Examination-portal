@@ -86,3 +86,27 @@
   .pp-place:last-child { break-after: auto; }
   [data-sonner-toaster] { display: none !important; }
 }
+
+/* OMR sheet */
+.pp-set { flex: none; margin-left: auto; padding: 1.5mm 5mm; border: .6mm solid var(--ink); text-align: center; font-weight: bold; font-size: 20pt; line-height: 1; }
+.pp-set small { display: block; padding-bottom: 1mm; font-size: 8pt; letter-spacing: .1em; }
+.omr { position: absolute; inset: 0; font-family: Arial, Helvetica, sans-serif; font-size: 9pt; line-height: 1.25; }
+.omr-corner { position: absolute; border: 2.5mm solid #000; }
+.omr-corner--tl { left: 6mm; top: 6mm; } .omr-corner--tr { right: 6mm; top: 6mm; } .omr-corner--bl { left: 6mm; bottom: 6mm; } .omr-corner--br { right: 6mm; bottom: 6mm; }
+.omr-head { position: absolute; left: 15mm; right: 15mm; top: 8mm; height: 17mm; display: flex; align-items: center; gap: 4mm; }
+.omr-head img { width: 16mm; height: 16mm; object-fit: contain; }
+.omr-head > div { flex: 1; min-width: 0; } .omr-head > div > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.omr-head b { font-size: 13pt; } .omr-head small { color: var(--soft); }
+.omr-head strong { flex: none; font-size: 12pt; text-align: right; }
+.omr-who { position: absolute; left: 13mm; right: 13mm; top: 28mm; height: 25mm; display: grid; grid-template-columns: repeat(6, 1fr); grid-template-rows: 1fr 1fr; border: .25mm solid var(--ink); }
+.omr-who > div { grid-column: span 3; padding: 1mm 2mm; border: .1mm solid var(--line); }
+.omr-who > div:nth-child(n+3) { grid-column: span 3; } .omr-who > div:nth-child(3):nth-last-child(3), .omr-who > div:nth-child(3):nth-last-child(3) ~ div { grid-column: span 2; }
+.omr-who small { display: block; color: var(--soft); font-size: 7.5pt; } .omr-who svg { display: block; width: 27.5mm; height: 5.5mm; margin-top: .6mm; }
+.omr-how { position: absolute; left: 13mm; right: 13mm; top: 55.5mm; text-align: center; font-size: 8.5pt; }
+.omr-grid { position: absolute; left: 13mm; right: 13mm; top: 65mm; display: grid; border: .25mm solid var(--ink); }
+.omr-grid > div + div { border-left: .25mm solid var(--line); }
+.omr-row, .omr-title { height: var(--row); display: flex; align-items: center; }
+.omr-row > span { flex: none; width: 8.5mm; padding-right: 1.6mm; text-align: right; font-size: 8.5pt; font-weight: bold; }
+.omr-row > svg { height: calc(var(--row) - .5mm); max-height: 5.4mm; width: auto; }
+.omr-title { justify-content: center; overflow: hidden; white-space: nowrap; font-weight: bold; font-size: 8.5pt; border-bottom: .2mm solid var(--line); }
+.omr-write { display: block; width: 25mm; height: calc(var(--row) - 1mm); border: .22mm solid var(--ink); padding: 0 1mm; overflow: hidden; white-space: nowrap; font-size: 8pt; line-height: calc(var(--row) - 1.4mm); }

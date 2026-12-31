@@ -4,7 +4,7 @@ import { FileDown, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
-import { forTeachers, printedAnswer, readOptions, writeOptions, type PaperOptions } from '@/lib/paper';
+import { forTeachers, paperSections, printedAnswer, readOptions, SETS, tiedQuestion, writeOptions, type PaperOptions } from '@/lib/paper';
 import { loadPaper, type Paper } from '@/lib/paperData';
 import { cn } from '@/lib/utils';
 
@@ -59,9 +59,10 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
 
   const questions = paper?.questions ?? [], missing = questions.filter((q) => !printedAnswer(q)).length;
   const marks = questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
+  const tied = o.sets.some((s) => s !== 'A') ? paperSections(questions).flatMap((s) => s.questions).filter(tiedQuestion).map((q) => q.no) : [];
   const make = () => {
     onClose();
-    const wanted = { ...o, notes: o.notes && !!paper?.exam.instructions?.trim(), second: o.second && questions.some((q) => q.question_text_alt) };
+    const wanted = { ...o, mix: o.mix && o.sets.some((s) => s !== 'A'), notes: o.notes && !!paper?.exam.instructions?.trim(), second: o.second && questions.some((q) => q.question_text_alt) };
     navigate(`/admin/exams/${examId}/paper?${writeOptions(wanted)}`, { replace: !!start });
   };
 
@@ -73,7 +74,7 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
           <DialogDescription>{paper ? `${paper.exam.exam_name}, ${questions.length} question${questions.length === 1 ? '' : 's'}` : failed ? 'The questions could not be loaded.' : 'Loading the questions'}</DialogDescription>
         </DialogHeader>
         <div className="divide-y border-y">
-          <Toggle title="Key sheet" help="A last page with all the answers." on={o.key} onChange={(key) => set({ key })} />
+          <Toggle title="Key sheet" help="A last page with all the answers, for each set." on={o.key} onChange={(key) => set({ key })} />
           <Toggle title="Answers with questions" help="The correct answer is marked in each question." on={o.answers} onChange={(answers) => set({ answers })} />
         </div>
         <p role="status" className={cn('rounded-md px-3 py-2 text-sm', forTeachers(o) ? 'bg-gold/15' : 'bg-muted')}>
@@ -84,13 +85,26 @@ export function PaperDialog({ examId, open, onClose, start, known }: { examId: s
           <Choice title="Columns" value={o.columns} items={[[2, 'Two'], [1, 'One']]} onChange={(columns) => set({ columns })} />
           <Choice title="Text size" value={o.large} items={[[false, 'Normal'], [true, 'Large']]} onChange={(large) => set({ large })} />
         </div>
+        <div role="group" aria-label="Paper sets">
+          <p className="text-sm font-medium">Paper sets</p>
+          <p className="mb-1.5 text-sm text-muted-foreground">Same questions in another order, so neighbours cannot copy. Choose none for one paper.</p>
+          <div className="grid grid-cols-4 gap-2">
+            {SETS.map((s) => {
+              const on = o.sets.includes(s);
+              return <button key={s} type="button" aria-pressed={on} aria-label={`Set ${s}`} onClick={() => set({ sets: SETS.filter((x) => (x === s ? !on : o.sets.includes(x))) })} className={cn('min-h-11 rounded-md border text-base font-semibold transition-colors', on ? 'border-primary bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}>{s}</button>;
+            })}
+          </div>
+          {tied.length > 0 && <p role="alert" className="mt-2 rounded-md bg-gold/15 px-3 py-2 text-sm">Question {tied.slice(0, 8).join(', ')}{tied.length > 8 ? ` and ${tied.length - 8} more` : ''} may belong to the question beside it. In sets B, C and D they can be apart. Check them.</p>}
+        </div>
         <div className="divide-y border-t">
+          {o.sets.some((s) => s !== 'A') && <Toggle title="Mix the options too" help='A to D change places. Options like "None of these" stay.' on={o.mix} onChange={(mix) => set({ mix })} />}
+          <Toggle title="OMR answer sheet" help="A page with circles to print for each student." on={o.omr} onChange={(omr) => set({ omr })} />
           <Toggle title="Page for rough work" help="One empty page after the questions." on={o.rough} onChange={(rough) => set({ rough })} />
           {!!paper?.exam.instructions?.trim() && <Toggle title="This exam's own instructions" help="Turn it off if they are only about writing on a computer." on={o.notes} onChange={(notes) => set({ notes })} />}
           {questions.some((q) => q.question_text_alt) && <Toggle title="Second language" help="Used for the questions that have it." on={o.second} onChange={(second) => set({ second })} />}
         </div>
         {!!paper && marks !== Number(paper.exam.total_marks) && <p className="text-sm text-muted-foreground">The questions add up to {marks} marks, but the exam says {paper.exam.total_marks}.</p>}
-        <DialogFooter className="gap-2">
+        <DialogFooter className="sticky -bottom-5 -mb-5 gap-2 border-t bg-background pb-5 pt-3 sm:-bottom-6 sm:-mb-6 sm:pb-6">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={make} disabled={!questions.length}>
             {!paper && !failed ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileDown className="mr-2 h-4 w-4" />}{paper && !questions.length ? 'No questions yet' : 'Make the paper'}
