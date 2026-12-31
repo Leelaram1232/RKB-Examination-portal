@@ -9,6 +9,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { AppConnectionCard } from '@/components/admin/AppConnectionCard';
 import { FormatCheckCard } from '@/components/admin/FormatCheckCard';
+import { DownloadPaper } from '@/components/admin/DownloadPaper';
 import { ExamSteps } from '@/components/admin/ExamSteps';
 import { QuickExam } from '@/components/admin/QuickExam';
 import { ExamStatus } from '@/components/admin/ExamStatus';
@@ -161,6 +162,7 @@ const ExamDetail = () => {
             {exam.status === 'published' && (!exam.app_test_id || exam.public_registration) && (
               <Button variant="outline" size="sm" onClick={() => shareLink(exam.exam_name, `Register for ${exam.exam_name} on ${longDate(exam.exam_date)}`, `${PORTAL_SITE}/exam/${exam.id}/register`)}><Share2 className="mr-1.5 h-4 w-4" />Share registration link</Button>
             )}
+            <DownloadPaper examId={exam.id} size="sm" />
             <Button variant="outline" size="sm" onClick={() => setCopying(true)}><Copy className="mr-1.5 h-4 w-4" />Copy exam</Button>
             <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
           </div>

@@ -4,6 +4,7 @@ export const adminPages = {
   ExamList: () => import('@/pages/admin/ExamList'),
   ExamForm: () => import('@/pages/admin/ExamForm'),
   ExamDetail: () => import('@/pages/admin/ExamDetail'),
+  ExamPaper: () => import('@/pages/admin/ExamPaper'),
   RegistrationApproval: () => import('@/pages/admin/RegistrationApproval'),
   QuestionManagement: () => import('@/pages/admin/QuestionManagement'),
   SmartQuestionPaste: () => import('@/pages/admin/SmartQuestionPaste'),

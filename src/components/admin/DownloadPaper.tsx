@@ -1,0 +1,114 @@
+import { useEffect, useId, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { FileDown, Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/switch';
+import { forTeachers, printedAnswer, readOptions, writeOptions, type PaperOptions } from '@/lib/paper';
+import { loadPaper, type Paper } from '@/lib/paperData';
+import { cn } from '@/lib/utils';
+
+function Toggle({ title, help, on, onChange }: { title: string; help: string; on: boolean; onChange: (on: boolean) => void }) {
+  const id = useId();
+  return (
+    <label htmlFor={id} className="flex cursor-pointer items-center justify-between gap-4 py-3">
+      <span>
+        <span className="block text-sm font-medium">{title}</span>
+        <span id={`${id}-help`} className="block text-sm text-muted-foreground">{help}</span>
+      </span>
+      <Switch id={id} aria-describedby={`${id}-help`} checked={on} onCheckedChange={onChange} />
+    </label>
+  );
+}
+
+function Choice<T extends string | number | boolean>({ title, value, items, onChange }: { title: string; value: T; items: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div role="group" aria-label={title} className="min-w-0">
+      <p className="mb-1.5 text-sm font-medium">{title}</p>
+      <div className="grid grid-cols-2 rounded-md border p-0.5">
+        {items.map(([v, label]) => (
+          <button
+            key={String(v)} type="button" aria-pressed={v === value} onClick={() => onChange(v)}
+            className={cn('min-h-10 rounded px-2 text-sm transition-colors', v === value ? 'bg-primary font-medium text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+          >{label}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Asks what goes into the paper. For a new paper the answers are always off, so students never get them by mistake. */
+export function PaperDialog({ examId, open, onClose, start, known }: { examId: string; open: boolean; onClose: () => void; start?: PaperOptions; known?: Paper }) {
+  const navigate = useNavigate();
+  const [o, setO] = useState<PaperOptions>(() => readOptions(new URLSearchParams()));
+  const [paper, setPaper] = useState<Paper | null>(null);
+  const [failed, setFailed] = useState(false);
+  const set = (change: Partial<PaperOptions>) => setO((was) => ({ ...was, ...change }));
+
+  useEffect(() => {
+    if (!open) return;
+    setO(start ?? { ...readOptions(new URLSearchParams()), notes: true });
+    setFailed(false);
+    if (known) return setPaper(known);
+    setPaper(null);
+    let here = true;
+    loadPaper(examId).then((p) => here && setPaper(p), () => here && setFailed(true));
+    return () => { here = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when it is opened
+  }, [open, examId]);
+
+  const questions = paper?.questions ?? [], missing = questions.filter((q) => !printedAnswer(q)).length;
+  const marks = questions.reduce((sum, q) => sum + Number(q.marks || 0), 0);
+  const make = () => {
+    onClose();
+    const wanted = { ...o, notes: o.notes && !!paper?.exam.instructions?.trim(), second: o.second && questions.some((q) => q.question_text_alt) };
+    navigate(`/admin/exams/${examId}/paper?${writeOptions(wanted)}`, { replace: !!start });
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(on) => !on && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Download question paper</DialogTitle>
+          <DialogDescription>{paper ? `${paper.exam.exam_name}, ${questions.length} question${questions.length === 1 ? '' : 's'}` : failed ? 'The questions could not be loaded.' : 'Loading the questions'}</DialogDescription>
+        </DialogHeader>
+        <div className="divide-y border-y">
+          <Toggle title="Key sheet" help="A last page with all the answers." on={o.key} onChange={(key) => set({ key })} />
+          <Toggle title="Answers with questions" help="The correct answer is marked in each question." on={o.answers} onChange={(answers) => set({ answers })} />
+        </div>
+        <p role="status" className={cn('rounded-md px-3 py-2 text-sm', forTeachers(o) ? 'bg-gold/15' : 'bg-muted')}>
+          {forTeachers(o) ? 'Teacher copy. Every page says that it is not for students.' : 'Questions only. This paper has no answers in it.'}
+          {forTeachers(o) && missing > 0 && <strong className="block font-medium">{missing} question{missing === 1 ? ' has' : 's have'} no answer saved.</strong>}
+        </p>
+        <div className="grid grid-cols-1 gap-4 min-[420px]:grid-cols-2">
+          <Choice title="Columns" value={o.columns} items={[[2, 'Two'], [1, 'One']]} onChange={(columns) => set({ columns })} />
+          <Choice title="Text size" value={o.large} items={[[false, 'Normal'], [true, 'Large']]} onChange={(large) => set({ large })} />
+        </div>
+        <div className="divide-y border-t">
+          <Toggle title="Page for rough work" help="One empty page after the questions." on={o.rough} onChange={(rough) => set({ rough })} />
+          {!!paper?.exam.instructions?.trim() && <Toggle title="This exam's own instructions" help="Turn it off if they are only about writing on a computer." on={o.notes} onChange={(notes) => set({ notes })} />}
+          {questions.some((q) => q.question_text_alt) && <Toggle title="Second language" help="Used for the questions that have it." on={o.second} onChange={(second) => set({ second })} />}
+        </div>
+        {!!paper && marks !== Number(paper.exam.total_marks) && <p className="text-sm text-muted-foreground">The questions add up to {marks} marks, but the exam says {paper.exam.total_marks}.</p>}
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={make} disabled={!questions.length}>
+            {!paper && !failed ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileDown className="mr-2 h-4 w-4" />}{paper && !questions.length ? 'No questions yet' : 'Make the paper'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function DownloadPaper({ examId, size, className, disabled }: { examId: string; size?: 'sm'; className?: string; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant="outline" size={size} className={className} disabled={disabled} title={disabled ? 'Save the new order first' : undefined} onClick={() => setOpen(true)}>
+        <FileDown className={cn('h-4 w-4', size ? 'mr-1.5' : 'mr-2')} />Download paper
+      </Button>
+      <PaperDialog examId={examId} open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}

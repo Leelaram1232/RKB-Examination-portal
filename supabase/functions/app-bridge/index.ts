@@ -1,10 +1,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { checkBridge } from '../_shared/bridge.ts';
-import { cancelExam, createLaunch, listFreeExams, upsertExam } from '../_shared/appConnection.ts';
+import { cancelExam, createLaunch, listFreeExams, studentStates, upsertExam } from '../_shared/appConnection.ts';
 
 /**
  * app-bridge: called only by the RKB app's server, with a signature (see _shared/bridge.ts).
  * Body: { action: 'upsert_exam', test, students, exam_id? } | { action: 'cancel_exam', test_id } | { action: 'list_exams' } | { action: 'launch', test_id, student }
+ *       { action: 'states', student_id, test_ids }
  */
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -27,6 +28,9 @@ Deno.serve(async (req) => {
       case 'list_exams': return json(await listFreeExams(db));
       case 'cancel_exam': return json(await cancelExam(db, String(body.test_id)));
       case 'launch': return json(await createLaunch(db, String(body.test_id), body.student));
+      case 'states':
+        if (!body.student_id || !Array.isArray(body.test_ids)) return json({ ok: false, error: 'Missing student' }, 400);
+        return json(await studentStates(db, String(body.student_id), body.test_ids.map(String)));
       default: return json({ ok: false, error: 'Unknown action' }, 400);
     }
   } catch (e) {

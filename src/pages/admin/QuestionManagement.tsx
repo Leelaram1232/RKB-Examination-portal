@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Loading } from '@/components/Loading';
 import { AdminLayout } from '@/components/admin/AdminLayout';
+import { DownloadPaper } from '@/components/admin/DownloadPaper';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
@@ -896,6 +897,7 @@ const QuestionManagement = () => {
                     {questions.length > 0 && selectedExamId && (
                       <SectionPlanner examId={selectedExamId} questions={questions} subjects={subjects} onChanged={() => fetchExamAndQuestions(selectedExamId)} />
                     )}
+                    {questions.length > 0 && selectedExamId && <DownloadPaper examId={selectedExamId} className="flex-1 xl:flex-none" disabled={hasOrderChanged} />}
                     {hasOrderChanged && (
                       <Button onClick={handleSaveNewOrder} disabled={isReordering} className="flex-1 xl:flex-none bg-success hover:bg-success/90">
                         {isReordering ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Save className="w-4 h-4 mr-2" />}

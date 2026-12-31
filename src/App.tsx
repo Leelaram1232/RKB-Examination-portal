@@ -16,6 +16,7 @@ const AdminDashboard = lazy(adminPages.AdminDashboard);
 const ExamList = lazy(adminPages.ExamList);
 const ExamForm = lazy(adminPages.ExamForm);
 const ExamDetail = lazy(adminPages.ExamDetail);
+const ExamPaper = lazy(adminPages.ExamPaper);
 const RegistrationApproval = lazy(adminPages.RegistrationApproval);
 const QuestionManagement = lazy(adminPages.QuestionManagement);
 const SmartQuestionPaste = lazy(adminPages.SmartQuestionPaste);
@@ -101,6 +102,9 @@ const App = () => (
               <Route path="/admin/exams/:examId/sessions" element={<SessionManagement />} />
               <Route path="/admin/exams/:examId/monitoring" element={<LiveMonitoring />} />
             </Route>
+
+            {/* Only the paper itself is printed, so it is not in the admin frame. */}
+            <Route path="/admin/exams/:id/paper" element={<ProtectedRoute requiredRole="admin"><ExamPaper /></ProtectedRoute>} />
 
             {/* Catch-all */}
             <Route path="*" element={<NotFound />} />

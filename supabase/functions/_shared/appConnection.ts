@@ -310,6 +310,32 @@ async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Handed in, and not opened again by the teacher. */
+const isFinished = (s: any) => s.exam_status === 'finally_submitted' || (s.is_completed && s.exam_status !== 'resumed');
+
+/** Which of these tests the student has begun or handed in. Only looks, never adds anybody to an exam. */
+export async function studentStates(db: any, studentId: string, testIds: string[]): Promise<Reply> {
+  const states: Record<string, 'started' | 'submitted'> = {};
+  const exams = must(await db.from('exams').select('id, app_test_id').in('app_test_id', testIds.slice(0, 50)), 'find exams') as any[];
+  if (!exams.length) return { ok: true, states };
+  const examIds = exams.map((e) => e.id);
+  const profiles = must(await db.from('profiles').select('id').eq('app_student_id', studentId), 'find student') as any[];
+  const [mine, linked] = await Promise.all([
+    db.from('registrations').select('id, exam_id').in('exam_id', examIds).eq('app_student_id', studentId),
+    profiles.length ? db.from('registrations').select('id, exam_id').in('exam_id', examIds).in('student_id', profiles.map((p) => p.id)) : { data: [], error: null },
+  ]);
+  const registrations = [...must(mine, 'find registrations') as any[], ...must(linked, 'find registrations') as any[]];
+  if (!registrations.length) return { ok: true, states };
+  const testOf = new Map(exams.map((e) => [e.id, e.app_test_id as string]));
+  const testOfRegistration = new Map(registrations.map((r) => [r.id, testOf.get(r.exam_id)!]));
+  for (const s of await sessionsOf(db, [...testOfRegistration.keys()])) {
+    const test = testOfRegistration.get(s.registration_id)!;
+    if (isFinished(s)) states[test] = 'submitted';
+    else states[test] ??= 'started';
+  }
+  return { ok: true, states };
+}
+
 /** A one-time link for a student the app has already checked. */
 export async function createLaunch(db: any, testId: string, student: AppStudent, now = Date.now()): Promise<Reply> {
   const exam = must(await db.from('exams').select('*').eq('app_test_id', testId).maybeSingle(), 'find exam') as any;
@@ -330,7 +356,7 @@ export async function createLaunch(db: any, testId: string, student: AppStudent,
   }
   if (now < start) return { ok: false, paid: true, error: 'This exam has not started yet. Please come back at the start time.' };
   const [session] = await sessionsOf(db, [registrationId]);
-  if (session && (session.exam_status === 'finally_submitted' || (session.is_completed && session.exam_status !== 'resumed'))) {
+  if (session && isFinished(session)) {
     return { ok: false, error: 'You have already submitted this exam.' };
   }
 
