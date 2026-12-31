@@ -16,6 +16,7 @@ export const adminPages = {
   ExamResults: () => import('@/pages/admin/ExamResults'),
   StudentAnswerReview: () => import('@/pages/admin/StudentAnswerReview'),
   QuestionAnalytics: () => import('@/pages/admin/QuestionAnalytics'),
+  AdminSettings: () => import('@/pages/admin/AdminSettings'),
   AuditLog: () => import('@/pages/admin/AuditLog'),
 };
 

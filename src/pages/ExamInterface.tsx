@@ -27,6 +27,7 @@ import { ScientificCalculator } from '@/components/exam/ScientificCalculator';
 import { shuffleQuestions, optionPermutation, type OptionKey } from '@/lib/shuffle';
 import { AudioMonitor } from '@/components/exam/AudioMonitor';
 import { useLiveVideo } from '@/hooks/useLiveVideo';
+import { useWarningClips } from '@/hooks/useWarningClips';
 import { ScreenCapture } from '@/components/exam/ScreenCapture';
 import { ExamBlockedOverlay } from '@/components/exam/ExamBlockedOverlay';
 import { useExamPulse } from '@/hooks/useExamPulse';
@@ -87,6 +88,7 @@ interface ExamSession {
     auto_submit_on_violations: boolean | null;
     voice_monitoring_enabled: boolean | null;
     screen_recording_enabled: boolean | null;
+    record_clips?: boolean;
     liberty_level: string | null;
     auto_warnings?: boolean;
     calculator_enabled?: boolean;
@@ -200,6 +202,7 @@ export default function ExamInterface() {
   }, [leave, toast]);
 
   useLiveVideo(watched, session?.exam?.id, session?.session_id, camera, screen);
+  const keepClip = useWarningClips(!!session?.exam?.record_clips, session?.session_id, camera, screen);
   const { record, markRead } = useExamPulse(session?.session_id, frames, handleState);
 
   const readMessage = () => {
@@ -635,6 +638,7 @@ export default function ExamInterface() {
     if (Date.now() - (notedAt.current[type] ?? 0) < NOTE_EVERY_MS) return;
     notedAt.current[type] = Date.now();
     record({ id, type, details, picture, counted: false });
+    return true;
   }, [record]);
 
   /** Counted. The last one pauses the exam, or submits it when the exam is set so. */
@@ -642,10 +646,15 @@ export default function ExamInterface() {
     if (blockedRef.current || submittingRef.current) return;
     // Focus/fullscreen loss caused by the browser's screen-share picker is not cheating
     if (screenPickerOpenRef.current) return;
-    if (!autoWarnings) return note(type, 'Seen by the computer', event?.picture, event?.id);
+    const id = event?.id ?? crypto.randomUUID();
+    if (!autoWarnings) {
+      if (note(type, 'Seen by the computer', event?.picture, id)) keepClip(id, type);
+      return;
+    }
     // Leaving full screen also loses the focus: that is one warning, not two.
     if (Date.now() - lastViolationAt.current < 2000) return;
     lastViolationAt.current = Date.now();
+    keepClip(id, type);
 
     violationRef.current += 1;
     const count = violationRef.current;
@@ -661,17 +670,18 @@ export default function ExamInterface() {
       // The server takes no answers during a pause, so the open ones go first.
       await Promise.race([saveEverythingRef.current().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
     }
-    const state = await record({ id: event?.id ?? crypto.randomUUID(), type, picture: event?.picture, counted: true });
+    const state = await record({ id, type, picture: event?.picture, counted: true });
     if (!last) return;
     if (autoSubmitOnViolations) handleSubmit(true);
     else if (state && state.is_blocked === undefined && session) blockExam(session.session_id); // older server
-  }, [autoWarnings, note, record, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
+  }, [autoWarnings, note, keepClip, record, maxViolations, autoSubmitOnViolations, handleSubmit, session]);
 
   const handleAccept = useCallback((event: CameraEvent) => {
     setWarning((open) => (open && !open.soft ? open : { type: event.type, message: event.message, picture: event.picture, soft: true }));
     setLive(seen.current.live);
     record({ id: event.id, type: event.type, details: 'Had to accept a warning', picture: event.picture, counted: false });
-  }, [record]);
+    keepClip(event.id, event.type);
+  }, [record, keepClip]);
 
   /** Noise can be a mistake: the first time in ten minutes only has to be accepted. */
   const handleAudioViolation = useCallback((type: string) => {
@@ -890,7 +900,7 @@ export default function ExamInterface() {
             onLive={(state) => { seen.current.live = state; if (seen.current.open) setLive(state); }}
             onViolation={(event) => handleViolation(event.type, event)}
             onAccept={handleAccept}
-            onNote={(event) => note(event.type, event.message, event.picture, event.id)}
+            onNote={(event) => { if (note(event.type, event.message, event.picture, event.id) && !autoWarnings && event.type !== 'Monitor') keepClip(event.id, event.type); }}
           />
         )}
         

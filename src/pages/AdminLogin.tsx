@@ -9,10 +9,12 @@ import { Input } from '@/components/ui/input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/hooks/use-toast';
+import { FirstPassword } from '@/components/admin/FirstPassword';
 import { OpenInApp } from '@/components/admin/OpenInApp';
 import { DeskScene } from '@/components/motion/DeskScene';
 import { Logo } from '@/components/Logo';
 import { useAuth } from '@/contexts/AuthContext';
+import { callServer } from '@/lib/supabase';
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
@@ -30,21 +32,30 @@ const AdminLogin = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [isNew, setIsNew] = useState(false); // invited, with the first password
 
   const form = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
     defaultValues: { email: '', password: '' },
   });
 
+  const id = user?.id;
   useEffect(() => {
-    if (!isLoading && user) {
+    if (!id) setIsNew(false);
+    if (!isLoading && id) {
       if (isAdmin) {
         navigate(wanted, { replace: true });
       } else if (userRole === 'student') {
-        setAccessDenied(true);
+        let here = true;
+        callServer<{ pending?: boolean }>('manage-admins', { action: 'me' }).catch(() => null).then((me) => {
+          if (!here) return;
+          setIsNew(!!me?.pending);
+          setAccessDenied(!me?.pending);
+        });
+        return () => { here = false; };
       }
     }
-  }, [user, isLoading, isAdmin, userRole, navigate, wanted]);
+  }, [id, isLoading, isAdmin, userRole, navigate, wanted]);
 
   const handleLogin = async (data: LoginFormData) => {
     setIsSubmitting(true);
@@ -84,14 +95,14 @@ const AdminLogin = () => {
       <DeskScene className="hidden h-[24rem] min-w-0 flex-1 md:block" />
       <main className="w-full max-w-sm shrink-0 rounded-md border bg-card p-6 sm:p-8">
         <Logo className="mb-5 h-12 w-12" />
-        <h1 className="mb-6 text-2xl font-semibold">Staff login</h1>
+        <h1 className="mb-6 text-2xl font-semibold">{isNew ? 'Choose your password' : 'Staff login'}</h1>
           {accessDenied && (
             <Alert variant="destructive" className="mb-6">
               <AlertDescription>This account is not a staff account.</AlertDescription>
             </Alert>
           )}
 
-          <Form {...form}>
+          {isNew && user?.email ? <FirstPassword email={user.email} /> : <Form {...form}>
             <form onSubmit={form.handleSubmit(handleLogin)} className="space-y-4">
               <FormField
                 control={form.control}
@@ -146,7 +157,7 @@ const AdminLogin = () => {
                 {isSubmitting ? 'Please wait...' : 'Log in'}
               </Button>
             </form>
-          </Form>
+          </Form>}
 
         <a href="/" className="mt-6 inline-block text-sm text-muted-foreground underline underline-offset-4">Back to the website</a>
       </main>

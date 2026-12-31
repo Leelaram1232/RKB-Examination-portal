@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { requireAdmin } from '../_shared/auth.ts';
+import { tidyClips } from '../_shared/clips.ts';
 import { PICTURES, picturesToDelete } from '../_shared/pictures.ts';
 
 /**
@@ -41,7 +42,7 @@ Deno.serve(async (req) => {
       }
     };
 
-    let deleted = 0;
+    let deleted = await tidyClips(db);
     let more = false;
     for (const parent of ['', 'screen']) {
       const ids = await folders(parent);

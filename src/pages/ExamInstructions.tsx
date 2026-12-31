@@ -24,6 +24,7 @@ interface ExamSession {
     instructions: string | null;
     proctoring_enabled?: boolean | null;
     screen_recording_enabled?: boolean | null;
+    record_clips?: boolean;
     auto_submit_on_violations?: boolean | null;
   };
 }
@@ -109,6 +110,7 @@ export default function ExamInstructions() {
         'Closing or reloading this page.',
         ...(needsCamera ? ['Moving out of the camera picture, or having another person or a phone with you. During the exam pictures of your camera are sent to your teacher, some are checked by AI, and your teacher can watch it live.'] : []),
         ...(exam.screen_recording_enabled ? ['Stopping the sharing of your screen. Your teacher can see your whole screen, live and as photos, so close everything private first.'] : []),
+        ...(exam.record_clips && (needsCamera || exam.screen_recording_enabled) ? [`When there is a warning, a short video of your ${[needsCamera && 'camera', exam.screen_recording_enabled && 'screen'].filter(Boolean).join(' and ')} is saved and mailed to your teachers. It has no sound.`] : []),
       ]} />
 
       <label htmlFor="agree" className="mt-8 flex cursor-pointer items-start gap-3 rounded-md border p-4 text-sm">

@@ -8,6 +8,7 @@ import { Figures } from '@/components/admin/Figures';
 import { MessageStudents } from '@/components/admin/MessageStudents';
 import { PhotoViewer, type Photo } from '@/components/admin/PhotoViewer';
 import { EventLine, eventPhotos, StudentRecord } from '@/components/admin/StudentRecord';
+import { WaitingVideos } from '@/components/admin/WarningVideos';
 import { LiveWall, WatchLive, type Watched } from '@/components/admin/WatchLive';
 import { Loading } from '@/components/Loading';
 import { Badge } from '@/components/ui/badge';
@@ -133,6 +134,8 @@ const LiveMonitoring = () => {
         {exam && !exam.screen_recording_enabled && <p className="text-sm text-muted-foreground">Screens are not shared in this exam. To see them, turn on Screen sharing in <Link className="underline" to={`/admin/exams/${examId}/edit`}>Edit exam</Link> before the students start.</p>}
 
         {problem && <p role="alert" className="rounded border border-destructive/40 bg-destructive/10 p-3 text-sm">{problem}</p>}
+
+        <WaitingVideos examId={examId} refresh={students} />
 
         <Figures items={[['Writing now', writing.length], ['Connected', writing.filter(isOnline).length], ['Paused', paused.length], ['Finished', (students ?? []).length - writing.length]]} />
 

@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 interface Hit { key: string; kind: 'Page' | 'Exam' | 'Student'; title: string; text?: string; to: string }
 const PAGES: [string, string][] = [
   ['Dashboard', '/admin/dashboard'], ['Exams', '/admin/exams'], ['New exam', '/admin/exams/new'], ['Registrations', '/admin/registrations'], ['Question bank', '/admin/questions'],
-  ['Write new questions', '/admin/questions/generate'], ['Read questions from PDF', '/admin/questions/ai-assistant'], ['Paste questions', '/admin/questions/smart-paste'], ['Results', '/admin/results'], ['Activity log', '/admin/audit'],
+  ['Write new questions', '/admin/questions/generate'], ['Read questions from PDF', '/admin/questions/ai-assistant'], ['Paste questions', '/admin/questions/smart-paste'], ['Results', '/admin/results'], ['Activity log', '/admin/audit'], ['Settings and admins', '/admin/settings'],
 ];
 
 /** One field for every student, exam and page. Ctrl K opens it. */

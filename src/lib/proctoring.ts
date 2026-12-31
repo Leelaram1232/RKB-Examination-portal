@@ -51,6 +51,11 @@ export const saveRecord = (session: string, { counted, ...record }: ProctorRecor
     throw e;
   });
 
+export interface ClipPlace { kind: 'camera' | 'screen'; path: string; token: string }
+/** Where the videos of a warning go. Empty when none are wanted. */
+export const clipPlaces = (session: string, data: { id: string; type: string; kinds: string[]; ext: string }) =>
+  callServer<{ places: ClipPlace[] }>('proctoring-event', { session_id: session, action: 'clip', ...data }).then((r) => r.places ?? []);
+
 /** Only for an older server, which does not pause by itself. */
 export const blockExam = (session: string) => post(session, 'block').catch(() => null);
 

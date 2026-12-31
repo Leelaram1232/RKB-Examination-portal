@@ -116,3 +116,23 @@ export const resultPublished = (person: MailPerson, exam: MailExam, r: { marks: 
     button('View full result', `${siteUrl()}/results`) +
     p('Log in with the same email and password you used for the exam.')),
 });
+
+/** Videos of warnings, for the admins. */
+export const warningClips = (o: { student: string; number?: string | null; exam: MailExam; sessionId: string; events: [string, string][]; more: boolean }): Mail => ({
+  subject: `Warning videos: ${o.student}, ${o.exam.exam_name}`,
+  html: layout(`Warnings of ${o.student}`, { name: 'Teacher', email: '' },
+    p(`The videos of ${o.events.length} warning${o.events.length === 1 ? '' : 's'} are attached. They are now deleted from the portal, so <strong>this mail is the only copy</strong>.${o.more ? ' More videos of this student follow in the next mail.' : ''}`) +
+    rows([['Student', o.student], ['Registration number', o.number], ['Exam', o.exam.exam_name], ['Date', examDate(o.exam.exam_date)]]) +
+    heading('Warnings') + rows(o.events) +
+    button('Open the live exam page', `${siteUrl()}/admin/exams/${o.exam.id}/monitoring`)),
+});
+
+/** For a new admin. The password only opens the page where an own one is chosen. */
+export const adminInvite = (email: string, password: string, days: number): Mail => ({
+  subject: 'You can now use the RKB exam portal as an admin',
+  html: layout('You are invited as an admin', { name: email.split('@')[0], email },
+    p('You can now help to run the exams of our centre. Log in with these details. You then choose your own password, and after that the admin pages open.') +
+    rows([['Website', `${siteUrl().replace(/^https?:\/\//, '')}/admin/login`], ['Email', email], ['First password', password]]) +
+    button('Log in', `${siteUrl()}/admin/login`) +
+    p(`The first password works for ${days} days. If you did not expect this email, please ignore it.`)),
+});

@@ -44,7 +44,8 @@ export const ScreenCapture = ({
     onPickerOpenChange?.(true);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { displaySurface: 'monitor', frameRate: 5 } as MediaTrackConstraints,
+        // Not larger than needed: the screen is also recorded and sent live.
+        video: { displaySurface: 'monitor', frameRate: 5, width: { max: 1920 }, height: { max: 1920 } } as MediaTrackConstraints,
         audio: false,
       });
       const track = stream.getVideoTracks()[0];

@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { clipPlaces } from '../_shared/clips.ts';
 import { jpegBytes, PICTURES } from '../_shared/pictures.ts';
 
 /**
@@ -12,6 +13,7 @@ import { jpegBytes, PICTURES } from '../_shared/pictures.ts';
  *                                                     time left and the teacher's messages. `read`: ids of messages read.
  *   violation  { id, type, details?, picture? }        counted. The last one pauses the exam (exam_record in the database).
  *   warning    { id, type, details?, picture? }        in the record, not counted
+ *   clip       { id, type, kinds, ext }                where to upload the videos of a warning. Empty when none are wanted.
  *   status, heartbeat, camera_heartbeat, block         for exam pages opened before the update
  */
 
@@ -77,6 +79,9 @@ Deno.serve(async (req) => {
         const { data, error } = await db.rpc('exam_record', { p_session: session, p_record: record, p_counted: action === 'violation' });
         return answer(data, error);
       }
+
+      case 'clip':
+        return json({ success: true, places: (await clipPlaces(db, session, body)) ?? [] });
 
       case 'status': {
         const { data, error } = await db.rpc('exam_state', { p_session: session });

@@ -80,6 +80,7 @@ const examSchema = z.object({
   auto_warnings: z.boolean().default(true),
   voice_monitoring_enabled: z.boolean().default(false),
   screen_recording_enabled: z.boolean().default(false),
+  record_clips: z.boolean().default(false),
   liberty_level: z.enum(['strict', 'moderate', 'relaxed']).default('moderate'),
   rank_tie_break: z.enum(['maths_then_wrong', 'fewer_wrong', 'none']).default('maths_then_wrong'),
   show_answers_after_results: z.boolean().default(false),
@@ -152,6 +153,7 @@ const ExamForm = () => {
       auto_warnings: true,
       voice_monitoring_enabled: false,
       screen_recording_enabled: false,
+      record_clips: false,
       liberty_level: 'moderate',
       rank_tie_break: 'maths_then_wrong',
       show_answers_after_results: false,
@@ -288,6 +290,7 @@ const ExamForm = () => {
             auto_warnings: (data as { auto_warnings?: boolean }).auto_warnings ?? true,
             voice_monitoring_enabled: (data as any).voice_monitoring_enabled || false,
             screen_recording_enabled: (data as any).screen_recording_enabled || false,
+            record_clips: (data as { record_clips?: boolean }).record_clips ?? false,
             liberty_level: ((data as any).liberty_level as 'strict' | 'moderate' | 'relaxed') || 'moderate',
             rank_tie_break: ((data as any).rank_tie_break as 'maths_then_wrong' | 'fewer_wrong' | 'none') || 'maths_then_wrong',
             show_answers_after_results: !!(data as any).show_answers_after_results,
@@ -370,6 +373,7 @@ const ExamForm = () => {
       auto_warnings: data.auto_warnings,
       voice_monitoring_enabled: data.voice_monitoring_enabled,
       screen_recording_enabled: data.screen_recording_enabled,
+      record_clips: data.record_clips,
       liberty_level: data.liberty_level,
       rank_tie_break: data.rank_tie_break,
       show_answers_after_results: data.show_answers_after_results,
@@ -1066,6 +1070,24 @@ const ExamForm = () => {
                             checked={field.value}
                             onCheckedChange={field.onChange}
                           />
+                        </FormControl>
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="record_clips"
+                    render={({ field }) => (
+                      <FormItem className="flex flex-row items-center justify-between gap-6 space-y-0 border-t pt-4">
+                        <div className="space-y-0.5">
+                          <FormLabel>Record warnings</FormLabel>
+                          <FormDescription>
+                            Saves about 20 seconds of the camera, and of the screen when it is shared, around each warning. After the student submits, the videos are mailed to the admins and deleted here. No sound. Up to 12 for each student.
+                          </FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={field.value} onCheckedChange={field.onChange} />
                         </FormControl>
                       </FormItem>
                     )}

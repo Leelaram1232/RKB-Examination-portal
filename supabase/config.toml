@@ -65,3 +65,9 @@ verify_jwt = false
 
 [functions.exam-cleanup]
 verify_jwt = false
+
+[functions.send-clips]
+verify_jwt = false
+
+[functions.manage-admins]
+verify_jwt = false

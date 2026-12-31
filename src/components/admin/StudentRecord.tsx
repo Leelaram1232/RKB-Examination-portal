@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { PhotoViewer, type Photo } from '@/components/admin/PhotoViewer';
+import { ClipButton, loadClips, type Clip } from '@/components/admin/WarningVideos';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -10,7 +11,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { cancelWarning, eventLabel, signPictures, type ExamEvent } from '@/lib/liveExam';
 
 /** One warning or note, with the picture, what the second AI said and a way to cancel it. */
-export function EventLine({ sessionId, event: e, url, onZoom, onChange }: { sessionId: string; event: ExamEvent; url?: string; onZoom: () => void; onChange: () => void }) {
+export function EventLine({ sessionId, event: e, url, clips, onZoom, onChange }: { sessionId: string; event: ExamEvent; url?: string; clips?: Clip[]; onZoom: () => void; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const cancel = async () => {
     setBusy(true);
@@ -31,7 +32,10 @@ export function EventLine({ sessionId, event: e, url, onZoom, onChange }: { sess
           {e.check && <Badge variant="outline">{e.check === 'agrees' ? 'Second AI sees it too' : 'Second AI does not see it'}</Badge>}
         </p>
         <p className="text-xs text-muted-foreground">{e.timestamp ? format(new Date(e.timestamp), 'p') : ''}{e.details && !/^client count/.test(e.details) ? `, ${e.details}` : ''}</p>
-        {counted && e.id && <Button size="sm" variant="outline" disabled={busy} onClick={cancel}>Cancel this warning</Button>}
+        <div className="flex flex-wrap items-center gap-2">
+          {!!clips?.length && <ClipButton title={e.type || 'Warning'} clips={clips} />}
+          {counted && e.id && <Button size="sm" variant="outline" disabled={busy} onClick={cancel}>Cancel this warning</Button>}
+        </div>
       </div>
     </div>
   );
@@ -49,11 +53,13 @@ export function StudentRecord({ sessionId, name, onClose, onChange }: { sessionI
   const [events, setEvents] = useState<ExamEvent[] | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [zoom, setZoom] = useState<string | null>(null);
+  const [clips, setClips] = useState<Record<string, Clip[]>>({});
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('exam_sessions').select('proctoring_violations').eq('id', sessionId).maybeSingle();
     if (error) toast.error(error.message);
     const list = (Array.isArray(data?.proctoring_violations) ? data.proctoring_violations : []) as unknown as ExamEvent[];
     setUrls(await signPictures(list.filter((e) => e.picture).map((e) => `${sessionId}/${e.picture}`)));
+    setClips(await loadClips(sessionId));
     setEvents([...list].reverse());
   }, [sessionId]);
   useEffect(() => { load(); }, [load]);
@@ -67,7 +73,7 @@ export function StudentRecord({ sessionId, name, onClose, onChange }: { sessionI
         {!events ? <Loading className="min-h-[8rem]" /> : events.length === 0 ? <p className="py-6 text-center text-muted-foreground">Nothing was recorded.</p> : (
           <ul className="divide-y">
             {events.map((e, i) => (
-              <li key={e.id ?? i} className="py-3"><EventLine sessionId={sessionId} event={e} url={urls[`${sessionId}/${e.picture}`]} onZoom={() => setZoom(e.picture!)} onChange={() => { load(); onChange?.(); }} /></li>
+              <li key={e.id ?? i} className="py-3"><EventLine sessionId={sessionId} event={e} url={urls[`${sessionId}/${e.picture}`]} clips={clips[e.id ?? '']} onZoom={() => setZoom(e.picture!)} onChange={() => { load(); onChange?.(); }} /></li>
             ))}
           </ul>
         )}

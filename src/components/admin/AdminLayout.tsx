@@ -1,6 +1,6 @@
 import { createContext, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, Outlet, useLocation } from 'react-router-dom';
-import { BarChart3, BookOpen, ExternalLink, FileText, LayoutDashboard, LogOut, Menu, Plus, ScrollText, Users } from 'lucide-react';
+import { BarChart3, BookOpen, ExternalLink, FileText, LayoutDashboard, LogOut, Menu, Plus, ScrollText, Settings, Users } from 'lucide-react';
 import { QuickExam } from '@/components/admin/QuickExam';
 import { SearchEverywhere } from '@/components/admin/SearchEverywhere';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -16,6 +16,7 @@ import { useNewVersion } from '@/hooks/useNewVersion';
 import { sendWaitingEmails } from '@/lib/approve';
 import { loadAdminPagesQuietly } from '@/lib/adminPages';
 import { cn } from '@/lib/utils';
+import { sendForgottenClips } from '@/lib/warningClips';
 
 const navItems = [
   { title: 'Dashboard', url: '/admin/dashboard', icon: LayoutDashboard },
@@ -24,6 +25,7 @@ const navItems = [
   { title: 'Questions', url: '/admin/questions', icon: FileText },
   { title: 'Results', url: '/admin/results', icon: BarChart3, also: '/admin/session' },
   { title: 'Activity log', url: '/admin/audit', icon: ScrollText },
+  { title: 'Settings', url: '/admin/settings', icon: Settings },
 ];
 
 /** Four ways to add questions, one menu item. */
@@ -98,7 +100,7 @@ export function AdminShell() {
   const tabs = useRef<HTMLElement>(null);
   const exam = new URLSearchParams(search).get('exam');
 
-  useEffect(() => { void loadAdminPagesQuietly(); sendWaitingEmails(); }, []);
+  useEffect(() => { void loadAdminPagesQuietly(); sendWaitingEmails(); sendForgottenClips().catch(() => undefined); }, []);
   useNewVersion(pathname);
 
   const menu = (kind: 'side' | 'menu') => {
