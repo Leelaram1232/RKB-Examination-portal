@@ -130,6 +130,7 @@ const QuestionManagement = () => {
   const [params, setParams] = useSearchParams();
   const examId = params.get('exam') || undefined;
   const autoCheck = useRef(params.get('check') === '1');
+  const editFirst = useRef(params.get('edit'));
   const navigate = useNavigate();
   const [exam, setExam] = useState<Exam | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -483,6 +484,14 @@ const QuestionManagement = () => {
 
     void loadImages();
   };
+  // "Edit" on another page opens the question here, once.
+  useEffect(() => {
+    const q = editFirst.current && questions.find((x) => x.id === editFirst.current);
+    if (!q) return;
+    editFirst.current = null;
+    handleEditQuestion(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when the questions are there
+  }, [questions]);
 
   const handleManualReorder = async () => {
     if (!selectedExamId) return;

@@ -1,4 +1,5 @@
 import { isNumericalCorrect } from '../../supabase/functions/_shared/scoring.ts';
+import { savedLetters, sheetNumber } from '../../supabase/functions/_shared/omrSheet.ts';
 import { omrPlan, optionOrder, paperSections, paperSet, printedAnswer, SETS, type PaperQuestion, type SetLetter } from './paper.ts';
 
 /**
@@ -31,6 +32,12 @@ export interface OmrLayout {
 const LEFT = 19, WIDTH = 172, TOP = 76, HEIGHT = 208, NO = 10.4, OPTION = 6.3;
 const DIGIT = 4.4, TITLE = 6, BLOCK_HEAD = 10.3, BLOCK = 60;
 export const LONGEST = 4; // digits of the hall ticket number on the sheet
+/** The part that is the same on every sheet: a scan is read with this before it is known which print it is. */
+export const FRAME: Pick<OmrLayout, 'corners' | 'corner' | 'bar' | 'sides' | 'side' | 'qr'> = {
+  corners: [[13, 13], [197, 13], [13, 284], [197, 284]], corner: 6, bar: [19, 10, 10, 3],
+  sides: [1, 2, 3, 4, 5].flatMap((i) => [13, 197].map((x): [number, number] => [x, Math.round((13 + (271 * i) / 6) * 100) / 100])), side: [5, 2],
+  qr: [168, 10, 20],
+};
 
 /** Circles for each number answer. It comes from the exam, never from the answer, which it would give away. */
 export const digitsFor = (format: string | null | undefined) => (format === 'jee_main' ? 4 : 5);
@@ -86,9 +93,7 @@ export function omrLayout(questions: Q[], digits: number, sets = false): OmrLayo
     }
   }
   return {
-    v: 1, corners: [[13, 13], [197, 13], [13, 284], [197, 284]], corner: 6, bar: [19, 10, 10, 3],
-    sides: [1, 2, 3, 4, 5].flatMap((i) => [13, 197].map((x): [number, number] => [x, round(13 + (271 * i) / 6)])), side: [5, 2],
-    qr: [168, 10, 20], number: { x: 130, y: 44, dx: 6.2, dy: 5, count: LONGEST }, set: sets ? { x: 136.2, y: 65.2, dx: 6.2 } : null,
+    v: 1, ...FRAME, number: { x: 130, y: 44, dx: 6.2, dy: 5, count: LONGEST }, set: sets ? { x: 136.2, y: 65.2, dx: 6.2 } : null,
     option: { dx: OPTION, r: round(r) }, digit: { dx: DIGIT, dy: DIGIT, r: 1.75, count: digits }, pages,
   };
 }
@@ -229,17 +234,10 @@ export function omrPrint(exam: { id: string; exam_format?: string | null }, ques
   return { code, mixed: mix, layout, sets, questions: saved };
 }
 
-/** The letter that was filled on a sheet of this set as the letter that is saved in the exam. */
-export const savedLetters = (order: string, filled: string) => [...filled].map((x) => order[SETS.indexOf(x as SetLetter)]).sort().join('');
+export { savedLetters, sheetNumber };
 
 /** "RKB1.K7Q2MXB.1.0042": the print, the page, and the student's number. 0000: a spare sheet, its circles tell who it is. */
 export const qrText = (code: string, page: number, number: string | null) => `RKB1.${code}.${page + 1}.${number ?? '0000'}`;
-
-/** The digits of a hall ticket number that are on the sheet: "NEET-050127-KQ-0042" gives "0042". */
-export const sheetNumber = (registration: string | null | undefined) => {
-  const last = /(\d+)$/.exec(registration?.trim() ?? '')?.[1];
-  return last && last.length <= LONGEST ? last.padStart(LONGEST, '0') : null;
-};
 
 /** "12, 15-20" as a test for the number of a student. Empty: everyone. Null: it cannot be read. */
 export function numbersIn(text: string): ((no: number) => boolean) | null {
@@ -247,3 +245,10 @@ export function numbersIn(text: string): ((no: number) => boolean) | null {
   if (parts.some((x) => !x)) return null;
   return (no) => !parts.length || parts.some((x) => no >= +x![1] && no <= +(x![2] ?? x![1]));
 }
+
+/** Names typed by the teacher, one on each line: "Ravi Teja, 0042". The number can be left out. */
+export const typedNames = (text: string) =>
+  text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 300).map((l) => {
+    const m = /^(.*?)[,;\t]\s*(\S*\d)$/.exec(l);
+    return m?.[1].trim() ? { name: m[1].trim().slice(0, 80), number: m[2] } : { name: l.replace(/[,;]\s*$/, '').slice(0, 80), number: '' };
+  });

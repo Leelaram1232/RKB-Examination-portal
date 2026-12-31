@@ -13,8 +13,8 @@ import { inAndroidApp, printPage, storeFile, type StoredFile } from '@/lib/andro
 import { CENTRE } from '@/lib/centre';
 import { clock, duration, longDate, shortDate } from '@/lib/dates';
 import { forTeachers, isTable, namesOption, paginate, paperSections, paperSet, printedAnswer, textLines, twoLists, type Block, type PaperOptions, type SetLetter } from '@/lib/paper';
-import { omrPrint, numberEntry, numbersIn, sheetNumber, type OmrPrint } from '@/lib/omr';
-import { earlierPrints, loadSheetStudents, saveOmrPrint, type SheetStudent } from '@/lib/omrData';
+import { omrPrint, numberEntry, sheetNumber, type OmrPrint } from '@/lib/omr';
+import { chosenStudents, earlierPrints, loadSheetStudents, saveOmrPrint, type SheetStudent } from '@/lib/omrData';
 import { canMakePdf, pagesToPdf } from '@/lib/pagesToPdf';
 import { cn } from '@/lib/utils';
 import { loadPaper, loadPictures, type FullQuestion, type Letter, type Paper } from '@/lib/paperData';
@@ -297,6 +297,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   }, []);
   const [box, setBox] = useState<HTMLDivElement | null>(null), pagesBox = useRef<HTMLDivElement>(null);
 
+  const [version, setVersion] = useState(0); // counts up when solutions were written from here
   useEffect(() => {
     let here = true;
     (async () => {
@@ -306,7 +307,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
       if (here) setData({ paper, pictures });
     })().catch((e) => here && setFailed(e?.message || 'The questions could not be loaded.'));
     return () => { here = false; };
-  }, [id]);
+  }, [id, version]);
 
   const views: [View, string][] = [
     ...(o.sets.length ? o.sets.map((s): [View, string] => [s, `Set ${s}`]) : [['paper', 'Question paper'] as [View, string]]),
@@ -324,7 +325,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   const print = useMemo((): OmrPrint | null => (data && o.omr ? omrPrint(data.paper.exam, data.paper.questions, o.mix, withSets) : null), [data, o.omr, o.mix, withSets]);
   const [students, setStudents] = useState<SheetStudent[] | null>(null);
   const [before, setBefore] = useState<{ code: string; created_at: string }[]>([]);
-  const named = o.omr && o.named;
+  const named = o.omr && o.who !== 'none';
   useEffect(() => {
     if (!named || students) return;
     let here = true;
@@ -338,9 +339,8 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
     return () => { here = false; };
   }, [o.omr, id]);
   const people = useMemo((): SheetFor[] => {
-    const wanted = numbersIn(o.only) ?? (() => true);
-    return [...(named ? (students ?? []).filter((s) => wanted(Number(sheetNumber(s.number) ?? NaN)) || !o.only.trim()) : []), ...Array<null>(named ? o.spare : 1).fill(null)];
-  }, [named, students, o.only, o.spare]);
+    return [...(named ? chosenStudents(o, students ?? []) : []), ...Array<null>(named ? o.spare : 1).fill(null)];
+  }, [named, students, o]);
   const sheets = print && view === 'omr' ? people.flatMap((who) => print.layout.pages.map((_, page) => ({ who, page, set: null as SetLetter | null })))
     : print && view === 'omrkey' ? (o.sets.length ? o.sets : [null]).flatMap((set) => print.layout.pages.map((_, page) => ({ who: null, page, set }))) : [];
   const ready = !!data && (view !== 'omr' || !named || !!students) && shown.every((s) => counts[s ?? ''] > 0), total = onSheets ? sheets.length : shown.reduce((n, s) => n + (counts[s ?? ''] ?? 0), 0);
@@ -400,13 +400,13 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
   if (data && print) {
     const others = before.filter((p) => p.code !== print.code);
     if (others.length) notes.push(`This exam was printed before with other questions or another order (print ${others.map((p) => `${p.code} on ${shortDate(p.created_at)}`).join(', ')}). This one is print ${print.code}. Give each student a paper and a sheet with the same print number.`);
-    const digits = print.layout.digit.count, odd = paperSections(paperSet(data.paper.questions, null, false, data.paper.exam.id)).flatMap((s) => s.questions).filter((q) => q.question_type === 'NUMERICAL' && printedAnswer(q) && !numberEntry(printedAnswer(q), digits)).map((q) => q.no);
-    if (odd.length) notes.push(`The answer of question ${odd.join(', ')}${o.sets.length ? ' (Set A)' : ''} cannot be filled in the ${digits} number circles. Change the answer or the question before you print.`);
+    const digits = print.layout.digit.count, odd = paperSections(paperSet(data.paper.questions, null, false, data.paper.exam.id)).flatMap((s) => s.questions).filter((q) => q.question_type === 'NUMERICAL' && printedAnswer(q) && !numberEntry(printedAnswer(q), digits)).map((q) => `question ${q.no} (${printedAnswer(q)!.replace(/\$/g, '').slice(0, 40)})`);
+    if (odd.length) notes.push(`The saved answer of ${odd.join(', ')}${o.sets.length ? ' in Set A' : ''} cannot be filled in the ${digits} number circles. Only a number with up to ${digits} signs fits, for example ${digits === 4 ? '12.5' : '12.55'}. Change the answer or the question before you print.`);
     if (view === 'omr' && named && students) {
       const lost = people.filter((p) => p && !sheetNumber(p.number)).length;
-      if (!numbersIn(o.only)) notes.push('The hall ticket numbers to print could not be read, so all students are here. Write them like 12, 15-20.');
-      else if (people.every((p) => !p)) notes.push(students.length ? 'No approved student has these hall ticket numbers.' : 'This exam has no approved students yet.');
-      if (lost) notes.push(`${lost} student${lost === 1 ? ' has' : 's have'} no number at the end of the hall ticket number. They fill the number circles themselves, or you choose the student when the sheet is checked.`);
+      if (people.every((p) => !p)) notes.push(o.who === 'names' ? 'No names are typed.' : students.length ? 'No approved student is chosen.' : 'This exam has no approved students yet.');
+      if (lost && o.who === 'names') notes.push(`${lost} name${lost === 1 ? ' has' : 's have'} no number. When the sheets are checked, you choose who it is.`);
+      else if (lost) notes.push(`${lost} student${lost === 1 ? ' has' : 's have'} no number at the end of the hall ticket number. They fill the number circles themselves, or you choose the student when the sheet is checked.`);
     }
   }
   if (data && !onSheets) {
@@ -475,7 +475,7 @@ export default function PaperPreview({ examId: id, options, onClose }: { examId:
           <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Smaller" disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z / 1.4))}><Minus className="h-4 w-4" /></Button>
           <Button variant="ghost" size="icon" className="h-11 w-11" aria-label="Larger" disabled={scale >= 2} onClick={() => setZoom((z) => z * 1.4)}><Plus className="h-4 w-4" /></Button>
         </div>
-        <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} onMake={setO} start={o} known={data?.paper} />
+        <PaperDialog examId={id} open={asking} onClose={() => setAsking(false)} onMake={setO} start={o} known={data?.paper} onChanged={() => setVersion((v) => v + 1)} />
 
         <Dialog open={!!stored} onOpenChange={(on) => !on && setStored(null)}>
           <DialogContent className="max-w-sm">

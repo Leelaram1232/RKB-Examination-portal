@@ -8,6 +8,7 @@ import { Loading } from '@/components/Loading';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { allRows } from '@/lib/rows';
+import { paperNote } from '@/lib/omrScan';
 import { publishResults, unpublishResults } from '@/lib/publishResults';
 import { shortDate } from '@/lib/dates';
 import { toast } from 'sonner';
@@ -32,7 +33,9 @@ export default function ResultsManagement() {
   const [round, setRound] = useState(0);
   const [asked, setAsked] = useState<Row | null>(null);
   const [busy, setBusy] = useState(false);
+  const [paper, setPaper] = useState('');
   const navigate = useNavigate();
+  useEffect(() => { setPaper(''); if (asked && !asked.results_published) void paperNote(asked.id).then(setPaper, () => {}); }, [asked]);
 
   const change = async () => {
     if (!asked) return;
@@ -134,6 +137,7 @@ export default function ResultsManagement() {
                 ? `Students can no longer see their results of ${asked.exam_name}. Nothing is deleted.`
                 : `Ranks are calculated, then the ${asked?.wrote} students of ${asked?.exam_name} can see their marks and get a message.`}
             </AlertDialogDescription>
+            {paper && <p role="alert" className="rounded border border-warning/40 bg-warning/10 p-2.5 text-sm">{paper}</p>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>

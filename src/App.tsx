@@ -43,6 +43,7 @@ const PaymentStatus = lazy(() => import("./pages/PaymentStatus"));
 const RegistrationPayment = lazy(() => import("./pages/RegistrationPayment"));
 const HallTicket = lazy(() => import("./pages/HallTicket"));
 const QuestionAnalytics = lazy(adminPages.QuestionAnalytics);
+const OmrScan = lazy(adminPages.OmrScan);
 const AdminSettings = lazy(adminPages.AdminSettings);
 const AuditLog = lazy(adminPages.AuditLog);
 const NotFound = lazy(() => import("./pages/NotFound"));
@@ -99,6 +100,7 @@ const App = () => (
               <Route path="/admin/results/:examId/analytics" element={<QuestionAnalytics />} />
               <Route path="/admin/audit" element={<AuditLog />} />
               <Route path="/admin/settings" element={<AdminSettings />} />
+              <Route path="/admin/results/:examId/scan" element={<OmrScan />} />
               <Route path="/admin/results/:examId" element={<ExamResults />} />
               <Route path="/admin/session/:sessionId/review" element={<StudentAnswerReview />} />
               <Route path="/admin/exams/:examId/sessions" element={<SessionManagement />} />

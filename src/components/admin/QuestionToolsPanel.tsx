@@ -6,7 +6,9 @@ import { supabase } from '@/integrations/supabase/client';
 import { askAi } from '@/lib/aiQuestions';
 import { copyQuestions as copyAll } from '@/lib/newExam';
 import { chunks, examSessions } from '@/lib/rows';
+import { answerPatch, BATCH, canFix, needsLook, PICTURE_BATCH, type VerifyResult } from '@/lib/answerCheck';
 import { questionProblems } from '@/lib/questionProblems';
+import { SolutionWriter } from '@/components/admin/SolutionWriter';
 import { answerKey, optionLetters } from '../../../supabase/functions/_shared/scoring';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -21,33 +23,6 @@ import { MathRenderer } from '@/components/exam/MathRenderer';
 type Row = Record<string, unknown> & { id: string; question_number: number };
 const db = supabase as unknown as { from: (t: string) => ReturnType<typeof supabase.from> };
 
-interface VerifyResult {
-  id: string;
-  question_number: number;
-  key: string | null;
-  ai_answer: string | null;
-  agrees: boolean | null;
-  confidence: number;
-  note: string;
-  has_diagram: boolean;
-  /** Newer server: the AI saw the picture, how many AIs answered, how many the same, and whether that is enough. */
-  saw_diagram?: boolean;
-  votes?: number;
-  same?: number;
-  sure?: boolean;
-  text?: string;
-  options?: string[];
-  question_type?: string | null;
-  /** Mistakes found without AI: an empty option, no answer. */
-  problems?: string[];
-}
-
-const BATCH = 8;
-const PICTURE_BATCH = 2; // each one is its own request to an AI that can see
-const needsLook = (r: VerifyResult) => r.agrees === false || r.confidence < 0.6 || !!r.problems?.length;
-const lettersOf = (r: VerifyResult) => (r.question_type === 'NUMERICAL' ? '' : optionLetters(r.ai_answer));
-/** The AI has another answer, or there is none yet, and it can be used as it is. */
-const canFix = (r: VerifyResult) => !!r.ai_answer && r.agrees !== true && (r.question_type === 'NUMERICAL' || (r.question_type === 'MULTI' ? !!lettersOf(r) : lettersOf(r).length === 1));
 const ANSWER = ['correct_option', 'correct_answer'] as const;
 
 async function loadQuestions(examId: string): Promise<Row[]> {
@@ -71,7 +46,7 @@ interface Props {
 /**
  * Extra question tools for admins:
  *  - AI answer-key check (nothing changes unless the admin accepts a suggestion)
- *  - AI solution drafts (reviewed/edited before saving)
+ *  - Missing solutions written by AI (SolutionWriter)
  *  - Translations & solutions editor (second language + explanation)
  *  - Copy questions from another exam (question bank)
  */
@@ -136,7 +111,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
       for (const r of list) {
         const before = now.get(r.id);
         if (!before) continue; // deleted in the meantime
-        const patch = r.question_type === 'NUMERICAL' ? { correct_answer: r.ai_answer } : r.question_type === 'MULTI' ? { correct_answer: lettersOf(r).split('').join(',') } : { correct_option: lettersOf(r) };
+        const patch = answerPatch(r);
         const { error: failed } = await db.from('questions').update(patch as never).eq('id', r.id);
         if (failed) throw new Error(`Question ${r.question_number}: ${failed.message}`);
         done.push({ result: r, before });
@@ -170,6 +145,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
   const sureFixes = verify.filter((r) => canFix(r) && r.sure);
 
   // ---- Solutions + translations editor
+  const [writerOpen, setWriterOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [rows, setRows] = useState<Row[]>([]);
   const [dirty, setDirty] = useState<Set<string>>(new Set());
@@ -188,27 +164,9 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
   };
 
   const setField = (id: string, field: string, value: string) => {
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
+    // A solution that a teacher changes is no longer the AI's.
+    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, [field]: value, ...(field === 'explanation' ? { explanation_by: null } : {}) } : r)));
     setDirty((d) => new Set(d).add(id));
-  };
-
-  const draftSolutions = async () => {
-    const missing = rows.filter((r) => !String(r.explanation ?? '').trim());
-    if (!missing.length) return toast.info('Every question already has a solution');
-    setBusy('solutions');
-    try {
-      for (let i = 0; i < missing.length; i += BATCH) {
-        setProgress(`Drafting solutions ${i + 1}–${Math.min(i + BATCH, missing.length)} of ${missing.length}…`);
-        const res = await callTool<{ id: string; solution: string | null }>({ action: 'solutions', exam_id: examId, question_ids: missing.slice(i, i + BATCH).map((q) => q.id) });
-        for (const s of res.results) if (s.solution) setField(s.id, 'explanation', s.solution);
-      }
-      toast.success('Drafts added. Review them, then Save.');
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'AI drafting failed');
-    } finally {
-      setBusy(null);
-      setProgress('');
-    }
   };
 
   const saveEditor = async () => {
@@ -216,7 +174,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
     try {
       const fields = ['explanation', 'question_text_alt', 'option_a_alt', 'option_b_alt', 'option_c_alt', 'option_d_alt'];
       for (const r of rows.filter((x) => dirty.has(x.id))) {
-        const patch = Object.fromEntries(fields.map((f) => [f, String(r[f] ?? '').trim() || null]));
+        const patch = { ...Object.fromEntries(fields.map((f) => [f, String(r[f] ?? '').trim() || null])), explanation_by: r.explanation_by ?? null };
         const { error } = await db.from('questions').update(patch as never).eq('id', r.id);
         if (error) throw new Error(`Q${r.question_number}: ${error.message}`);
       }
@@ -270,6 +228,9 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
       <Button variant="outline" onClick={openEditor} disabled={!!busy} className="flex-1 xl:flex-none">
         {busy === 'editor' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Languages className="w-4 h-4 mr-2" />}
         Translations & Solutions
+      </Button>
+      <Button variant="outline" onClick={() => setWriterOpen(true)} disabled={!!busy} className="flex-1 xl:flex-none">
+        <Sparkles className="w-4 h-4 mr-2" />Write solutions
       </Button>
       <Button variant="outline" onClick={() => setCopyOpen(true)} disabled={!!busy} className="flex-1 xl:flex-none">
         <Copy className="w-4 h-4 mr-2" /> Copy From Exam
@@ -340,11 +301,10 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-2 items-center">
-            <Button variant="outline" onClick={draftSolutions} disabled={!!busy}>
-              {busy === 'solutions' ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Sparkles className="w-4 h-4 mr-2" />}
-              AI draft missing solutions
+            <Button variant="outline" onClick={() => { setEditorOpen(false); setWriterOpen(true); }} disabled={!!busy || dirty.size > 0} title={dirty.size ? 'Save your changes first' : undefined}>
+              <Sparkles className="w-4 h-4 mr-2" />
+              Write the missing solutions with AI
             </Button>
-            {progress && <span className="text-sm text-muted-foreground">{progress}</span>}
           </div>
           <div className="space-y-6">
             {rows.map((r) => (
@@ -355,7 +315,7 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
                 </div>
                 <div className="grid md:grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <Label htmlFor={`exp-${r.id}`}>Solution</Label>
+                    <Label htmlFor={`exp-${r.id}`}>Solution{r.explanation_by === 'ai' && <Badge variant="outline" className="ml-2">Written by AI</Badge>}</Label>
                     <Textarea id={`exp-${r.id}`} rows={4} value={String(rowsById.get(r.id)?.explanation ?? '')} onChange={(e) => setField(r.id, 'explanation', e.target.value)} />
                   </div>
                   <div className="space-y-1">
@@ -383,6 +343,8 @@ export function QuestionToolsPanel({ examId, exams, onChanged, onEdit, autoCheck
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <SolutionWriter examId={examId} open={writerOpen} onClose={() => setWriterOpen(false)} onChanged={onChanged} onEdit={onEdit} />
 
       {/* Copy from exam */}
       <Dialog open={copyOpen} onOpenChange={(o) => !busy && setCopyOpen(o)}>

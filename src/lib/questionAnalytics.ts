@@ -10,6 +10,8 @@
  *  - too_hard / too_easy / weak_discrimination
  */
 
+import { studentAnswer } from '../../supabase/functions/_shared/scoring.ts';
+
 export interface AQuestion {
   id: string;
   question_number: number;
@@ -79,11 +81,11 @@ export function analyzeItems(
 
     for (const sid of sessions) {
       const a = qa.get(sid);
-      const responded = isNum ? !!String(a?.text_answer ?? '').trim() : !!String(a?.selected_option ?? '').trim();
+      const given = a ? studentAnswer(q, a) : '', responded = !!given;
       if (responded) {
         attempted++;
-        if (!isNum) {
-          const k = String(a!.selected_option).trim().toUpperCase();
+        if (!isNum && given.length === 1) { // two circles on a paper sheet are no single option
+          const k = given;
           options[k] ??= { all: 0, top: 0 };
           options[k].all++;
           if (top.has(sid)) options[k].top++;

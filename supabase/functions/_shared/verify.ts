@@ -29,7 +29,7 @@ export const sameAnswer = (q: Question, a: string, b: string) =>
   judgeAnswer({ question_type: q.question_type, correct_option: inText(q) ? null : a, correct_answer: inText(q) ? a : null } as never, asAnswer(q, b) as never).status === 'correct'
   && (q.question_type !== 'NUMERICAL' || parseNumber(a) === null || parseNumber(b) === null || Math.abs(parseNumber(a)! - parseNumber(b)!) <= Math.max(0.011, Math.abs(parseNumber(a)!) * 0.01));
 
-const agreesWithKey = (q: Question, a: string) => (answerKey(q as never) == null ? null : judgeAnswer(q as never, asAnswer(q, a) as never).status === 'correct');
+export const agreesWithKey = (q: Question, a: string) => (answerKey(q as never) == null ? null : judgeAnswer(q as never, asAnswer(q, a) as never).status === 'correct');
 
 /** The key and one sure AI are two sources already. Everything else is asked again. */
 export const settled = (q: Question, votes: Vote[]) => {

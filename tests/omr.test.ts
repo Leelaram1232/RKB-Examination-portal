@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertNotEquals } from 'jsr:@std/assert@1';
-import { keyCircles, numberCircles, numberEntry, numbersIn, omrCircles, omrLayout, omrPrint, omrSvg, savedLetters, sheetNumber } from '../src/lib/omr.ts';
+import { keyCircles, numberCircles, numberEntry, numbersIn, omrCircles, omrLayout, omrPrint, omrSvg, savedLetters, sheetNumber, typedNames } from '../src/lib/omr.ts';
 import { paperSections, paperSet, SETS, type PaperQuestion } from '../src/lib/paper.ts';
 import { EXAM_FORMATS, getFormat } from '../supabase/functions/_shared/examFormats.ts';
 import { scoreExam } from '../supabase/functions/_shared/scoring.ts';
@@ -100,4 +100,10 @@ Deno.test('numbers of the students', () => {
   const few = numbersIn('3, 10-12; 20 - 21')!;
   assertEquals([1, 3, 9, 10, 12, 13, 20, 21, 22].filter(few), [3, 10, 12, 20, 21]);
   assert(numbersIn('')!(5) && numbersIn('5 to 9') === null && numbersIn('ravi') === null);
+});
+
+Deno.test('typed names', () => {
+  assertEquals(typedNames('Ravi Teja, 0101\r\n\n  Sai Kiran \nRao, K. V.\nLakshmi,NEET-1-0007\nరవి; 12\nAnil,'), [
+    { name: 'Ravi Teja', number: '0101' }, { name: 'Sai Kiran', number: '' }, { name: 'Rao, K. V.', number: '' }, { name: 'Lakshmi', number: 'NEET-1-0007' }, { name: 'రవి', number: '12' }, { name: 'Anil', number: '' },
+  ]);
 });

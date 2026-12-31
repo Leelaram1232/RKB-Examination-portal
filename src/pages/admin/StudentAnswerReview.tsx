@@ -198,11 +198,10 @@ export default function StudentAnswerReview() {
   const handleAnswerChange = (questionId: string, value: string) => {
     setAnswers(prev => {
       const newMap = new Map(prev);
-      const current = prev.get(questionId) || { option: null, text: null };
       if (value === 'none') {
-        newMap.set(questionId, { ...current, option: null });
+        newMap.set(questionId, { option: null, text: null });
       } else {
-        newMap.set(questionId, { ...current, option: value });
+        newMap.set(questionId, { option: value, text: null }); // the text of two circles on a paper sheet goes
       }
       return newMap;
     });
@@ -468,7 +467,7 @@ export default function StudentAnswerReview() {
                             />
                           ) : type !== 'NUMERICAL' ? (
                             <Select
-                              value={ansData?.option || 'none'}
+                              value={ansData?.option || ansData?.text || 'none'}
                               onValueChange={(value) => handleAnswerChange(question.id, value)}
                             >
                               <SelectTrigger className="w-full">
@@ -480,6 +479,7 @@ export default function StudentAnswerReview() {
                                 <SelectItem value="B">B</SelectItem>
                                 <SelectItem value="C">C</SelectItem>
                                 <SelectItem value="D">D</SelectItem>
+                                {!ansData?.option && ansData?.text && <SelectItem value={ansData.text}>{ansData.text.replace(/,/g, ' and ')}</SelectItem>}
                               </SelectContent>
                             </Select>
                           ) : (

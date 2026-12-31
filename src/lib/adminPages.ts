@@ -14,6 +14,7 @@ export const adminPages = {
   LiveMonitoring: () => import('@/pages/admin/LiveMonitoring'),
   ResultsManagement: () => import('@/pages/admin/ResultsManagement'),
   ExamResults: () => import('@/pages/admin/ExamResults'),
+  OmrScan: () => import('@/pages/admin/OmrScan'),
   StudentAnswerReview: () => import('@/pages/admin/StudentAnswerReview'),
   QuestionAnalytics: () => import('@/pages/admin/QuestionAnalytics'),
   AdminSettings: () => import('@/pages/admin/AdminSettings'),

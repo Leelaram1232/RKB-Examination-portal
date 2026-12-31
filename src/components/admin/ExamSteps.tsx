@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { SolutionWriter } from '@/components/admin/SolutionWriter';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { clock, examEnd, examStart, shortDate } from '@/lib/dates';
@@ -23,9 +24,16 @@ interface Step { title: string; text: string; done: boolean; action?: ReactNode 
 export function ExamSteps({ exam, approved, pending, reload, onChanged }: Props) {
   const [questions, setQuestions] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [unsolved, setUnsolved] = useState(0);
+  const [writing, setWriting] = useState(false);
+  const [printed, setPrinted] = useState(false);
   const load = useCallback(async () => {
     const { data, error } = await allRows<Row>(() => supabase.from('questions').select('question_type, correct_option, correct_answer, section_name, marks').eq('exam_id', exam.id).order('question_number'));
     if (!error) setQuestions(data);
+    const { count } = await supabase.from('questions').select('id', { count: 'exact', head: true }).eq('exam_id', exam.id).is('explanation' as never, null);
+    setUnsolved(count ?? 0);
+    const prints = await supabase.from('omr_prints' as never).select('id', { count: 'exact', head: true }).eq('exam_id', exam.id);
+    setPrinted(!!prints.count);
   }, [exam.id]);
   useEffect(() => { void load(); }, [load, reload]);
   useOnReturn(load);
@@ -89,6 +97,19 @@ export function ExamSteps({ exam, approved, pending, reload, onChanged }: Props)
           </li>
         ))}
       </ol>
+      {printed && start <= now && !exam.results_published && (
+        <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3 text-sm text-muted-foreground">
+          <span>Was this exam written on paper? Scan the filled OMR sheets and the marks are counted for you.</span>
+          <Button asChild size="sm" variant="outline"><Link to={`/admin/results/${exam.id}/scan`}>Scan OMR sheets</Link></Button>
+        </p>
+      )}
+      {unsolved > 0 && !unanswered && (
+        <p className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3 text-sm text-muted-foreground">
+          <span>{unsolved} question{unsolved === 1 ? ' has' : 's have'} no solution yet.</span>
+          <Button size="sm" variant="outline" onClick={() => setWriting(true)}>Write the missing solutions</Button>
+        </p>
+      )}
+      <SolutionWriter examId={exam.id} open={writing} onClose={() => setWriting(false)} onChanged={() => void load()} />
     </section>
   );
 }

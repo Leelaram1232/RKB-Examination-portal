@@ -71,3 +71,6 @@ verify_jwt = false
 
 [functions.manage-admins]
 verify_jwt = false
+
+[functions.save-omr-results]
+verify_jwt = false

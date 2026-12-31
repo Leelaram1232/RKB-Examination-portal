@@ -8,7 +8,7 @@ import { paperSections, paperSet, printedAnswer, type SetLetter } from '@/lib/pa
 import type { Paper } from '@/lib/paperData';
 
 /** Null: a spare sheet, on which the student writes. */
-export type SheetFor = SheetStudent | null;
+export type SheetFor = Pick<SheetStudent, 'name' | 'number'> | null;
 
 /** The dark squares of the QR code as one line. */
 function qrPath(text: string) {

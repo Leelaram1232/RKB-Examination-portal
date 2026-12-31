@@ -5,7 +5,7 @@ import { requireAdmin } from '../_shared/auth.ts';
 import { askJson } from '../_shared/ai.ts';
 import { asDataUrl } from '../_shared/pictures.ts';
 import { answerKey } from '../_shared/scoring.ts';
-import { readVote, settled, verdict, type Vote } from '../_shared/verify.ts';
+import { agreesWithKey, readVote, settled, verdict, type Vote } from '../_shared/verify.ts';
 
 /**
  * ai-answer-tools (admin only)
@@ -13,8 +13,8 @@ import { readVote, settled, verdict, type Vote } from '../_shared/verify.ts';
  * action "verify":    AI solves each question without the answer key. When it does not match the key, or is not sure,
  *                     the other AI solves it too, and a third try decides between them. Questions with pictures go one
  *                     by one to an AI that can see them. Nothing is changed in the database.
- * action "solutions": AI drafts step-by-step solutions and returns them for admin review.
- *                     Saved only when the admin saves them (questions.explanation).
+ * action "solutions": AI writes the steps to the saved answer. A solution is returned only when its steps end in that answer;
+ *                     the other AI tries again where they do not. The website saves them (questions.explanation).
  *
  * Body: { action, exam_id, question_ids?: string[] }   (max 10 questions per call)
  */
@@ -39,10 +39,12 @@ Return ONLY JSON: {"results":[{"id":string,"answer":string,"calc":string,"confid
 - "note": max 25 words: the key reason / what is ambiguous.`;
 
 const SOLUTION_PROMPT = `You write concise, correct exam solutions for students.
-Return ONLY JSON: {"results":[{"id":string,"solution":string}]}
-- Explain the method in 2-6 short steps, then state the final answer matching the given correct answer.
+Return ONLY JSON: {"results":[{"id":string,"solution":string|null,"answer":string}]}
+- Work it out yourself first. "solution": 2 to 6 short steps, each on its own line, the last one with the final value.
+- Never name an option by its letter: say what it is. The options stand in another order on some papers.
 - Use LaTeX inside $...$ for math. No preamble, no markdown headings.
-- If the given correct answer looks wrong, still explain it but start with "CHECK KEY:".`;
+- "answer": what your steps end in, in the form of the given correct answer: the letter for MCQ and MATCH_COLUMN, every correct letter such as "A,C" for MULTI, only the number for NUMERICAL, rounded like the given one.
+- If honest steps do not end in the given correct answer, "solution" is null and "answer" is what you get. Never bend the steps to fit.`;
 
 function describe(q: any, withKey: boolean, seesPictures = false) {
   const opts = ['A', 'B', 'C', 'D']
@@ -71,8 +73,8 @@ async function picture(db: any, url: string): Promise<string | null> {
   } catch { return null; }
 }
 
-async function verify(db: any, questions: any[]) {
-  const start = Date.now();
+/** The pictures of each question, and which questions have pictures that could not all be read. */
+async function picturesOf(db: any, questions: any[]) {
   const { data: optionPictures } = await db.from('question_images').select('question_id, image_url, option_key').in('question_id', questions.map((q) => q.id)).not('option_key', 'is', null).order('option_key');
   const urls = (q: any): string[] => [q.image_url, ...(optionPictures ?? []).filter((p: any) => p.question_id === q.id).map((p: any) => p.image_url)].filter(Boolean);
   const pictures = new Map<string, string[]>();
@@ -81,6 +83,43 @@ async function verify(db: any, questions: any[]) {
     const read = await Promise.all(urls(q).map((u) => picture(db, u)));
     if (read.every(Boolean)) pictures.set(q.id, read as string[]);
   }
+  return { pictures, has: (q: any) => urls(q).length > 0 };
+}
+
+/** The steps to the saved answer, or null with the reason. */
+async function solutions(db: any, questions: any[]) {
+  const { pictures, has } = await picturesOf(db, questions), done = new Map<string, any>(), models = new Set<string>();
+  let problem: unknown = null;
+  const write = async (some: any[], order: ('gemini' | 'groq')[]) => {
+    const plain = some.filter((q) => !pictures.has(q.id)), jobs = [...(plain.length ? [plain] : []), ...some.filter((q) => pictures.has(q.id)).map((q) => [q])];
+    await Promise.all(jobs.map(async (job) => {
+      const seen = pictures.get(job[0].id);
+      try {
+        const { data, model } = await askJson(SOLUTION_PROMPT, job.map((q) => describe(q, true, !!seen)).join('\n\n---\n\n'), { order, budgetMs: 60_000, pictures: seen });
+        models.add(model);
+        const lines: any[] = Array.isArray(data?.results) ? data.results : [];
+        for (const q of job) {
+          const line = lines.find((r) => String(r?.id) === q.id) ?? (job.length === 1 ? lines[0] : null);
+          if (!line) continue;
+          const { answer } = readVote(q, { answer: line.answer }, model), solution = String(line.solution ?? '').trim();
+          const right = !!answer && agreesWithKey(q, answer) === true && solution.length > 15;
+          done.set(q.id, right ? { solution: solution.slice(0, 4000), answer } : { solution: null, answer, reason: answer && agreesWithKey(q, answer) === false ? 'other answer' : 'no steps' });
+        }
+      } catch (e) { problem = e; }
+    }));
+  };
+  const can = questions.filter((q) => answerKey(q) && (!has(q) || pictures.has(q.id))), open = () => can.filter((q) => !done.get(q.id)?.solution);
+  if (can.length) await write(can, ['gemini']);
+  if (open().length) await write(open(), ['groq']);
+  if (can.length && !models.size) throw problem;
+  return {
+    model: [...models].join(', '),
+    results: questions.map((q) => ({ id: q.id, question_number: q.question_number, solution: null, answer: null, reason: !answerKey(q) ? 'no answer' : has(q) && !pictures.has(q.id) ? 'picture' : 'no steps', ...done.get(q.id) })),
+  };
+}
+
+async function verify(db: any, questions: any[]) {
+  const start = Date.now(), { pictures, has } = await picturesOf(db, questions);
 
   const votes = new Map<string, Vote[]>(questions.map((q) => [q.id, []]));
   const models = new Set<string>();
@@ -120,7 +159,7 @@ async function verify(db: any, questions: any[]) {
     model: [...models].join(', '),
     results: questions.map((q) => ({
       id: q.id, question_number: q.question_number, question_type: q.question_type || 'MCQ', key: answerKey(q) ?? null, ...verdict(q, votes.get(q.id)!),
-      has_diagram: urls(q).length > 0, saw_diagram: pictures.has(q.id),
+      has_diagram: has(q), saw_diagram: pictures.has(q.id),
     })),
   };
 }
@@ -149,13 +188,7 @@ Deno.serve(async (req) => {
 
     if (action === 'verify') return json({ success: true, ...await verify(supabase, questions) });
 
-    const { data, model } = await askJson(SOLUTION_PROMPT, questions.map((q) => describe(q, true)).join('\n\n---\n\n'));
-    const byId = new Map<string, any>((Array.isArray(data?.results) ? data.results : []).map((r: any) => [String(r?.id), r]));
-    const results = questions.map((q) => {
-      const solution = byId.get(q.id)?.solution;
-      return { id: q.id, question_number: q.question_number, solution: solution ? String(solution).slice(0, 4000) : null };
-    });
-    return json({ success: true, model, results });
+    return json({ success: true, ...await solutions(supabase, questions) });
   } catch (e) {
     console.error('[ai-answer-tools] error:', e instanceof Error ? e.message : e);
     return json({ success: false, error: e instanceof Error ? e.message : 'Internal error' }, 502);

@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react';
 import { StorageImage } from '@/lib/storageUrl';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { RefreshCw, Loader2, Eye, FileDown, Mail } from 'lucide-react';
+import { paperNote } from '@/lib/omrScan';
 import { supabase } from '@/integrations/supabase/client';
 import { invokeExternalFunction } from '@/lib/supabase';
 import { Loading } from '@/components/Loading';
@@ -94,6 +95,8 @@ export default function ExamResults() {
   const [isPublishing, setIsPublishing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [showPublishDialog, setShowPublishDialog] = useState(false);
+  const [paper, setPaper] = useState('');
+  useEffect(() => { if (showPublishDialog && examId) { setPaper(''); void paperNote(examId).then(setPaper, () => {}); } }, [showPublishDialog, examId]);
   const [party, setParty] = useState(0);
   const [showUnpublishDialog, setShowUnpublishDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
@@ -479,6 +482,7 @@ export default function ExamResults() {
           {examInfo.results_published && examInfo.results_published_at && <span className="ml-2 text-muted-foreground">on {formatDate(examInfo.results_published_at)}</span>}
         </p>
         {!results.length && examInfo.results_published && <Button variant="outline" onClick={() => setShowUnpublishDialog(true)} disabled={isPublishing}>Unpublish</Button>}
+        {!results.length && <Button variant="outline" asChild><Link to={`/admin/results/${examId}/scan`}>Scan OMR sheets</Link></Button>}
         {results.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {selectedStudents.size > 0 && (
@@ -486,6 +490,7 @@ export default function ExamResults() {
                 {isDeleting ? 'Deleting...' : `Delete ${selectedStudents.size} selected`}
               </Button>
             )}
+            <Button variant="outline" asChild><Link to={`/admin/results/${examId}/scan`}>Scan OMR sheets</Link></Button>
             <Button variant="outline" asChild><Link to={`/admin/results/${examId}/analytics`}>Question analysis</Link></Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -514,7 +519,7 @@ export default function ExamResults() {
         <div>
           {results.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-muted-foreground">
-              Results appear here when students submit this exam.
+              Results appear here when students submit this exam, or when their OMR sheets are scanned.
             </div>
           ) : (
             <div className="overflow-x-auto" ref={tableRef}>
@@ -641,6 +646,7 @@ export default function ExamResults() {
             <AlertDialogDescription>
               Ranks are calculated, students can see their marks on the website, and each student gets an email. You can unpublish later.
             </AlertDialogDescription>
+            {paper && <p role="alert" className="rounded border border-warning/40 bg-warning/10 p-2.5 text-sm">{paper}</p>}
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isPublishing}>Cancel</AlertDialogCancel>

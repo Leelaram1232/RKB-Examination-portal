@@ -5,6 +5,10 @@ import { seededShuffle } from './shuffle.ts';
 export type SetLetter = 'A' | 'B' | 'C' | 'D';
 export const SETS: SetLetter[] = ['A', 'B', 'C', 'D'];
 
+/** none: sheets without names. all: every approved student. app: those of the RKB app. portal: who registered on this website. */
+export type SheetsFor = 'none' | 'all' | 'app' | 'portal' | 'pick' | 'names';
+const WHO: SheetsFor[] = ['none', 'all', 'app', 'portal', 'pick', 'names'];
+
 /** What the admin chooses in the popup. It is kept in the page's address; anything not there is off. */
 export interface PaperOptions {
   /** A last page with all answers. */
@@ -29,10 +33,12 @@ export interface PaperOptions {
   mix: boolean;
   /** A sheet with circles for the answers. */
   omr: boolean;
-  /** One OMR sheet for each student, with name and number on it. */
-  named: boolean;
-  /** Only these hall ticket numbers, as "12, 15-20". Empty: all. */
-  only: string;
+  /** Whose names are on the OMR sheets. */
+  who: SheetsFor;
+  /** The registrations that were chosen ("pick"). */
+  picked: string[];
+  /** Typed names, one on each line, with a number after a comma where there is one ("names"). */
+  names: string;
   /** OMR sheets without a name. */
   spare: number;
 }
@@ -50,8 +56,9 @@ export const readOptions = (p: URLSearchParams): PaperOptions => ({
   sets: SETS.filter((s) => p.get('sets')?.includes(s)),
   mix: p.get('mix') === '1',
   omr: p.get('omr') === '1',
-  named: p.get('named') === '1',
-  only: p.get('only') ?? '',
+  who: WHO.find((w) => w === p.get('who')) ?? 'none',
+  picked: p.get('picked')?.split(',').filter(Boolean) ?? [],
+  names: p.get('names') ?? '',
   spare: Math.min(200, Math.max(0, Math.floor(Number(p.get('spare') ?? 1)) || 0)),
 });
 
@@ -59,7 +66,9 @@ export const writeOptions = (o: PaperOptions) =>
   new URLSearchParams([
     ...Object.entries(o).filter(([k, v]) => (k === 'columns' ? v === 1 : v === true)).map(([k]) => [k, '1']),
     ...(o.sets.length ? [['sets', o.sets.join('')]] : []),
-    ...(o.only ? [['only', o.only]] : []),
+    ...(o.who !== 'none' ? [['who', o.who]] : []),
+    ...(o.picked.length ? [['picked', o.picked.join(',')]] : []),
+    ...(o.names ? [['names', o.names]] : []),
     ...(o.spare !== 1 ? [['spare', String(o.spare)]] : []),
   ]).toString();
 

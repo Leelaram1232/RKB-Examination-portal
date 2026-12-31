@@ -131,7 +131,11 @@ export function studentAnswer(q: { question_type?: string | null }, a: Omit<Scor
   const type = q.question_type || 'MCQ';
   if (type === 'NUMERICAL') return String(a?.text_answer ?? '').trim();
   if (type === 'MULTI') return optionLetters(a?.text_answer).split('').join(', ');
-  return String(a?.selected_option ?? '').trim().toUpperCase();
+  const one = String(a?.selected_option ?? '').trim().toUpperCase();
+  if (one) return one;
+  // Two circles filled on an OMR sheet, saved as "A,C": answered, and wrong.
+  const two = String(a?.text_answer ?? '').trim();
+  return /^[A-D](,[A-D])+$/.test(two) ? two.split(',').join(', ') : '';
 }
 
 /**

@@ -43,6 +43,7 @@
     "framer-motion": "^12.38.0",
     "jspdf": "^4.0.0",
     "jspdf-autotable": "^5.0.7",
+    "jsqr": "^1.4.0",
     "katex": "^0.16.27",
     "livekit-client": "^2.17.3",
     "lucide-react": "^0.462.0",

@@ -6,7 +6,7 @@ import { PICTURES, picturesToDelete } from '../_shared/pictures.ts';
 /**
  * exam-cleanup (admin). The dashboard calls it once a day.
  *
- * Deletes camera and screen pictures that are no longer needed (see picturesToDelete) and old rows such as login attempts.
+ * Deletes pictures of scanned OMR sheets after 60 days, camera and screen pictures that are no longer needed (see picturesToDelete) and old rows such as login attempts.
  * Stops after 40 seconds and goes on the next time: { deleted, more }.
  */
 const corsHeaders = {
@@ -44,6 +44,19 @@ Deno.serve(async (req) => {
 
     let deleted = await tidyClips(db);
     let more = false;
+    // Scanned OMR sheets: only the pictures go, what was read stays. By age, so those of deleted exams go too.
+    const scans = db.storage.from('omr-scans');
+    const { data: exams } = await scans.list('', { limit: 1000 }); // no bucket yet: nothing to do
+    for (const exam of (exams ?? []).filter((f) => UUID_RE.test(f.name))) {
+      if (Date.now() > until - 20_000) { more = true; break; }
+      const { data: files } = await scans.list(exam.name, { limit: 1000, sortBy: { column: 'created_at', order: 'asc' } });
+      const old = (files ?? []).filter((f) => f.created_at && Date.now() - Date.parse(f.created_at) > 60 * 86_400_000).map((f) => `${exam.name}/${f.name}`);
+      if (!old.length) continue;
+      const { error } = await scans.remove(old);
+      if (error) throw error;
+      deleted += old.length;
+      if (old.length === 1000) more = true;
+    }
     for (const parent of ['', 'screen']) {
       const ids = await folders(parent);
       for (let i = 0; i < ids.length && !more; i += 100) {
