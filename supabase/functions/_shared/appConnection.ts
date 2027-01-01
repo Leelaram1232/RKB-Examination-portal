@@ -277,14 +277,50 @@ async function appOnly(db: any, registrations: any[]): Promise<string[]> {
   return registrations.filter((r) => fromApp.has(r.student_id)).map((r) => r.id);
 }
 
-/** Portal exams an app test can use: not over, not published, not used by another test. */
+/** Why an exam cannot be given to a new app test. Null: it can. */
+export function whyNotFree(exam: any, now = Date.now()): 'connected' | 'published' | 'over' | 'closed' | null {
+  if (exam.app_test_id) return 'connected';
+  if (exam.results_published) return 'published';
+  if (!exam.exam_time || examWindow(exam).end <= now) return 'over';
+  return exam.is_active ? null : 'closed';
+}
+
+/** Portal exams an app test can use, and the other ones of the last month with the reason, so nobody wonders where they are. */
 export async function listFreeExams(db: any, now = Date.now()): Promise<Reply> {
-  const from = new Date(now - 2 * 86_400_000).toISOString().slice(0, 10);
-  const exams = must(
-    await db.from('exams').select('*').is('app_test_id', null).eq('is_active', true).eq('results_published', false).gte('exam_date', from).order('exam_date').limit(200),
-    'read exams',
-  ) as any[];
-  return { ok: true, exams: exams.filter((e) => e.exam_time && examWindow(e).end > now).map((e) => ({ id: e.id, code: e.exam_code, ...examDetails(e) })) };
+  const from = new Date(now - 30 * 86_400_000).toISOString().slice(0, 10);
+  const exams = (must(await db.from('exams').select('*').gte('exam_date', from).order('exam_date').limit(300), 'read exams') as any[])
+    .map((e) => ({ e, why: whyNotFree(e, now) }));
+  return {
+    ok: true,
+    exams: exams.filter((x) => !x.why).map(({ e }) => ({ id: e.id, code: e.exam_code, ...examDetails(e) })),
+    others: exams.filter((x) => x.why).map(({ e, why }) => ({ id: e.id, name: String(e.exam_name).trim(), date: String(e.exam_date).slice(0, 10), time: String(e.exam_time || '').slice(0, 5), why })),
+  };
+}
+
+/** Batches and names of the app's active students, for choosing who gets an exam. */
+export const appAudience = (env: { url?: string; secret?: string }): Promise<Reply> =>
+  callBridge({ url: env.url, secret: env.secret, audience: 'app', payload: { action: 'audience' } });
+
+/** "Send to RKB app": the app makes the test and then links it here with upsertExam. */
+export async function sendToApp(
+  db: any, examId: string, audience: { batch?: string | null; student_ids?: string[] | null }, tell: boolean, env: { url?: string; secret?: string }, now = Date.now(),
+): Promise<Reply> {
+  const exam = must(await db.from('exams').select('*').eq('id', examId).maybeSingle(), 'find exam') as any;
+  if (!exam) return { ok: false, error: 'This exam was not found.' };
+  const why = whyNotFree(exam, now);
+  if (why) {
+    return { ok: false, error: {
+      connected: 'This exam is already in the RKB app. Change its students in the app, on the test.',
+      published: 'The results of this exam are published, so it cannot be given to new students.',
+      over: 'The time of this exam is over. Change its date first.',
+      closed: 'This exam is closed. Make it active first.',
+    }[why] };
+  }
+  // The app calls back here while it works on this, so it gets more time than a single call.
+  return await callBridge({
+    url: env.url, secret: env.secret, audience: 'app', timeoutMs: 60_000,
+    payload: { action: 'create_test', exam_id: exam.id, exam: examDetails(exam), audience, tell },
+  });
 }
 
 /** Closes the exam. Nothing is deleted: questions and any answers stay in the portal. */

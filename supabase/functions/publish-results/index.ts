@@ -2,12 +2,14 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { requireAdmin } from '../_shared/auth.ts';
 import { rankExam } from '../_shared/ranking.ts';
 import { submitTimeOver } from '../_shared/timeOver.ts';
-import { appEnv, pushDetails, pushResults, tellAppDeleted } from '../_shared/appConnection.ts';
+import { appAudience, appEnv, pushDetails, pushResults, sendToApp, tellAppDeleted } from '../_shared/appConnection.ts';
 
 /**
  * publish-results (admin only)
  * Body: { exam_id, action?: 'publish' (default) | 'unpublish' | 'resend' | 'details' }
  *       { app_test_id, action: 'deleted' }
+ *       { action: 'app_students' }                                  who can get an exam in the RKB app
+ *       { exam_id, action: 'send_to_app', audience, tell }          makes the exam's test in the RKB app
  *
  * First submits the exams of students whose time is over but who never pressed Submit.
  * Ranks every result first, then publishes. If any rank cannot be saved, nothing is published,
@@ -25,6 +27,9 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 
+/** The app's server does not know these actions until its own update is deployed. */
+const older = (error?: string) => (error === 'Unknown action' ? 'The RKB app needs its update first: deploy exam-results-in in the app project.' : error);
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
   const denied = await requireAdmin(req, corsHeaders);
@@ -33,7 +38,7 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => null);
     const examId = String(body?.exam_id || '');
-    if (!examId && body?.action !== 'deleted') return json({ success: false, error: 'Missing exam_id' }, 400);
+    if (!examId && body?.action !== 'deleted' && body?.action !== 'app_students') return json({ success: false, error: 'Missing exam_id' }, 400);
 
     const url = Deno.env.get('SUPABASE_URL')!;
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -49,6 +54,14 @@ Deno.serve(async (req) => {
       if (!body.app_test_id) return json({ success: false, error: 'Missing app_test_id' }, 400);
       const told = await tellAppDeleted(service, String(body.app_test_id), appEnv());
       return json({ success: told.ok, error: told.ok ? undefined : told.error });
+    }
+    if (action === 'app_students') {
+      const { ok, error, students } = await appAudience(appEnv());
+      return json({ success: ok, error: older(error), students });
+    }
+    if (action === 'send_to_app') {
+      const made = await sendToApp(service, examId, body.audience || {}, body.tell === true, appEnv());
+      return json({ success: made.ok, error: older(made.error), students: made.students });
     }
     if (action === 'details') {
       const app_sync = await pushDetails(service, examId, appEnv());

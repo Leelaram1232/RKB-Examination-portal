@@ -19,3 +19,9 @@ export async function tellAppExamDeleted(appTestId: string) {
   const { data, error } = await invokeExternalFunction<any>('publish-results', { app_test_id: appTestId, action: 'deleted' });
   if (error || !data?.success) toast.error('The RKB app could not be told that this exam was deleted. Delete the test in the app too.', { duration: 10000 });
 }
+
+export interface SendExam { id: string; exam_name: string; exam_date: string; exam_time: string; duration_minutes: number; app_test_id?: string | null; results_published?: boolean | null; is_active?: boolean | null }
+
+/** Only an exam that is still to come and not in the app yet can be sent. The server checks it again. */
+export const canSendToApp = (e: SendExam) =>
+  !e.app_test_id && !e.results_published && e.is_active !== false && Date.parse(`${e.exam_date.slice(0, 10)}T${e.exam_time.slice(0, 5)}:00+05:30`) + e.duration_minutes * 60_000 > Date.now();

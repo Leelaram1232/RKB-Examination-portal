@@ -1,7 +1,7 @@
 import { shareLink } from '@/lib/androidApp';
 import { ReactNode, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { AlertCircle, Copy, Edit, Share2 } from 'lucide-react';
+import { AlertCircle, Copy, Edit, Share2, Smartphone } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AdminLayout } from '@/components/admin/AdminLayout';
@@ -13,8 +13,10 @@ import { DownloadPaper } from '@/components/admin/DownloadPaper';
 import { ExamSteps } from '@/components/admin/ExamSteps';
 import { QuickExam } from '@/components/admin/QuickExam';
 import { ExamStatus } from '@/components/admin/ExamStatus';
+import { SendToApp } from '@/components/admin/SendToApp';
 import { Figures } from '@/components/admin/Figures';
 import { Loading } from '@/components/Loading';
+import { canSendToApp } from '@/lib/appSync';
 import { PORTAL_SITE } from '@/lib/desktopApp';
 import { clock, dateTime, duration, longDate } from '@/lib/dates';
 
@@ -70,6 +72,7 @@ const ExamDetail = () => {
 
   const [reload, setReload] = useState(0);
   const [copying, setCopying] = useState(false);
+  const [sending, setSending] = useState(false);
   useEffect(() => {
     const fetchExamDetails = async () => {
       if (!id) return;
@@ -162,6 +165,7 @@ const ExamDetail = () => {
             {exam.status === 'published' && (!exam.app_test_id || exam.public_registration) && (
               <Button variant="outline" size="sm" onClick={() => shareLink(exam.exam_name, `Register for ${exam.exam_name} on ${longDate(exam.exam_date)}`, `${PORTAL_SITE}/exam/${exam.id}/register`)}><Share2 className="mr-1.5 h-4 w-4" />Share registration link</Button>
             )}
+            {canSendToApp(exam) && <Button variant="outline" size="sm" onClick={() => setSending(true)}><Smartphone className="mr-1.5 h-4 w-4" />Send to RKB app</Button>}
             <DownloadPaper examId={exam.id} size="sm" />
             <Button variant="outline" size="sm" onClick={() => setCopying(true)}><Copy className="mr-1.5 h-4 w-4" />Copy exam</Button>
             <Button asChild size="sm"><Link to={`/admin/exams/${id}/edit`}><Edit className="mr-1.5 h-4 w-4" />Edit Exam</Link></Button>
@@ -196,6 +200,7 @@ const ExamDetail = () => {
           </CardContent>
         </Card>
       </div>
+      {sending && <SendToApp exam={exam} onClose={() => setSending(false)} onSent={() => { setSending(false); setReload((n) => n + 1); }} />}
       <QuickExam open={copying} onClose={() => setCopying(false)} copy={exam} />
     </AdminLayout>
   );

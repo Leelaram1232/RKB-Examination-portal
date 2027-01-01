@@ -1,5 +1,5 @@
 // deno-lint-ignore-file no-explicit-any
-import { buildResultRows, examWindow, redeemLaunch, studentStates } from "../supabase/functions/_shared/appConnection.ts";
+import { buildResultRows, examWindow, listFreeExams, redeemLaunch, sendToApp, studentStates } from "../supabase/functions/_shared/appConnection.ts";
 import { checkBridge, signBridge } from "../supabase/functions/_shared/bridge.ts";
 
 const eq = (a: unknown, b: unknown, m: string) => {
@@ -55,4 +55,27 @@ Deno.test("app button: which exams a student handed in, without changing anythin
   } };
   eq(await studentStates(db, "s1", ["t1", "t2", "t3", "t4"]), { ok: true, states: { t1: "submitted", t2: "started", t3: "started" } }, "states");
   eq(await studentStates(db, "s1", ["t8"]), { ok: true, states: {} }, "unknown test");
+});
+
+const oneTable = (rows: any[]) => ({ from: () => { const q: any = { select: () => q, eq: (k: string, v: any) => { rows = rows.filter((r) => r[k] === v); return q; }, gte: () => q, order: () => q, limit: () => q, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (f: any) => f({ data: rows, error: null }) }; return q; } });
+const NOW = Date.parse("2027-01-01T10:00:00+05:30");
+const ex = (id: string, more = {}) => ({ id, exam_code: "C", exam_name: " " + id, exam_date: "2027-01-05", exam_time: "09:00:00", duration_minutes: 180, total_marks: 300, is_active: true, results_published: false, app_test_id: null, ...more });
+
+Deno.test("exams for an app test: the free ones, and why the others are not", async () => {
+  const r = await listFreeExams(oneTable([ex("free"), ex("linked", { app_test_id: "t" }), ex("out", { results_published: true }), ex("past", { exam_date: "2027-01-01", exam_time: "06:00:00" }), ex("now", { exam_date: "2027-01-01", exam_time: "09:00:00" }), ex("off", { is_active: false })]), NOW);
+  eq(r.exams.map((e: any) => [e.id, e.name, e.time]), [["free", "free", "09:00"], ["now", "now", "09:00"]], "free");
+  eq(r.others.map((e: any) => [e.id, e.why]), [["linked", "connected"], ["out", "published"], ["past", "over"], ["off", "closed"]], "others");
+});
+
+Deno.test("send to the app: refused before the app is asked, otherwise signed with the exam's details", async () => {
+  const old = globalThis.fetch, sent: any[] = [];
+  globalThis.fetch = ((_: string, o: any) => { sent.push(JSON.parse(o.body)); return Promise.resolve(new Response(JSON.stringify({ ok: true, students: 2 }))); }) as any;
+  try {
+    const env = { url: "https://app", secret: "s".repeat(32) };
+    for (const bad of [{ app_test_id: "t" }, { results_published: true }, { exam_date: "2026-12-01" }, { is_active: false }]) eq((await sendToApp(oneTable([ex("e", bad)]), "e", { batch: "All" }, true, env, NOW)).ok, false, JSON.stringify(bad));
+    eq((await sendToApp(oneTable([]), "e", { batch: "All" }, true, env, NOW)).ok, false, "unknown exam");
+    eq(sent, [], "nothing sent");
+    eq(await sendToApp(oneTable([ex("e")]), "e", { batch: "NEET" }, false, env, NOW), { ok: true, students: 2 }, "reply");
+    eq([sent[0].action, sent[0].exam_id, sent[0].exam.time, sent[0].audience, sent[0].tell], ["create_test", "e", "09:00", { batch: "NEET" }, false], "payload");
+  } finally { globalThis.fetch = old; }
 });

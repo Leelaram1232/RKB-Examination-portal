@@ -9,11 +9,12 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { QuickExam } from '@/components/admin/QuickExam';
 import { ExamStatus } from '@/components/admin/ExamStatus';
+import { SendToApp } from '@/components/admin/SendToApp';
 import { Loading } from '@/components/Loading';
 import { useOnReturn } from '@/hooks/useOnReturn';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { tellAppExamDeleted } from '@/lib/appSync';
+import { canSendToApp, tellAppExamDeleted } from '@/lib/appSync';
 import { clock, duration, shortDate } from '@/lib/dates';
 
 interface Exam {
@@ -27,12 +28,15 @@ interface Exam {
   total_marks: number;
   registration_amount?: number | null;
   status: string;
+  results_published?: boolean | null;
+  is_active?: boolean | null;
 }
 
 const ExamList = () => {
   const [exams, setExams] = useState<Exam[] | null>(null);
   const [search, setSearch] = useState('');
   const [newExam, setNewExam] = useState<{ copy?: Exam } | null>(null);
+  const [toSend, setToSend] = useState<Exam | null>(null);
   const [toDelete, setToDelete] = useState<Exam | null>(null);
 
   const fetchExams = async () => {
@@ -93,7 +97,7 @@ const ExamList = () => {
                     <TableCell>
                       <Link to={`/admin/exams/${exam.id}`} className="font-medium underline-offset-4 hover:underline">{exam.exam_name}</Link>
                       <p className="text-xs text-muted-foreground">
-                        {exam.exam_code}
+                        {exam.exam_code}{exam.app_test_id && ' · In the RKB app'}
                         <span className="sm:hidden"> · {shortDate(exam.exam_date)}, {clock(exam.exam_time)}</span>
                       </p>
                     </TableCell>
@@ -110,6 +114,7 @@ const ExamList = () => {
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}`}>Open</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/edit`}>Edit</Link></DropdownMenuItem>
                           <DropdownMenuItem onSelect={() => setNewExam({ copy: exam })}>Copy</DropdownMenuItem>
+                          {canSendToApp(exam) && <DropdownMenuItem onSelect={() => setToSend(exam)}>Send to RKB app</DropdownMenuItem>}
                           <DropdownMenuItem asChild><Link to={`/admin/questions?exam=${exam.id}`}>Questions</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/exams/${exam.id}/sessions`}>Students writing</Link></DropdownMenuItem>
                           <DropdownMenuItem asChild><Link to={`/admin/results/${exam.id}`}>Results</Link></DropdownMenuItem>
@@ -128,6 +133,7 @@ const ExamList = () => {
         </div>
       </div>
 
+      {toSend && <SendToApp exam={toSend} onClose={() => setToSend(null)} onSent={() => { setToSend(null); void fetchExams(); }} />}
       <QuickExam open={!!newExam} copy={newExam?.copy} onClose={() => setNewExam(null)} />
 
       <AlertDialog open={!!toDelete} onOpenChange={(open) => !open && setToDelete(null)}>
