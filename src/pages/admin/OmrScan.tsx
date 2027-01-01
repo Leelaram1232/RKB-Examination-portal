@@ -4,13 +4,16 @@ import { FileUp, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { Figures } from '@/components/admin/Figures';
+import { ScanFolder } from '@/components/admin/ScanFolder';
 import { SheetView } from '@/components/admin/SheetView';
 import { Loading } from '@/components/Loading';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { alreadyRead, keepPage, loadScan, readFile, saveMarks, takeBack, type ScanData, type ScanRow } from '@/lib/omrScan';
+import { takePassedScan } from '@/lib/omrData';
 import { publishResults } from '@/lib/publishResults';
+import { useScanFolder } from '@/lib/scanFolder';
 import { cn } from '@/lib/utils';
 import { changedSince, gatherSheets, needsConfirm, savedAnswers, type Sheet } from '../../../supabase/functions/_shared/omrSheet';
 import { scoreExam, type ScoreResult } from '../../../supabase/functions/_shared/scoring';
@@ -79,22 +82,26 @@ export default function OmrScan() {
     if (alive.current) setSaving('');
   };
 
-  const add = async (files: File[]) => {
+  /** True when all pages were read. `folder`: the file was found in the scan folder, where sheets of other exams can be too. */
+  const add = async (files: File[], folder = false): Promise<boolean> => {
     const good = files.filter((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name) || f.type.startsWith('image/'));
-    if (!good.length) { toast.error('Add the PDF from your scanner, or pictures.'); return; }
-    if (reading || saving) return;
+    if (!good.length) { toast.error('Add the PDF from your scanner, or pictures.'); return false; }
+    if (reading || saving) return false;
     stop.current = false;
-    setLost([]); setReport(''); setReading({ no: 0, of: 0, name: good[0].name });
+    if (!folder) setLost([]);
+    setReport(''); setReading({ no: 0, of: 0, name: good[0].name });
     const fresh = await load(); // the paper may have been printed a moment ago
-    if (!fresh) { setReading(null); toast.error('Check your internet and try again.'); return; }
-    const rows = [...fresh.rows], count = { sheets: 0, blank: 0, again: 0, pictures: 0 }, missed: { where: string; preview: string }[] = [];
+    if (!fresh) { setReading(null); toast.error('Check your internet and try again.'); return false; }
+    const rows = [...fresh.rows], count = { sheets: 0, blank: 0, again: 0, pictures: 0, other: 0 };
+    let whole = true;
     try {
       for (const file of good) {
         await readFile(file, fresh.prints, async (page, no, of) => {
           if (!alive.current) return;
           setReading({ no, of, name: file.name });
           if (page.kind === 'blank') count.blank++;
-          else if (page.kind === 'lost') { missed.push({ where: `${good.length > 1 ? `${file.name}, page` : 'Page'} ${no}`, preview: page.preview }); setLost([...missed]); }
+          else if (page.kind === 'lost') { const where = `${folder || good.length > 1 ? `${file.name}, page` : 'Page'} ${no}`; setLost((l) => [...l.filter((x) => x.where !== where), { where, preview: page.preview }]); }
+          else if (folder && page.row.code && !fresh.prints.some((p) => p.code === page.row.code)) count.other++;
           else if (alreadyRead(rows, page.row)) count.again++;
           else {
             const kept = await keepPage(examId, page);
@@ -104,18 +111,26 @@ export default function OmrScan() {
         if (stop.current) break;
       }
     } catch (e) {
+      whole = false;
       console.error(e);
       toast.error(/password/i.test(String(e)) ? 'This PDF has a password.' : (e as Error)?.message?.startsWith('What was read') ? (e as Error).message : 'This file could not be read to the end. What was read before is kept.');
     }
-    if (!alive.current) return;
+    if (!alive.current) return false;
+    if (stop.current) whole = false;
     setReading(null);
-    setReport([`${many(count.sheets, 'new page')} read`, count.again && `${count.again} read before`, count.blank && `${many(count.blank, 'empty page')} skipped`, count.pictures && `${many(count.pictures, 'picture')} could not be kept`].filter(Boolean).join(', ') + '.');
+    setReport((folder ? `${good[0].name}: ` : '') + [`${many(count.sheets, 'new page')} read`, count.again && `${count.again} read before`, count.other && `${many(count.other, 'page')} of another exam left out`, count.blank && `${many(count.blank, 'empty page')} skipped`, count.pictures && `${many(count.pictures, 'picture')} could not be kept`].filter(Boolean).join(', ') + '.');
     const now = await load();
-    if (!now) return;
+    if (!now) return whole;
     // Clear sheets of students without a result need no click. A result that is already there is only changed on purpose.
     const confirm = new Set(now.prints.filter((p) => needsConfirm(changedSince(p, now.questions))).map((p) => p.code));
     await save(entriesOf(now).filter((e) => e.state === 'ready' && e.before === null && (accepted || !confirm.has(e.sheet.code!))).map((e) => e.sheet.student!));
+    return whole;
   };
+  const scans = useScanFolder((file) => add([file], true), !data || !!reading || !!saving || !!open || !!ask);
+  // A file that was shared with the Android app.
+  const loaded = !!data, latest = useRef(add);
+  latest.current = add;
+  useEffect(() => { const file = loaded && takePassedScan(examId); if (file) void latest.current([file]); }, [loaded, examId]);
 
   /** Shows the changed rows. Who has no sheet any more loses the marks that came from it. */
   const apply = async (rows: ScanRow[]) => {
@@ -165,13 +180,14 @@ export default function OmrScan() {
                 <p className="font-medium">{reading.no ? `Reading page ${reading.no} of ${reading.of}` : 'Opening the file...'}</p>
                 <div className="mx-auto mt-3 h-1.5 max-w-sm overflow-hidden rounded bg-muted"><div className="h-full bg-primary transition-[width] motion-reduce:transition-none" style={{ width: `${reading.of ? (reading.no / reading.of) * 100 : 0}%` }} /></div>
                 <p className="mt-2 text-sm text-muted-foreground">Keep this page open. What is read stays, even if you stop.</p>
-                <Button size="sm" variant="outline" className="mt-3" onClick={() => { stop.current = true; }}>Stop</Button>
+                <Button size="sm" variant="outline" className="mt-3" onClick={() => { stop.current = true; scans.stop(); }}>Stop</Button>
               </div>
             ) : (
               <>
                 <Button disabled={busy} onClick={() => picker.current?.click()}><FileUp className="mr-2 h-4 w-4" />Add scanned sheets</Button>
                 <p className="mt-3 text-sm text-muted-foreground">Scan all sheets into one PDF: A4, 200 dpi, grey. Then add it here or drag it onto this box. The order and the direction of the pages do not matter.</p>
-                {report && <p role="status" className="mt-2 text-sm font-medium">{report}</p>}
+                {report && <p role="status" className="mt-2 break-words text-sm font-medium">{report}</p>}
+                <ScanFolder folder={scans} disabled={busy} />
               </>
             )}
             <input ref={picker} type="file" multiple accept="application/pdf,image/jpeg,image/png" className="hidden" aria-label="Scanned sheets" onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length) void add(files); }} />
@@ -183,6 +199,7 @@ export default function OmrScan() {
             <p className="font-medium">{many(lost.length, 'page')} could not be read. Scan {lost.length === 1 ? 'it' : 'them'} again.</p>
             <p className="mt-1">The black squares in all four corners must be on the scan.</p>
             <ul className="mt-3 flex flex-wrap gap-3">{lost.slice(0, 12).map((l) => <li key={l.where} className="w-28"><img src={l.preview} alt="" className="w-full rounded border bg-white" /><span className="block break-words text-xs">{l.where}</span></li>)}</ul>
+            <Button size="sm" variant="outline" className="mt-3" onClick={() => setLost([])}>Clear this list</Button>
           </section>
         )}
 

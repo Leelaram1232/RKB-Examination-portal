@@ -35,3 +35,23 @@ export function chosenStudents(o: Pick<PaperOptions, 'who' | 'picked' | 'names'>
   const ids = new Set(o.picked);
   return o.who === 'names' ? typedNames(o.names) : o.who === 'none' ? [] : all.filter((s) => o.who === 'all' || (o.who === 'pick' ? ids.has(s.id) : s.app === (o.who === 'app')));
 }
+
+/** Exams with printed OMR sheets, the last printed one first. */
+export async function examsWithSheets(): Promise<{ id: string; exam_name: string; exam_date: string }[]> {
+  const made = await prints().select('exam_id, created_at').order('created_at', { ascending: false }).limit(300);
+  if (made.error) throw made.error;
+  const ids = [...new Set<string>((made.data ?? []).map((p: { exam_id: string }) => p.exam_id))].slice(0, 40);
+  if (!ids.length) return [];
+  const { data, error } = await supabase.from('exams').select('id, exam_name, exam_date').in('id', ids);
+  if (error) throw error;
+  return (data ?? []).sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+}
+
+// A file that was shared with the Android app, on its way to the scan page of its exam.
+let passed: { exam: string; file: File } | null = null;
+export const passScan = (exam: string, file: File) => { passed = { exam, file }; };
+export const takePassedScan = (exam: string) => {
+  const file = passed?.exam === exam ? passed.file : null;
+  passed = null;
+  return file;
+};

@@ -7,6 +7,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { AdminLayout } from '@/components/admin/AdminLayout';
 import { CandidateCard } from '@/components/admin/CandidateCard';
 import { ChatText } from '@/components/admin/ChatText';
+import { SharedFile } from '@/components/admin/SharedFile';
 import { StoppedReading, UndoBar, type Undo } from '@/components/admin/StoppedReading';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -419,10 +420,11 @@ export default function AIQuestionAssistant() {
   };
   // A paper shared from WhatsApp, Drive or Files to the Android app.
   const shared = params.has('shared');
+  const [arrived, setArrived] = useState<File | null>(null);
   useEffect(() => {
     if (!shared) return;
     setParams((p) => { p.delete('shared'); return p; }, { replace: true });
-    takeSharedFile().then((f) => attach(f ?? undefined)).catch((e) => toast.error(e.message));
+    takeSharedFile().then(setArrived).catch((e) => toast.error(e.message));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each shared file
   }, [shared]);
 
@@ -612,6 +614,7 @@ export default function AIQuestionAssistant() {
           </section>
         </div>
       </div>
+      {arrived && <SharedFile file={arrived} onClose={() => setArrived(null)} onQuestions={() => { attach(arrived); setArrived(null); }} />}
       {halted && (
         <StoppedReading count={halted.made.length} notRead={halted.notRead} onKeep={() => settle(true)} onDiscard={() => settle(false)}
           onContinue={() => { setHalted(null); run(halted.all, halted.file); }} />
