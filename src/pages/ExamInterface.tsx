@@ -164,6 +164,7 @@ export default function ExamInterface() {
   const [watched, setWatched] = useState(false);
   const [camera, setCamera] = useState<MediaStream | null>(null);
   const [screen, setScreen] = useState<MediaStream | null>(null);
+  const [microphone, setMicrophone] = useState<MediaStream | null>(null);
   const [messages, setMessages] = useState<{ id: string; body: string }[]>([]);
   const readIds = useRef(new Set<string>());
   const frames = useRef<Frames>({});
@@ -220,7 +221,7 @@ export default function ExamInterface() {
   }, [leave, toast]);
 
   useLiveVideo(watched, session?.exam?.id, session?.session_id, camera, screen);
-  const { keep: keepClip, over: leaveOver } = useWarningClips(!!session?.exam?.record_clips, session?.session_id, camera, screen);
+  const { keep: keepClip, over: leaveOver } = useWarningClips(!!session?.exam?.record_clips, session?.session_id, camera, screen, microphone);
   const { record: send, ended, markRead } = useExamPulse(session?.session_id, frames, handleState);
 
   const readMessage = () => {
@@ -954,6 +955,7 @@ export default function ExamInterface() {
           <AudioMonitor
             onViolation={handleAudioViolation}
             paused={isBlocked || isSubmitting}
+            onStream={setMicrophone}
           />
         )}
 

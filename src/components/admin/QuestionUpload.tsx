@@ -1,9 +1,10 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { useExamMarks } from '@/hooks/useExamMarks';
 import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
+import { fillQuestions, filledText, fromFile, isOpen } from '@/lib/fillQuestions';
 import { StoppedReading, UndoBar, type Undo } from '@/components/admin/StoppedReading';
 import { StorageImage } from '@/lib/storageUrl';
-import { Upload, FileImage, FileText, Loader2, Check, Save, Edit, Trash2, AlertTriangle, CheckCircle, HelpCircle, StopCircle, Image } from 'lucide-react';
+import { Upload, FileImage, FileText, Loader2, Check, Save, Edit, Trash2, AlertTriangle, CheckCircle, HelpCircle, StopCircle, Image, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -66,6 +67,42 @@ interface ExtractedQuestion {
   /** Pictures used as options */
   option_images?: Partial<Record<'A' | 'B' | 'C' | 'D', string>>;
   selected?: boolean;
+  /** What an AI filled in, in words. */
+  by_ai?: string;
+  needs_review?: boolean;
+}
+
+type Read = OcrQuestion & Partial<ExtractedQuestion>;
+const asRead = (q: ExtractedQuestion) => q as Read;
+const statsOf = (list: ExtractedQuestion[]) => ({
+  total: list.length,
+  withAnswers: list.filter((q) => (q.question_type === 'MCQ' ? q.correct_option : q.correct_answer)).length,
+  flagged: list.filter((q) => (q.confidence_score || 0) > 0 && (q.confidence_score || 0) < 0.7).length,
+  withImages: list.filter((q) => q.has_image).length,
+});
+
+/** AI fills in the answers and options that could not be read. The teacher sees which ones. */
+async function fillIn(questions: Read[], stopped: () => boolean, onStatus: (text: string) => void) {
+  const list = questions.map((q) => fromFile(q, 'file', 0)), open = list.filter(isOpen);
+  if (!open.length) return { questions, text: '' };
+  const now = new Map(list.map((c) => [c.id, c]));
+  const done = await fillQuestions(open.map((c) => c.id), { stopped, onStatus, get: (id) => now.get(id), update: (id, change) => now.set(id, { ...now.get(id)!, ...change }) });
+  return {
+    text: filledText(done, stopped()),
+    questions: questions.map((q, i): Read => {
+      const c = now.get(list[i].id)!;
+      if (!done.ids.includes(c.id)) return q;
+      const agrees = c.check.status === 'agrees', answered = !list[i].correctOption && !list[i].correctAnswer;
+      return {
+        ...q, option_a: c.optionA, option_b: c.optionB, option_c: c.optionC, option_d: c.optionD,
+        correct_option: (c.correctOption || null) as OcrQuestion['correct_option'],
+        correct_answer: c.correctAnswer || (q.question_type === 'MATCH_COLUMN' ? c.correctOption : '') || null,
+        confidence_score: agrees ? 0.9 : c.check.status === 'unchecked' ? 0.5 : 0.4,
+        by_ai: [c.optionsByAi && `option ${c.optionsByAi}`, answered && 'answer'].filter(Boolean).join(' and '),
+        needs_review: !agrees || !!c.optionsByAi,
+      };
+    }),
+  };
 }
 
 interface QuestionUploadProps {
@@ -122,14 +159,9 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
   const [halted, setHalted] = useState<{ questions: OcrQuestion[]; notRead: number[]; file: File } | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
 
-  const review = useCallback((questions: OcrQuestion[]) => {
+  const review = useCallback((questions: Read[]) => {
     const mapped: ExtractedQuestion[] = questions.map((q) => ({ ...q, suggested_marks: examMarksRef.current }));
-    setExtractionStats({
-      total: mapped.length,
-      withAnswers: mapped.filter((q) => (q.question_type === 'MCQ' ? q.correct_option : q.correct_answer)).length,
-      flagged: mapped.filter((q) => (q.confidence_score || 0) > 0 && (q.confidence_score || 0) < 0.7).length,
-      withImages: mapped.filter((q) => q.has_image).length,
-    });
+    setExtractionStats(statsOf(mapped));
     setExtractedQuestions(mapped);
     setShowPreview(mapped.length > 0);
     const lost = questions.filter((q) => q.picture_failed).map((q) => q.question_number);
@@ -158,7 +190,10 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
         else toast.info('Reading stopped. No question had been read yet.');
         return;
       }
-      review(questions);
+      // A page that could not be read may be the answer key.
+      const filled = failedPages.length ? { questions, text: '' } : await fillIn(questions, () => !!abortControllerRef.current?.signal.aborted, setOcrMessage);
+      review(filled.questions);
+      if (filled.text) toast.info(filled.text, { duration: 12000 });
       setProgress(100);
 
       if (questions.length === 0) toast.error('No questions were found in this file.');
@@ -174,6 +209,29 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
       setOcrMessage(null);
     }
   }, [examId, review]);
+
+  const [filling, setFilling] = useState('');
+  const openCount = extractedQuestions.filter((q) => isOpen(fromFile(asRead(q), 'file', 0))).length;
+  /** For the questions that are in the list already. */
+  const fillMissing = async () => {
+    const before = extractedQuestions;
+    abortControllerRef.current = new AbortController();
+    setFilling('Starting');
+    try {
+      const filled = await fillIn(before.map(asRead), () => !!abortControllerRef.current?.signal.aborted, setFilling);
+      // A question that was changed or removed meanwhile stays as it is.
+      setExtractedQuestions((list) => {
+        const next = list.map((q) => { const i = before.indexOf(q); return i < 0 ? q : { ...q, ...filled.questions[i] }; });
+        setExtractionStats(statsOf(next));
+        return next;
+      });
+      toast.info(filled.text, { duration: 12000 });
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setFilling('');
+    }
+  };
 
   /** The answer to "save the questions already read?" */
   const settle = (keep: boolean) => {
@@ -286,6 +344,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
         section_name: q.section_name || 'General',
         marks: q.suggested_marks || examMarks,
         image_url: q.image_url || null,
+        ...(selectedQuestions.some((x) => x.needs_review) ? { needs_review: !!q.needs_review } : {}),
       }));
 
       const { data: inserted, error } = await supabase.from('questions').insert(questionsToInsert).select('id, question_number');
@@ -380,9 +439,17 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
               </strong>
             </div>
           </div>
+          {(openCount > 0 || filling) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded border bg-muted/40 p-3 text-sm" role="status">
+              <span>{filling || `${openCount} question${openCount === 1 ? ' has' : 's have'} no answer or missing options.`}</span>
+              {filling
+                ? <Button size="sm" variant="outline" onClick={handleCancel}><StopCircle className="mr-1.5 h-4 w-4" />Stop</Button>
+                : <Button size="sm" disabled={isImporting} onClick={() => void fillMissing()}><Sparkles className="mr-1.5 h-4 w-4" />Fill missing with AI ({openCount})</Button>}
+            </div>
+          )}
 
           <div className="max-h-[500px] overflow-y-auto border rounded-lg">
-            <Table fold="list">
+            <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12">Select</TableHead>
@@ -427,6 +494,7 @@ export function QuestionUpload({ examId, onQuestionsImported }: QuestionUploadPr
                           <div className="truncate">
                             <MathRenderer content={question.question_text} />
                           </div>
+                          {question.by_ai && <p className="mt-1 text-xs text-warning">By AI: {question.by_ai}. Compare with the paper.</p>}
                         </TableCell>
                         <TableCell>{question.section_name}</TableCell>
                         <TableCell>

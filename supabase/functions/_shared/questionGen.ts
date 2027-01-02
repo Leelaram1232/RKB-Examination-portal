@@ -172,6 +172,43 @@ export function solveInput(questions: any[]): string {
   ].filter(Boolean).join('\n')).join('\n\n---\n\n');
 }
 
+/** Options that could not be read in a printed paper. */
+export const COMPLETE_PROMPT = `Questions were read from a printed exam paper, and some options could not be read. Write the missing ones.
+Return ONLY JSON: {"results":[{"n":number,"options":[string,string,string,string],"answer":string,"confidence":number,"note":string}]}
+- Solve the question first, carefully, and check the working once more.
+- "options" is A, B, C, D in this order. Copy every option that is given exactly as it is. Write only those marked MISSING. [?] inside an option is a part that could not be read: write the whole option.
+- Exactly one option is correct. Is a given option correct, every missing one is a wrong answer a student gets by a typical mistake. Is none of them correct, one missing option is the correct answer.
+- When "printed answer" is given, that letter is the correct option.
+- New options have the same form, units and length as the given ones. No two options mean the same. Mathematics in LaTeX inside $...$.
+- "answer" is the letter of the correct option.
+- If the question is unclear, or needs a picture or data that is not there: "confidence" below 0.5 and say why in "note" (at most 25 words). Otherwise "confidence" is how sure you are of the answer, 0 to 1.`;
+
+export const optionRead = (o: unknown) => { const t = String(o ?? '').trim(); return t && !t.includes('[?]') ? t : ''; };
+
+export function completeInput(questions: any[]): string {
+  return questions.slice(0, MAX_WRITE).map((q, i) => [
+    `n: ${i + 1}`,
+    `question: ${String(q.question_text ?? '').slice(0, 5000)}`,
+    ...'ABCD'.split('').map((l, k) => { const o = clip(q.options?.[k], 1000); return `${l}) ${optionRead(o) || (o ? `MISSING, read as: ${o}` : 'MISSING')}`; }),
+    /^[A-D]$/.test(q.key) ? `printed answer: ${q.key}` : '',
+  ].filter(Boolean).join('\n')).join('\n\n---\n\n');
+}
+
+/** What was read on the paper always stays. Null options: nothing usable came back. */
+export function cleanCompleted(raw: any, questions: any[]): { options: string[] | null; answer: string | null; confidence: number; note: string }[] {
+  const byN = new Map((Array.isArray(raw?.results) ? raw.results : []).map((x: any) => [Number(x?.n), x]));
+  return questions.map((q, i) => {
+    const r: any = byN.get(i + 1), note = clip(r?.note, 300), none = { options: null, answer: null, confidence: 0, note };
+    const options = [0, 1, 2, 3].map((k) => optionRead(q.options?.[k]) || optionRead(clip(r?.options?.[k], 1000)).replace(/^\(?[A-D][).]\s+/, ''));
+    const answer = String(r?.answer ?? '').toUpperCase().match(/\b[A-D]\b/)?.[0] ?? null;
+    const confidence = Math.max(0, Math.min(1, Number(r?.confidence) || 0));
+    if (!answer || confidence < 0.5 || options.some((o) => !o)) return none;
+    if (new Set(options.map((o) => o.replace(/[\s$]+/g, '').toLowerCase())).size < 4) return { ...none, note: 'The AI wrote the same option twice.' };
+    if (/^[A-D]$/.test(q.key) && q.key !== answer) return { ...none, note: `The AI gets ${answer}, the paper says ${q.key}.` };
+    return { options, answer, confidence, note };
+  });
+}
+
 /** Draws the diagram of one question that is already written. */
 export function drawPrompt(q: any, wish: string): { system: string; user: string } {
   const system = `You draw the figure for one exam question. Return ONLY JSON: {"figure":object|null,"picture":string|null}

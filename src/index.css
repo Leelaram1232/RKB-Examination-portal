@@ -218,6 +218,8 @@
   .fold-table[data-folded] tbody td:not([data-label]):has(> button, > a) > * { margin: 0; }
   /* The tick box sits in the corner, beside the title */
   .fold-table[data-folded] tbody td:has(> [role='checkbox'], > div:only-child > [role='checkbox']) { position: absolute; right: 0; top: 0; z-index: 1; padding: 0.75rem; }
+  .fold-table[data-folded] tbody td:has(> [role='checkbox']) { display: block; }
+  .fold-table[data-folded] tbody td:has(> [role='checkbox'])::before { display: none; }
   .fold-table[data-folded] tbody td:has(> div > [role='checkbox']) { padding: 0 0.75rem; }
   .fold-table[data-folded] tbody td[data-title] { order: -1; padding-right: 2.75rem; }
   /* Not inside a formula: KaTeX sets where a line may break itself, and falls apart into single letters without that. */

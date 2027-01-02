@@ -14,9 +14,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { useExamMarks } from '@/hooks/useExamMarks';
-import { askAi, checkAnswers, CHECK_BATCH, drawAgain, findAnswers, dbType, needsPicture, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
+import { askAi, checkAnswers, checkBatches, drawAgain, dbType, needsPicture, newId, readyToSave, toCandidate, type Candidate } from '@/lib/aiQuestions';
 import { pagesNamed, wantsAnswers, wishFor } from '@/lib/chatWishes';
 import { changed, copies, isEdit, placesFor } from '@/lib/editedQuestions';
+import { fillQuestions, filledText, fromFile, isOpen, problems } from '@/lib/fillQuestions';
 import { extractQuestionsAccurate, pageList, type OcrQuestion } from '@/lib/pdfOcr';
 import { questionProblems } from '@/lib/questionProblems';
 import { saveQuestions, type QuestionToSave } from '@/lib/saveQuestions';
@@ -42,28 +43,6 @@ const sameSubject = (a: string, b: string) => a.trim().slice(0, 4).toLowerCase()
 const answerOf = (c: Candidate) => c.correctOption || c.correctAnswer || '';
 // Newer than the generated types.
 const history = () => supabase.from('ai_chat_history' as never) as unknown as ReturnType<typeof supabase.from>;
-
-function problems(c: Candidate): Pick<Candidate, 'isValid' | 'errors'> {
-  const errors = questionProblems({
-    type: dbType(c) === 'NUMERICAL' ? 'FILL_BLANK' : dbType(c), text: c.questionText, options: [c.optionA, c.optionB, c.optionC, c.optionD], key: answerOf(c),
-    pictures: [c.optionAImage && 'A', c.optionBImage && 'B', c.optionCImage && 'C', c.optionDImage && 'D'].filter(Boolean) as string[],
-  });
-  return { errors, isValid: !errors.length };
-}
-
-function fromFile(q: OcrQuestion, file: string, marks: number): Candidate {
-  const c: Candidate = {
-    id: newId(), questionNumber: q.question_number, questionText: q.question_text, sectionName: q.section_name || 'General',
-    optionA: q.option_a ?? '', optionB: q.option_b ?? '', optionC: q.option_c ?? '', optionD: q.option_d ?? '',
-    optionAImage: q.option_images?.A, optionBImage: q.option_images?.B, optionCImage: q.option_images?.C, optionDImage: q.option_images?.D,
-    questionType: q.question_type === 'NUMERICAL' ? 'FILL_BLANK' : q.question_type, correctOption: q.correct_option ?? '', correctAnswer: q.correct_answer,
-    marks, negativeMarks: 0, isValid: true, errors: [], hasLatex: true, imageUrl: q.image_url, solution: q.solution_text,
-    figure: null, figureFailed: q.picture_failed, writer: '', selected: false, check: { status: 'unchecked' }, from: file,
-    unclear: q.read_confidence < 0.7 || [q.question_text, q.option_a, q.option_b, q.option_c, q.option_d].some((t) => t?.includes('[?]')),
-  };
-  const p = problems(c);
-  return { ...c, ...p, selected: p.isValid && !c.figureFailed };
-}
 
 const draftKey = (exam: string) => `rkb-chat-questions:${exam}`;
 function loadDraft(exam: string): Candidate[] {
@@ -190,14 +169,14 @@ export default function AIQuestionAssistant() {
   const waiting = (seconds: number) => setStatus(`The free AI is busy. Trying again in ${seconds} s`);
 
   const check = async (ids: string[]) => {
-    // Questions from the same AI go together, so the other one checks them.
-    const writer = (id: string) => listNow.current.find((c) => c.id === id)?.writer ?? '';
-    ids = [...ids].sort((a, b) => writer(a).localeCompare(writer(b)));
-    for (let i = 0; i < ids.length && !stopped(); i += CHECK_BATCH) {
-      const batch = listNow.current.filter((c) => ids.slice(i, i + CHECK_BATCH).includes(c.id));
+    let i = 0;
+    for (const group of checkBatches(listNow.current.filter((c) => ids.includes(c.id)))) {
+      if (stopped()) return;
+      const batch = listNow.current.filter((c) => group.includes(c.id));
       if (!batch.length) continue;
       batch.forEach((c) => patch(c.id, { check: { status: 'checking' } }));
       setStatus(`A second AI is solving them: ${i} of ${ids.length} checked`);
+      i += batch.length;
       try {
         const checks = await checkAnswers(batch, stopped, waiting);
         batch.forEach((c, k) => {
@@ -211,45 +190,25 @@ export default function AIQuestionAssistant() {
     }
   };
 
-  /** An AI fills in the answers of the questions that have none. Gives the sentence for the chat. */
-  const solveOpen = async (ids: string[]): Promise<string> => {
-    const open = listNow.current.filter((c) => ids.includes(c.id) && !answerOf(c));
+  /** AI fills in missing options and answers, and a second AI checks them. Gives the sentence for the chat. */
+  const fill = async (ids: string[], undoable = true): Promise<string> => {
+    const open = listNow.current.filter((c) => ids.includes(c.id) && isOpen(c));
     if (!open.length) return 'Every one of these questions already has an answer. Tick them and press "Check answers" to have them checked.';
     const before = new Map(open.map((c) => [c.id, c]));
-    const filled = new Set<string>();
-    let error = '';
-    let failed = 0;
-    for (let i = 0; i < open.length && !stopped() && failed < 2; i += CHECK_BATCH) {
-      const batch = open.slice(i, i + CHECK_BATCH);
-      setStatus(`Finding answers: ${i} of ${open.length} done`);
-      try {
-        const found = await findAnswers(batch, stopped, waiting);
-        batch.forEach((c, k) => {
-          const now = listNow.current.find((x) => x.id === c.id);
-          if (!now || answerOf(now)) return; // removed or answered meanwhile
-          const next = { ...now, ...found[k] };
-          const p = problems(next);
-          patch(c.id, { ...found[k], ...p, selected: p.isValid && !now.figureFailed });
-          if (answerOf(next)) filled.add(c.id);
-        });
-        failed = 0;
-      } catch (e) {
-        error = (e as Error).message;
-        failed++;
-      }
-    }
-    if (filled.size) {
-      setUndo({ text: `Answers filled in for ${plural(filled.size)}.`, run: () => {
-        setList((l) => l.map((c) => (filled.has(c.id) ? before.get(c.id)! : c)));
+    const done = await fillQuestions(open.map((c) => c.id), {
+      stopped, onStatus: setStatus, get: (id) => listNow.current.find((c) => c.id === id),
+      update: (id, change) => {
+        const next = { ...listNow.current.find((c) => c.id === id)!, ...change }, p = problems(next);
+        patch(id, { ...change, ...p, selected: p.isValid && !next.figureFailed && (!next.writer || next.check.status === 'agrees') });
+      },
+    });
+    if (undoable && done.ids.length) {
+      setUndo({ text: `AI filled in ${plural(done.ids.length)}.`, run: () => {
+        setList((l) => l.map((c) => (done.ids.includes(c.id) ? before.get(c.id)! : c)));
         setUndo(null);
       } });
     }
-    const left = open.length - filled.size;
-    return [
-      `I filled in the answer of ${plural(filled.size)}.`,
-      left ? `${plural(left)} still ${left === 1 ? 'has' : 'have'} none${stopped() ? ', because you stopped it' : error ? ` (${error})` : '. I was not sure about them, for example because of a picture I cannot see'}.` : '',
-      filled.size ? 'These answers come from one AI only. Press "Check answers" so a second AI solves them too, and read the ones that differ.' : '',
-    ].filter(Boolean).join('\n');
+    return filledText(done, stopped());
   };
 
   /** Puts new questions in the list and changed ones in their place. `numbered` is the list the AI was shown. Returns their ids. */
@@ -287,18 +246,23 @@ export default function AIQuestionAssistant() {
       return all;
     }
     add(made, f.name);
-    const open = made.filter((c) => !c.isValid).length;
+    const open = made.filter(isOpen), hard = made.filter((c) => !c.isValid && !isOpen(c)).length;
     const lost = made.filter((c) => c.figureFailed).length;
     const reply = [
       made.length ? `I read ${plural(made.length)} from the file. They are in the list.` : `I found no questions in the file.`,
-      open ? `${plural(open)} ${open === 1 ? 'is' : 'are'} not complete, mostly without an answer. Press "Find missing answers" above the list, or write "answer all questions".` : '',
+      open.length ? `${plural(open.length)} ${open.length === 1 ? 'has' : 'have'} no readable answer or options. ${failedPages.length ? 'The answers may be on the page that could not be read, so read that page first. AI can fill in the rest: press "Fill missing with AI".' : 'AI is filling them in now. Press Stop if you want to do it yourself.'}` : '',
+      hard ? `${plural(hard)} ${hard === 1 ? 'needs' : 'need'} a look: a part could not be read.` : '',
       lost ? `The picture of ${plural(lost)} could not be stored. Look for "Needs a picture".` : '',
       failedPages.length ? `Page ${failedPages.join(', ')} could not be read${failedReason ? ` (${failedReason})` : ''}. Attach the same file again and only those pages are read.` : '',
     ].filter(Boolean).join('\n');
     const next: Message[] = [...all, { role: 'assistant', content: reply }];
     setMessages(next);
     await remember(next);
-    return next;
+    if (!open.length || failedPages.length) return next;
+    const after: Message[] = [...next, { role: 'assistant', content: await fill(open.map((c) => c.id), false) }];
+    setMessages(after);
+    await remember(after);
+    return after;
   };
 
   /** The answer to "save the questions already read?" */
@@ -383,7 +347,7 @@ export default function AIQuestionAssistant() {
     const ids = asked === 'all' ? among ?? list.map((c) => c.id) : asked.map((n) => list[n - 1]?.id).filter(Boolean);
     // One question that has an answer: the chat explains it.
     if (!ids.length || (asked !== 'all' && !list.some((c) => ids.includes(c.id) && !answerOf(c)))) return false;
-    say(before, await solveOpen(ids));
+    say(before, await fill(ids));
     return true;
   };
 
@@ -394,7 +358,7 @@ export default function AIQuestionAssistant() {
       const old = new Set(listNow.current.map((c) => c.id));
       const read = await readFile(f, words, all);
       const wish = wishFor(words);
-      if (!wish || stopped()) return;
+      if (!wish || stopped() || wantsAnswers(wish) === 'all') return; // the answers are filled in already
       const made = listNow.current.filter((c) => !old.has(c.id)).map((c) => c.id);
       if (!(await answerInChat(wish, read, made))) await talk(read, [...read, { role: 'user', content: wish }]);
     } else if (!(await answerInChat(text, all))) await talk(all);
@@ -432,7 +396,8 @@ export default function AIQuestionAssistant() {
   const ready = chosen.filter((c) => c.isValid);
   // The buttons work on the ticked questions, or on the whole list when none is ticked.
   const scope = chosen.length ? chosen : list;
-  const noAnswer = scope.filter((c) => !answerOf(c));
+  // Questions with something missing are mostly not ticked, so without a ticked one it is about all of them.
+  const openTicked = chosen.filter(isOpen), open = openTicked.length ? openTicked : list.filter(isOpen);
   const toCheck = scope.filter((c) => c.isValid && c.check.status !== 'agrees');
   const twice = copies(list);
   const merge = () => {
@@ -498,7 +463,7 @@ export default function AIQuestionAssistant() {
         </div>
 
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
-          <section aria-label="Chat" className="flex h-[70dvh] min-h-[26rem] flex-col rounded border bg-card lg:sticky lg:top-4 lg:h-[calc(100dvh-15rem)]">
+          <section aria-label="Chat" className={`flex flex-col rounded border bg-card lg:sticky lg:top-4 lg:h-[calc(100dvh-15rem)] lg:min-h-[26rem] ${list.length ? 'h-[60dvh] min-h-[22rem] md:h-[42dvh]' : 'h-[70dvh] min-h-[26rem]'}`}>
             <div className="flex items-center justify-between border-b px-4 py-2">
               <h2 className="font-semibold">Chat</h2>
               <Button variant="ghost" size="sm" onClick={newChat} disabled={busy || !messages.length}>New chat</Button>
@@ -572,8 +537,8 @@ export default function AIQuestionAssistant() {
                  </div>
                  <div className="flex flex-wrap items-center gap-2 border-t pt-3">
                   <span className="text-sm text-muted-foreground">{chosen.length ? `${chosen.length} ticked:` : 'All:'}</span>
-                  <Button variant="outline" size="sm" disabled={busy || saving || !noAnswer.length} onClick={() => work(async () => say(messages, await solveOpen(noAnswer.map((c) => c.id))))}>
-                    <Sparkles className="mr-1.5 h-4 w-4" />Find missing answers ({noAnswer.length})
+                  <Button variant={open.length ? 'default' : 'outline'} size="sm" title="AI fills in missing options and answers, and a second AI checks them" disabled={busy || saving || !open.length} onClick={() => work(async () => say(messages, await fill(open.map((c) => c.id))))}>
+                    <Sparkles className="mr-1.5 h-4 w-4" />Fill missing with AI ({open.length})
                   </Button>
                   <Button variant="outline" size="sm" disabled={busy || saving || !toCheck.length} onClick={() => work(() => check(toCheck.map((c) => c.id)))}>
                     <CheckCircle2 className="mr-1.5 h-4 w-4" />Check answers ({toCheck.length})

@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- untyped JSON */
 import { requireAdmin } from '../_shared/auth.ts';
 import { askJson, searchWeb } from '../_shared/ai.ts';
-import { cleanGenerated, drawPrompt, MAX_WRITE, researchPrompt, SOLVE_PROMPT, solveInput, writePrompt, type WriteRequest } from '../_shared/questionGen.ts';
+import { cleanCompleted, cleanGenerated, COMPLETE_PROMPT, completeInput, drawPrompt, MAX_WRITE, researchPrompt, SOLVE_PROMPT, solveInput, writePrompt, type WriteRequest } from '../_shared/questionGen.ts';
 import { readVote } from '../_shared/verify.ts';
 import { TYPE_NAMES } from '../_shared/examFormats.ts';
 
@@ -12,6 +12,7 @@ import { TYPE_NAMES } from '../_shared/examFormats.ts';
  * action "research": notes from the web on what the exam asks (optional; Groq's own web search).
  * action "write":    writes up to 3 questions with answer, solution and figure or table data.
  * action "draw":     draws the diagram of one question again, or says what a picture of it has to show.
+ * action "complete": writes options that could not be read in a paper, and says which one is correct.
  * action "check":    solves questions WITHOUT being given the answer, using the other AI than the one that wrote them.
  *
  * Problems come back as { success: false, busy, error } with status 200, so the page can show the reason.
@@ -51,6 +52,13 @@ Deno.serve(async (req) => {
       const { system, user } = drawPrompt(body.question, String(body.wish ?? ''));
       const { data, model } = await askJson(system, user, { order: ['groq', 'gemini'], temperature: 0.3 });
       return json({ success: true, model, figure: data?.figure ?? null, picture: typeof data?.picture === 'string' ? data.picture.slice(0, 900) : '' });
+    }
+
+    if (body.action === 'complete') {
+      const questions = Array.isArray(body.questions) ? body.questions.slice(0, MAX_WRITE) : [];
+      if (!questions.length) return json({ success: false, error: 'No questions to complete' });
+      const { data, model } = await askJson(COMPLETE_PROMPT, completeInput(questions), { order: ['gemini', 'groq'] });
+      return json({ success: true, model, results: cleanCompleted(data, questions) });
     }
 
     if (body.action === 'check') {

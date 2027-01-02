@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useForm } from 'react-hook-form';
+import { useForm, type UseFormReturn } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { Loader2 } from 'lucide-react';
+import { Check, Loader2, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -104,6 +104,22 @@ const examSchema = z.object({
 });
 
 type ExamFormData = z.infer<typeof examSchema>;
+
+/** What the videos of warnings have in them, and a tap to add what is missing. */
+const ClipContents = ({ form }: { form: UseFormReturn<ExamFormData> }) => {
+  const parts = [['proctoring_enabled', 'Camera'], ['voice_monitoring_enabled', 'Sound'], ['screen_recording_enabled', 'Screen']] as const;
+  return (
+    <div className="space-y-1.5 pt-2">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="text-muted-foreground">In the videos:</span>
+        {parts.map(([name, label]) => form.watch(name)
+          ? <span key={name} className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2.5 py-0.5"><Check className="h-3.5 w-3.5 text-success" />{label}</span>
+          : <button key={name} type="button" className="inline-flex items-center gap-1 rounded-full border border-dashed px-2.5 py-0.5 text-muted-foreground hover:border-primary hover:text-foreground" onClick={() => form.setValue(name, true, { shouldDirty: true })}><Plus className="h-3.5 w-3.5" />Add {label.toLowerCase()}</button>)}
+      </div>
+      {!form.watch('proctoring_enabled') && !form.watch('screen_recording_enabled') && <p className="text-sm text-destructive">Add the camera or the screen. Without one of them there is no video.</p>}
+    </div>
+  );
+};
 
 const ExamForm = () => {
   const { id } = useParams();
@@ -1041,7 +1057,7 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel>Microphone</FormLabel>
                           <FormDescription>
-                            Detect voice/sound during exam
+                            Warns when somebody talks. With "Record warnings" on, the videos also have sound.
                           </FormDescription>
                         </div>
                         <FormControl>
@@ -1083,8 +1099,9 @@ const ExamForm = () => {
                         <div className="space-y-0.5">
                           <FormLabel>Record warnings</FormLabel>
                           <FormDescription>
-                            Saves about 20 seconds of the camera, and of the screen when it is shared, around each warning. After the student submits, the videos are mailed to the admins and deleted here. No sound. Up to 12 for each student.
+                            Only warnings and misbehaviour, never the whole exam: about 20 seconds around each one, up to 12 for each student. After the student submits, the videos are mailed to the admins and deleted here.
                           </FormDescription>
+                          {field.value && <ClipContents form={form} />}
                         </div>
                         <FormControl>
                           <Switch checked={field.value} onCheckedChange={field.onChange} />

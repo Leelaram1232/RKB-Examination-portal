@@ -7,6 +7,8 @@ interface AudioMonitorProps {
   onViolation: (type: string) => void;
   /** The exam is paused: nothing is listened to. */
   paused: boolean;
+  /** The microphone, for the videos of warnings. */
+  onStream?: (stream: MediaStream | null) => void;
 }
 
 const LOOK_MS = 500;
@@ -14,14 +16,14 @@ const SPEECH_FROM = 0.5;
 /** Only when the sound model cannot run here: much louder than the room, and for longer. */
 const LOUD_DB = -30;
 
-/** Listens for talking, not for noise. Nothing is recorded. */
-export const AudioMonitor = ({ onViolation, paused }: AudioMonitorProps) => {
+/** Listens for talking, not for noise. */
+export const AudioMonitor = ({ onViolation, paused, onStream }: AudioMonitorProps) => {
   const [microphone, setMicrophone] = useState<'starting' | 'on' | 'off'>('starting');
   const [talking, setTalking] = useState(false);
   const [round, setRound] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
-  const now = useRef({ onViolation, paused });
-  now.current = { onViolation, paused };
+  const now = useRef({ onViolation, paused, onStream });
+  now.current = { onViolation, paused, onStream };
 
   useEffect(() => {
     let stopped = false, stream: MediaStream | null = null, context: AudioContext | null = null, timer: ReturnType<typeof setInterval> | undefined;
@@ -35,8 +37,9 @@ export const AudioMonitor = ({ onViolation, paused }: AudioMonitorProps) => {
         const ears = context.createAnalyser();
         ears.fftSize = 32768;
         context.createMediaStreamSource(stream).connect(ears);
-        stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (!stopped) setMicrophone('off'); });
+        stream.getAudioTracks()[0]?.addEventListener('ended', () => { if (!stopped) { setMicrophone('off'); now.current.onStream?.(null); } });
         setMicrophone('on');
+        now.current.onStream?.(stream);
 
         import('@/lib/speechDetector').then((m) => m.createSpeechDetector())
           .then((m) => { if (stopped) m.close(); else model = m; })
@@ -68,6 +71,7 @@ export const AudioMonitor = ({ onViolation, paused }: AudioMonitorProps) => {
     })();
     return () => {
       stopped = true;
+      now.current.onStream?.(null);
       clearInterval(timer);
       stream?.getTracks().forEach((t) => t.stop());
       void context?.close().catch(() => {});

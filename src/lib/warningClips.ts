@@ -3,13 +3,16 @@ import { clipPlaces } from '@/lib/proctoring';
 
 /**
  * Short videos of warnings. The camera and the shared screen are always being recorded in the memory of this computer,
- * in pieces that overlap. A warning keeps the piece that began before it; everything else is thrown away and never sent.
+ * in pieces that overlap, with the sound of the microphone when the exam uses it. A warning keeps the piece that began before it; everything else is thrown away and never sent.
  */
 const BEFORE_MS = 10_000, AFTER_MS = 8_000;
 /** Outside the exam everything is recorded until the student is back, in videos of at most a minute. */
 const OUTSIDE_MS = 50_000, BACK_MS = 4_000, MOST_OUTSIDE = 5; // videos of one time outside
 const MOST = 12, MOST_PLAY = 4; // for one student in one exam. Playing leaves room for the warnings.
 const TYPES = ['video/mp4;codecs=avc1.42E028', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'];
+/** The same with sound. AAC first: every phone plays it. */
+const SOUND_TYPES = ['video/mp4;codecs=avc1.42E028,mp4a.40.2', 'video/mp4;codecs=avc1.42E028,opus', 'video/mp4', 'video/webm;codecs=vp8,opus', 'video/webm'];
+const SOUND_BITS = 32_000;
 
 /** Playing takes fewer of the places. Outside: goes on until `back`. */
 export type ClipReason = 'play' | 'outside';
@@ -26,21 +29,31 @@ class Loop {
   private pieces: Piece[] = [];
   private track: MediaStreamTrack;
   private timer: number;
-  constructor(stream: MediaStream, private kind: Kind, private type: string) {
+  /** `sound` is asked for each piece: the microphone may start later than the camera. */
+  constructor(private stream: MediaStream, private kind: Kind, private type: string, private soundType: string | undefined, private sound: () => MediaStreamTrack | null) {
     this.track = stream.getVideoTracks()[0].clone(); // stopping it does not stop the original
     this.next();
     this.timer = window.setInterval(() => this.next(), BEFORE_MS);
   }
+  get live() { return this.track.readyState === 'live' || this.stream.getVideoTracks()[0]?.readyState === 'live'; }
   private next() {
-    if (this.track.readyState !== 'live') return;
+    // The copy ended by itself although the camera goes on: a new copy. With sound the old pieces would go on without a picture.
+    if (this.track.readyState !== 'live') {
+      const source = this.stream.getVideoTracks()[0];
+      if (source?.readyState === 'live') this.track = source.clone();
+    }
     const now = Date.now();
     this.pieces = this.pieces.filter((p) => {
       if (p.held || now - p.since < 2 * BEFORE_MS - 500) return true;
       if (p.recorder.state !== 'inactive') p.recorder.stop();
       return false;
     });
+    if (this.track.readyState !== 'live') return;
     try {
-      const recorder = new MediaRecorder(new MediaStream([this.track]), { mimeType: this.type, videoBitsPerSecond: BITS[this.kind] });
+      const sound = this.soundType ? this.sound() : null;
+      const recorder = sound
+        ? new MediaRecorder(new MediaStream([this.track, sound]), { mimeType: this.soundType, videoBitsPerSecond: BITS[this.kind], audioBitsPerSecond: SOUND_BITS })
+        : new MediaRecorder(new MediaStream([this.track]), { mimeType: this.type, videoBitsPerSecond: BITS[this.kind] });
       const parts: Blob[] = [];
       const done = new Promise<Blob>((resolve) => {
         recorder.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
@@ -50,6 +63,11 @@ class Loop {
       recorder.start();
       this.pieces.push({ recorder, since: now, held: false, done });
     } catch (e) { console.warn('[clips] cannot record:', e); }
+  }
+  /** Begins again, now with sound. A piece that is needed goes on as it is. */
+  restart() {
+    this.pieces = this.pieces.filter((p) => { if (!p.held && p.recorder.state !== 'inactive') p.recorder.stop(); return p.held; });
+    this.next();
   }
   /** The oldest piece: it began up to 20 seconds ago. `end` tells when it is enough. */
   async take(end: Promise<void>): Promise<Blob> {
@@ -81,13 +99,30 @@ export class WarningClips {
   private endNow = () => {};
   private work = new Set<Promise<void>>();
   private type = typeof MediaRecorder === 'undefined' ? undefined : TYPES.find((t) => MediaRecorder.isTypeSupported(t));
+  /** Of the same kind of file, because both files of a warning get the same ending. */
+  private soundType = this.type && SOUND_TYPES.find((t) => t.split(';')[0] === this.type!.split(';')[0] && MediaRecorder.isTypeSupported(t));
+  private microphone: MediaStreamTrack | null = null;
 
   constructor(private session: string) {}
 
   source(kind: Kind, stream: MediaStream | null) {
     this.loops[kind]?.close();
     delete this.loops[kind];
-    if (stream?.getVideoTracks()[0]?.readyState === 'live' && this.type && !this.stopped) this.loops[kind] = new Loop(stream, kind, this.type);
+    if (stream?.getVideoTracks()[0]?.readyState === 'live' && this.type && !this.stopped) this.loops[kind] = new Loop(stream, kind, this.type, this.soundType, () => this.soundFor(kind));
+  }
+
+  /** The microphone, or null when it is off. */
+  listen(stream: MediaStream | null) {
+    const old = this.microphone;
+    this.microphone = this.stopped ? null : stream?.getAudioTracks()[0]?.clone() ?? null;
+    if (this.microphone && this.soundType) (this.loops.camera ?? this.loops.screen)?.restart();
+    // A video that is still being recorded ends first.
+    if (old) void (this.now ?? Promise.resolve()).then(() => setTimeout(() => old.stop(), 500));
+  }
+  /** One file with sound is enough: the camera, or the screen while there is no camera. */
+  private soundFor(kind: Kind) {
+    if (this.microphone?.readyState !== 'live' || (kind === 'screen' && this.loops.camera?.live)) return null;
+    return this.microphone;
   }
 
   /** Keeps what was recorded around now. A second warning during these seconds is in the same video. */
@@ -146,6 +181,7 @@ export class WarningClips {
     this.outside = null;
     this.endNow();
     (Object.keys(this.loops) as Kind[]).forEach((k) => this.source(k, null));
+    this.listen(null);
     if (!this.made) return;
     await Promise.all([...this.work]);
     await sendWaitingClips({ session_id: this.session }).catch(() => undefined); // the admin's page sends what is left

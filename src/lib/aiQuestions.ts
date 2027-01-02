@@ -26,6 +26,8 @@ export interface Candidate extends QuestionToSave {
   check: Check;
   /** Part of it could not be read clearly in the PDF. */
   unclear?: boolean;
+  /** "B, D": these options were not readable, an AI wrote them. */
+  optionsByAi?: string;
   /** Name of the exam or file it comes from. */
   from?: string;
 }
@@ -101,6 +103,13 @@ export async function findAnswers(batch: Candidate[], stopped: () => boolean, on
     if (!r || !answer || r.confidence < 0.5) return { check: { status: 'unsure', answer: r?.answer ?? null, note: r?.note || '', independent: false } };
     return { ...(type === 'NUMERICAL' || type === 'MULTI' ? { correctAnswer: answer } : { correctOption: answer }), writer: res.model, check: { status: 'unchecked' } };
   });
+}
+
+/** Ids in groups for one call each. Answers of one AI go together: the whole group is then solved by the other one. */
+export function checkBatches(list: Candidate[]): string[][] {
+  const gemini = (c: Candidate) => c.writer.startsWith('gemini');
+  return [list.filter(gemini), list.filter((c) => !gemini(c))].flatMap((group) =>
+    Array.from({ length: Math.ceil(group.length / CHECK_BATCH) }, (_, i) => group.slice(i * CHECK_BATCH, (i + 1) * CHECK_BATCH).map((c) => c.id)));
 }
 
 /** The other AI solves the questions without seeing the answers; only then are the two compared. */

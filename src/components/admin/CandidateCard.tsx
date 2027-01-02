@@ -53,7 +53,7 @@ export function CandidateCard({ question: c, number, busy, onChange, onCheck, on
         {number && <span className="font-semibold">{number}.</span>}
         {c.from && <Badge variant="secondary">From {c.from}</Badge>}
         {(!c.from || c.writer || c.check.status !== 'unchecked') && <CheckBadge check={c.check} writer={c.writer} />}
-        {c.unclear && <Badge variant="outline" className="border-warning"><AlertTriangle className="mr-1 h-3 w-3" />Hard to read: compare with the PDF</Badge>}
+        {c.unclear && <Badge variant="outline" className="border-warning"><AlertTriangle className="mr-1 h-3 w-3" />{c.optionsByAi ? `Option ${c.optionsByAi} written by AI: compare with the PDF` : 'Hard to read: compare with the PDF'}</Badge>}
         {wanted && <Badge variant="destructive">Needs a picture</Badge>}
         <div className="ml-auto flex flex-wrap gap-1">
           {usable && <Button size="sm" variant="outline" disabled={busy} onClick={fix}><Wand2 className="mr-1 h-4 w-4" />Fix: use {type === 'NUMERICAL' ? answer : letters.split('').join(', ')}</Button>}

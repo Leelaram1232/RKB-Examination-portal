@@ -25,6 +25,7 @@ interface ExamSession {
     proctoring_enabled?: boolean | null;
     screen_recording_enabled?: boolean | null;
     record_clips?: boolean;
+    voice_monitoring_enabled?: boolean | null;
     auto_submit_on_violations?: boolean | null;
   };
 }
@@ -109,8 +110,9 @@ export default function ExamInstructions() {
         'Switching tabs, opening other windows or leaving full screen. Each time is counted as a warning. If you are not back within 20 seconds your exam is paused, and only your teacher can let you continue. Too many warnings ' + (exam.auto_submit_on_violations === false ? 'pause your exam until your teacher allows it.' : 'end your exam.'),
         'Closing or reloading this page. It is recorded.',
         ...(needsCamera ? ['Moving out of the camera picture, or having another person or a phone with you. During the exam pictures of your camera are sent to your teacher, some are checked by AI, and your teacher can watch it live.', 'Playing during the exam: hand signs, making faces, laughing or moving around. It is recorded with a picture for your teacher.'] : []),
+        ...(exam.voice_monitoring_enabled ? ['Talking, or letting somebody talk near you. Your microphone listens during the exam.'] : []),
         ...(exam.screen_recording_enabled ? ['Stopping the sharing of your screen. Your teacher can see your whole screen, live and as photos, so close everything private first.'] : []),
-        ...(exam.record_clips && (needsCamera || exam.screen_recording_enabled) ? [`When there is a warning, a short video of your ${[needsCamera && 'camera', exam.screen_recording_enabled && 'screen'].filter(Boolean).join(' and ')} is saved and mailed to your teachers. While you are outside the exam it goes on until you are back. It has no sound.`] : []),
+        ...(exam.record_clips && (needsCamera || exam.screen_recording_enabled) ? [`When there is a warning, a short video of your ${[needsCamera && 'camera', exam.screen_recording_enabled && 'screen'].filter(Boolean).join(' and ')} is saved and mailed to your teachers. While you are outside the exam it goes on until you are back. ${exam.voice_monitoring_enabled ? 'It has the sound of your microphone.' : 'It has no sound.'}`] : []),
       ]} />
 
       <label htmlFor="agree" className="mt-8 flex cursor-pointer items-start gap-3 rounded-md border p-4 text-sm">

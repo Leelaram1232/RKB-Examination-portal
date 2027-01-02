@@ -34,12 +34,12 @@ export function ClipButton({ title, clips }: { title: string; clips: Clip[] }) {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-4xl">
           <DialogTitle className="pr-8">{title}</DialogTitle>
-          <DialogDescription>From just before the warning to a few seconds after it. No sound.</DialogDescription>
+          <DialogDescription>From just before the warning to a few seconds after it. It has sound when the microphone was on.</DialogDescription>
           {!urls ? <Loader2 className="mx-auto my-10 h-6 w-6 animate-spin" /> : Object.keys(urls).length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">The video is not here yet, or it was just mailed.</p> : (
             <div className="grid gap-3 md:grid-cols-2">
               {clips.filter((c) => urls[c.path]).map((c) => (
                 <figure key={c.path}>
-                  <video src={urls[c.path]} controls muted playsInline autoPlay className="aspect-video w-full rounded border bg-black object-contain" />
+                  <video src={urls[c.path]} controls muted={c.kind === 'screen' && clips.length > 1} playsInline autoPlay className="aspect-video w-full rounded border bg-black object-contain" />
                   <figcaption className="mt-1 text-sm text-muted-foreground">{c.kind === 'camera' ? 'Camera' : 'Screen'}</figcaption>
                 </figure>
               ))}

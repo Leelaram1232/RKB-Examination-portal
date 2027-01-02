@@ -82,7 +82,10 @@ export function copies(list: Candidate[]): { keep: number; copy: number; all: nu
     if (used.has(i)) return [];
     const same = list.map((_, j) => j).filter((j) => j > i && !used.has(j) && sameQuestion(q, list[j]));
     same.forEach((j) => used.add(j));
-    // The newest complete one is the edited one.
-    return same.length ? [{ keep: i, copy: [...same].reverse().find((j) => list[j].isValid) ?? (q.isValid ? i : same[same.length - 1]), all: same }] : [];
+    if (!same.length) return [];
+    // The newest complete one is the edited one. But an answer printed in the paper is better than one an AI filled in.
+    const complete = [i, ...same].reverse().filter((j) => list[j].isValid), printed = complete.find((j) => list[j].from && !list[j].writer);
+    const newest = complete[0] ?? same[same.length - 1];
+    return [{ keep: i, copy: list[newest].from && list[newest].writer && printed !== undefined ? printed : newest, all: same }];
   });
 }
