@@ -53,7 +53,8 @@ import { SectionPlanner } from '@/components/admin/SectionPlanner';
 import { SectionTabs } from '@/components/admin/SectionTabs';
 import { ExtraQuestions } from '@/components/admin/ExtraQuestions';
 import { renumber } from '@/lib/changeQuestions';
-import { bankSections, compareBank, NO_SECTION, sectionOf } from '@/lib/questionBank';
+import { Refused, refuseIfStarted } from '@/lib/arrangeQuestions';
+import { bankSections, bySection, compareBank, numberJumps, NO_SECTION, sectionOf } from '@/lib/questionBank';
 import { subjectIn } from '@/lib/sectionPlan';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -172,6 +173,7 @@ const QuestionManagement = () => {
   const format = getFormat(exam?.exam_format) ?? getFormat(compareWith);
   const bank = useMemo(() => questions.map((q) => ({ ...q, subject: subjects.find((s) => s.id === q.subject_id)?.name ?? null })), [questions, subjects]);
   const sections = useMemo(() => bankSections(bank, format), [bank, format]);
+  const jumps = useMemo(() => numberJumps(bank), [bank]);
   const compared = useMemo(() => (format ? compareBank(format, bank) : null), [format, bank]);
   const extraIds = useMemo(() => new Set(compared?.extras.map((e) => e.id)), [compared]);
   const section = sections.length < 2 ? null
@@ -498,11 +500,15 @@ const QuestionManagement = () => {
     
     setIsReordering(true);
     try {
-      await renumber(selectedExamId);
+      const order = bySection(bank, sections);
+      const moves = order.some((id, i) => questions[i]?.id !== id);
+      if (moves) await refuseIfStarted(selectedExamId);
+      await renumber(selectedExamId, order);
       await fetchExamAndQuestions(selectedExamId);
-      toast.success('Question numbers rearranged successfully');
+      toast.success(sections.length > 1 ? 'Numbers now run section by section, without jumps' : 'Numbers now run from 1 without gaps');
     } catch (error) {
-      toast.error('Failed to rearrange question numbers');
+      toast.error(error instanceof Refused ? error.message : 'Failed to rearrange question numbers. Please try again.');
+      if (!(error instanceof Refused)) await fetchExamAndQuestions(selectedExamId);
     } finally {
       setIsReordering(false);
     }
@@ -943,6 +949,16 @@ const QuestionManagement = () => {
                       />
                     </div>
                   )}
+                  {jumps.length > 0 && !hasOrderChanged && (() => {
+                    const jump = jumps.find((j) => j.name === section) ?? jumps[0];
+                    return (
+                      <div className="mx-4 mb-4 flex flex-wrap items-center gap-3 rounded border border-warning bg-warning/10 p-3 text-sm sm:mx-0">
+                        <ListOrdered className="h-4 w-4 shrink-0 text-warning" />
+                        <span className="min-w-0 flex-1 basis-48">{jump.name} jumps from {jump.after} to {jump.next}, because questions of other sections are numbered in between.</span>
+                        <Button size="sm" variant="outline" onClick={handleManualReorder} disabled={isReordering}>{isReordering && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}Number section by section</Button>
+                      </div>
+                    );
+                  })()}
                   {/* Also there when the last question is removed: it can be undone */}
                       {format && compared && (
                         <div hidden={hasOrderChanged} className="space-y-3 px-4 pb-4 sm:px-0">

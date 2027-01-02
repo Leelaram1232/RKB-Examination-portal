@@ -1,5 +1,5 @@
 import { getFormat } from '../supabase/functions/_shared/examFormats.ts';
-import { bankSections, compareBank, orderAfterMove, type BankQuestion } from '../src/lib/questionBank.ts';
+import { bankSections, bySection, compareBank, numberJumps, orderAfterMove, type BankQuestion } from '../src/lib/questionBank.ts';
 
 const eq = (a: unknown, b: unknown) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`expected ${JSON.stringify(b)} got ${JSON.stringify(a)}`); };
 const jee = getFormat('jee_main')!;
@@ -39,4 +39,18 @@ Deno.test('a moved question goes behind its line, or where its empty subject bel
   eq(orderAfterMove(jee, q, 'q1', line('Physics')), ['q2', 'q1', 'q3']);
   eq(orderAfterMove(jee, q, 'q1', line('Chemistry')), ['q2', 'q3', 'q1']);
   eq(orderAfterMove(jee, q, 'q3', line('Mathematics')), ['q1', 'q2', 'q3']);
+});
+
+Deno.test('questions added later are numbered with their own section', () => {
+  const q = [...fill(1, 22, 'Mathematics'), ...fill(23, 14, 'Physics'), ...fill(37, 14, 'Chemistry'), ...fill(51, 3, 'Maths')];
+  eq(numberJumps(q), [{ name: 'Mathematics', after: 22, next: 51 }]);
+  const order = bySection(q, bankSections(q, jee));
+  eq([order.length, order.slice(21, 26), order.at(-1)], [53, ['q22', 'q51', 'q52', 'q53', 'q23'], 'q50']);
+  eq(numberJumps(order.map((id, i) => ({ ...q.find((x) => x.id === id)!, question_number: i + 1 }))), []);
+});
+
+Deno.test('without a pattern the sections keep their order, those without a section go last', () => {
+  const q = [make(2, 'Botany'), make(3, 'General'), make(5, 'Section A'), make(9, 'Botany')];
+  eq(bySection(q, bankSections(q)), ['q2', 'q9', 'q5', 'q3']);
+  eq(numberJumps([make(1, 'Botany'), make(4, 'Botany'), make(6, 'Physics')]), []);
 });

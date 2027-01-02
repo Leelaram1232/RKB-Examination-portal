@@ -63,6 +63,23 @@ export function compareBank(format: ExamFormat, questions: BankQuestion[]): { ro
   return { rows, extras, unplaced };
 }
 
+/** All questions section by section, in the order of the tabs. Inside a section they stay as they are. */
+export function bySection(questions: BankQuestion[], sections: BankSection[]): string[] {
+  const at = new Map(sections.map((s, i) => [s.name, i]));
+  return [...questions].sort((a, b) => at.get(sectionOf(a))! - at.get(sectionOf(b))! || a.question_number - b.question_number).map((q) => q.id);
+}
+
+/** Sections with questions of another section between theirs, so their numbers jump: where the first jump is. */
+export function numberJumps(questions: BankQuestion[]): { name: string; after: number; next: number }[] {
+  const last = new Map<string, { at: number; number: number }>(), jumps = new Map<string, { name: string; after: number; next: number }>();
+  [...questions].sort((a, b) => a.question_number - b.question_number).forEach((q, at) => {
+    const name = sectionOf(q), before = last.get(name);
+    if (before && before.at !== at - 1 && !jumps.has(name)) jumps.set(name, { name, after: before.number, next: q.question_number });
+    last.set(name, { at, number: q.question_number });
+  });
+  return [...jumps.values()];
+}
+
 /** The order of all questions when this one goes to the end of its new line. */
 export function orderAfterMove(format: ExamFormat, questions: BankQuestion[], id: string, to: FormatRow): string[] {
   const names = format.subjects.map((s) => s.name);
