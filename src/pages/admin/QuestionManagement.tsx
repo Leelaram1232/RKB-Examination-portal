@@ -52,6 +52,9 @@ import { RepeatFinder } from '@/components/admin/RepeatFinder';
 import { SectionPlanner } from '@/components/admin/SectionPlanner';
 import { SectionTabs } from '@/components/admin/SectionTabs';
 import { ExtraQuestions } from '@/components/admin/ExtraQuestions';
+import { SendQuestions } from '@/components/admin/SendQuestions';
+import { takeBackSent, type Sent } from '@/lib/sendQuestions';
+import { tellAppExamChanged } from '@/lib/appSync';
 import { renumber } from '@/lib/changeQuestions';
 import { Refused, refuseIfStarted } from '@/lib/arrangeQuestions';
 import { bankSections, bySection, compareBank, numberJumps, NO_SECTION, sectionOf } from '@/lib/questionBank';
@@ -719,6 +722,20 @@ const QuestionManagement = () => {
     }
   };
 
+  const [sendOpen, setSendOpen] = useState(false);
+  const afterSent = (sent: Sent, toApp: boolean) => {
+    const from = selectedExamId, tellBoth = () => {
+      if (exam?.app_test_id) void tellAppExamChanged(from);
+      if (toApp && sent.added.length) void tellAppExamChanged(sent.to);
+    };
+    setSelectedQuestionIds(new Set());
+    if (exam?.app_test_id) void tellAppExamChanged(from);
+    toast('Sent by mistake?', { duration: 15000, action: { label: 'Undo', onClick: async () => {
+      try { await takeBackSent(from, sent); toast.success('They are back in this exam'); tellBoth(); } catch (e) { toast.error((e as Error).message); }
+      if (wantedExam.current === from) await fetchExamAndQuestions(from);
+    } } });
+  };
+
   const handleBulkDelete = async () => {
     if (selectedQuestionIds.size === 0) {
       toast.error('No questions selected');
@@ -876,6 +893,7 @@ const QuestionManagement = () => {
                             Change Marks
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
+                          <DropdownMenuItem onClick={() => setSendOpen(true)}>Send to Another Exam</DropdownMenuItem>
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
                               <DropdownMenuItem 
@@ -949,6 +967,7 @@ const QuestionManagement = () => {
                       />
                     </div>
                   )}
+                  {selectedExamId && <SendQuestions open={sendOpen} onOpenChange={setSendOpen} examId={selectedExamId} ids={[...selectedQuestionIds]} onSent={afterSent} onChanged={() => fetchExamAndQuestions(selectedExamId)} />}
                   {jumps.length > 0 && !hasOrderChanged && (() => {
                     const jump = jumps.find((j) => j.name === section) ?? jumps[0];
                     return (

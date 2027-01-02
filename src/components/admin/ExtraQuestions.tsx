@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle, Loader2, Pencil, Undo2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Loader2, Pencil, Send, Undo2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { MathRenderer } from '@/components/exam/MathRenderer';
+import { SendQuestions } from '@/components/admin/SendQuestions';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -11,6 +12,7 @@ import { Refused } from '@/lib/arrangeQuestions';
 import { beforeChange, moveQuestion, removeQuestions, takeBack, type Change } from '@/lib/changeQuestions';
 import { orderAfterMove, type BankQuestion, type Extra } from '@/lib/questionBank';
 import { examSessions } from '@/lib/rows';
+import { takeBackSent, type Sent } from '@/lib/sendQuestions';
 import { subjectIn } from '@/lib/sectionPlan';
 import { TYPE_NAMES, type ExamFormat, type FormatRow, type QuestionType } from '../../../supabase/functions/_shared/examFormats';
 
@@ -38,7 +40,8 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState(false);
-  const [done, setDone] = useState<Change[]>([]);
+  const [done, setDone] = useState<{ change: Change; sent?: Sent; toApp?: boolean }[]>([]);
+  const [sending, setSending] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -56,7 +59,7 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
     await onChanged();
     setBusy(false);
   };
-  const remember = (c: Change) => setDone((d) => [...d, c]);
+  const remember = (change: Change) => setDone((d) => [...d, { change }]);
 
   const chosen = extras.filter((e) => picked.has(e.id)).map((e) => e.id);
   const remove = () => run(async () => {
@@ -74,7 +77,8 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
     toast.success(text);
   });
   const undo = () => run(async () => {
-    await takeBack(examId, done[done.length - 1]);
+    const { change, sent, toApp } = done[done.length - 1];
+    if (sent) { await takeBackSent(examId, sent); if (toApp && sent.added.length) void tellAppExamChanged(sent.to); } else await takeBack(examId, change);
     setDone((d) => d.slice(0, -1));
     toast.success('It is back as it was');
   });
@@ -89,7 +93,7 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
   const last = done[done.length - 1];
   const undoLine = last && (
     <div role="status" className="arrive-self flex flex-wrap items-center gap-3 rounded border border-success bg-success/10 p-3 text-sm">
-      <CheckCircle className="h-4 w-4 shrink-0 text-success" /><span className="min-w-0 flex-1">{last.text}</span>
+      <CheckCircle className="h-4 w-4 shrink-0 text-success" /><span className="min-w-0 flex-1">{last.change.text}</span>
       <Button size="sm" variant="outline" disabled={busy} onClick={undo}><Undo2 className="mr-1.5 h-4 w-4" />Undo</Button>
     </div>
   );
@@ -109,7 +113,7 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
         <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>Extra questions{extras.length > 0 && ` (${extras.length})`}</DialogTitle>
-            <DialogDescription>Move a question to where one is missing, edit it, or tick it to remove it. To keep a longer exam, leave them as they are. Undo works until you leave this page.</DialogDescription>
+            <DialogDescription>Move a question to where one is missing, edit it, or tick it to send it to another exam or remove it. To keep a longer exam, leave them as they are. Undo works until you leave this page.</DialogDescription>
           </DialogHeader>
           {undoLine}
           {started && <p role="alert" className="rounded border border-warning bg-warning/10 p-3 text-sm">Students have already started this exam, so questions cannot be moved or removed here any more.</p>}
@@ -117,7 +121,7 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
             <ul className="divide-y rounded border">
               {extras.map((e) => { const q = questions.find((x) => x.id === e.id); return q && (
                 <li key={e.id} className="flex items-start gap-3 px-3 py-3 sm:px-4">
-                  <Checkbox className="mt-0.5" checked={picked.has(e.id)} disabled={busy || started} aria-label={`Remove question ${q.question_number}`}
+                  <Checkbox className="mt-0.5" checked={picked.has(e.id)} disabled={busy || started} aria-label={`Tick question ${q.question_number}`}
                     onCheckedChange={(on) => setPicked((s) => { const n = new Set(s); if (on) n.add(e.id); else n.delete(e.id); return n; })} />
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="scroll-math text-sm"><span className="mr-1.5 font-medium">{q.question_number}.</span><MathRenderer content={q.question_text || 'Only a picture'} /></div>
@@ -141,10 +145,13 @@ export function ExtraQuestions({ examId, fromApp, format, comparing, unplaced, q
           <DialogFooter className="gap-2 sm:space-x-0">
             <Button variant="outline" disabled={busy} onClick={() => setOpen(false)}>Close</Button>
             {extras.length > 0 && <Button variant="outline" disabled={busy || started} onClick={() => setPicked(chosen.length === extras.length ? new Set() : new Set(extras.map((e) => e.id)))}>{chosen.length === extras.length ? 'Tick none' : 'Tick all'}</Button>}
+            {extras.length > 0 && <Button variant="outline" disabled={busy || started || !chosen.length} onClick={() => setSending(true)}><Send className="mr-2 h-4 w-4" />Send to another exam</Button>}
             {extras.length > 0 && <Button variant="destructive" disabled={busy || started || !chosen.length} onClick={remove}>{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Remove {chosen.length}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <SendQuestions open={sending} onOpenChange={setSending} examId={examId} ids={chosen} onChanged={onChanged}
+        onSent={(sent, toApp) => { setDone((d) => [...d, { change: sent.change, sent, toApp }]); setPicked(new Set()); if (fromApp) void tellAppExamChanged(examId); }} />
     </>
   );
 }

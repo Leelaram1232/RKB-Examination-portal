@@ -57,8 +57,23 @@ const without = (row: any, ...names: string[]) => Object.fromEntries(Object.entr
 export async function copyQuestions(from: string, to: string, change: { marks?: number; after?: number } = {}): Promise<number> {
   const { data: questions, error } = await allRows(() => supabase.from('questions').select('*').eq('exam_id', from).order('question_number').order('id'));
   if (error) throw new Error(error.message);
-  const start = change.after ?? 0, ids = new Map<string, string>();
-  const rows = questions.map((q, i) => ({ ...without(q, 'id', 'exam_id', 'created_at', 'updated_at'), exam_id: to, question_number: start + i + 1, ...(change.marks ? { marks: change.marks } : {}) }));
+  return (await copyRows(change.marks ? questions.map((q) => ({ ...q, marks: change.marks })) : questions, to, change.after)).size;
+}
+
+/** These questions into an exam, numbered after `start`. All or none. Gives the new id of each old one. */
+export async function copyRows(questions: any[], to: string, start = 0): Promise<Map<string, string>> {
+  const ids = new Map<string, string>();
+  try {
+    await copyInto(questions, to, start, ids);
+  } catch (e) {
+    for (const part of chunks([...ids.values()])) await supabase.from('questions').delete().in('id', part);
+    throw e;
+  }
+  return ids;
+}
+
+async function copyInto(questions: any[], to: string, start: number, ids: Map<string, string>) {
+  const rows = questions.map((q, i) => ({ ...without(q, 'id', 'exam_id', 'created_at', 'updated_at'), exam_id: to, question_number: start + i + 1 }));
   for (const part of chunks(rows)) {
     const { data, error: failed } = await supabase.from('questions').insert(part as never).select('id, question_number');
     if (failed) throw new Error(failed.message);
@@ -71,7 +86,6 @@ export async function copyQuestions(from: string, to: string, change: { marks?: 
     const { error: failed } = await supabase.from('question_images').insert(copies as never);
     if (failed) throw new Error(`The pictures of the options were not copied. ${failed.message}`);
   }
-  return questions.length;
 }
 
 /** A new draft with the settings, subjects and questions of another exam. Its students and results stay behind. */
